@@ -18,7 +18,6 @@ import (
 
 	"github.com/sentinel-communications/minirmm-open/internal/agent"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/client"
-	"github.com/sentinel-communications/minirmm-open/internal/agent/facts"
 	"github.com/sentinel-communications/minirmm-open/internal/api"
 	"github.com/sentinel-communications/minirmm-open/internal/server/auth"
 	"github.com/sentinel-communications/minirmm-open/internal/server/httpd"
@@ -51,7 +50,7 @@ func newFakeAgent(t *testing.T, ts *testServer, name, version, role string, mac 
 	ctx := context.Background()
 	tok, _, _ := ts.st.CreateEnrollToken(ctx, name, 0, 1, time.Hour, "test")
 	c := newAgent(t, ts, ts.ca.RootFingerprint())
-	f := facts.Collect(version)
+	f := testFacts(version)
 	f.Hostname, f.Role, f.MACs = name, role, []string{mac}
 	if _, err := c.Enroll(ctx, tok, f); err != nil {
 		t.Fatal(err)

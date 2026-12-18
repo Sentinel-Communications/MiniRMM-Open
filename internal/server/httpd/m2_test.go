@@ -21,7 +21,6 @@ import (
 	"net/url"
 
 	"github.com/sentinel-communications/minirmm-open/internal/agent/client"
-	"github.com/sentinel-communications/minirmm-open/internal/agent/facts"
 	"github.com/sentinel-communications/minirmm-open/internal/api"
 	"github.com/sentinel-communications/minirmm-open/internal/server/auth"
 	"github.com/sentinel-communications/minirmm-open/internal/server/store"
@@ -374,7 +373,7 @@ func TestTunnelListenerAuth(t *testing.T) {
 	ctx := context.Background()
 	tok, _, _ := ts.st.CreateEnrollToken(ctx, "t", 0, 1, time.Hour, "test")
 	c := newAgent(t, ts, ts.ca.RootFingerprint())
-	if _, err := c.Enroll(ctx, tok, facts.Collect("test")); err != nil {
+	if _, err := c.Enroll(ctx, tok, testFacts("test")); err != nil {
 		t.Fatal(err)
 	}
 	id := c.Identity()
@@ -458,11 +457,11 @@ func TestTunnelTransport(t *testing.T) {
 	if c.Mode() != api.TransportAuto {
 		t.Fatalf("default mode %s", c.Mode())
 	}
-	if _, err := c.Enroll(ctx, tok, facts.Collect("test")); err != nil {
+	if _, err := c.Enroll(ctx, tok, testFacts("test")); err != nil {
 		t.Fatal(err)
 	}
 	id := c.Identity().AgentID
-	if _, err := c.Checkin(ctx, facts.Collect("test")); err != nil {
+	if _, err := c.Checkin(ctx, testFacts("test")); err != nil {
 		t.Fatal(err)
 	}
 	if c.LastPath() != api.TransportLAN {
@@ -479,7 +478,7 @@ func TestTunnelTransport(t *testing.T) {
 
 	// The LAN path breaks: auto falls back to the tunnel.
 	breakLAN(c)
-	if _, err := c.Checkin(ctx, facts.Collect("test")); err != nil {
+	if _, err := c.Checkin(ctx, testFacts("test")); err != nil {
 		t.Fatalf("check-in over tunnel: %v", err)
 	}
 	if c.LastPath() != api.TransportTunnel {
@@ -508,21 +507,21 @@ func TestTunnelTransport(t *testing.T) {
 	// one is revoked and the agent keeps working.
 	ts.cf.AllowToken("svc2.access", "secret-two")
 	b.post("/settings/tunnel", url.Values{"enabled": {"on"}, "url": {ts.tunnelURL}, "client_id": {"svc2.access"}, "client_secret": {"secret-two"}})
-	if _, err := c.Checkin(ctx, facts.Collect("test")); err != nil {
+	if _, err := c.Checkin(ctx, testFacts("test")); err != nil {
 		t.Fatal(err)
 	}
 	if s := c.TunnelSettings(); s.Version != 2 || s.ClientID != "svc2.access" {
 		t.Fatalf("rotation not applied: %+v", s)
 	}
 	ts.cf.RevokeToken("svc1.access")
-	if _, err := c.Checkin(ctx, facts.Collect("test")); err != nil {
+	if _, err := c.Checkin(ctx, testFacts("test")); err != nil {
 		t.Fatalf("check-in after rotation: %v", err)
 	}
 
 	// A wrong service token is refused at the edge; the agent reports the
 	// server's answer and does not loop.
 	ts.cf.RevokeToken("svc2.access")
-	_, err = c.Checkin(ctx, facts.Collect("test"))
+	_, err = c.Checkin(ctx, testFacts("test"))
 	if !client.IsStatus(err, http.StatusForbidden) {
 		t.Fatalf("revoked service token: %v", err)
 	}
@@ -530,7 +529,7 @@ func TestTunnelTransport(t *testing.T) {
 
 	// The admin pins this agent to tunnel mode from the dashboard.
 	b.post("/hosts/"+id+"/transport", url.Values{"transport": {"tunnel"}})
-	if _, err := c.Checkin(ctx, facts.Collect("test")); err != nil {
+	if _, err := c.Checkin(ctx, testFacts("test")); err != nil {
 		t.Fatal(err)
 	}
 	if c.Mode() != api.TransportTunnel {
@@ -539,13 +538,13 @@ func TestTunnelTransport(t *testing.T) {
 	// Turning the tunnel off clears the pushed settings on the next LAN
 	// check-in.
 	b.post("/hosts/"+id+"/transport", url.Values{"transport": {"lan"}})
-	_, _ = c.Checkin(ctx, facts.Collect("test")) // over the tunnel: gets override lan
+	_, _ = c.Checkin(ctx, testFacts("test")) // over the tunnel: gets override lan
 	if c.Mode() != api.TransportLAN {
 		t.Fatalf("override lan not applied: %s", c.Mode())
 	}
 	b.post("/settings/tunnel", url.Values{"url": {ts.tunnelURL}, "client_id": {"svc2.access"}})
 	fixLAN(c, ts)
-	if _, err := c.Checkin(ctx, facts.Collect("test")); err != nil {
+	if _, err := c.Checkin(ctx, testFacts("test")); err != nil {
 		t.Fatal(err)
 	}
 	if c.TunnelSettings() != nil {
@@ -554,7 +553,7 @@ func TestTunnelTransport(t *testing.T) {
 
 	// Revocation applies on the tunnel path too.
 	b.post("/hosts/"+id+"/revoke", url.Values{})
-	if _, err := c.Checkin(ctx, facts.Collect("test")); !client.IsCode(err, api.CodeRevoked) {
+	if _, err := c.Checkin(ctx, testFacts("test")); !client.IsCode(err, api.CodeRevoked) {
 		t.Fatalf("revoked agent: %v", err)
 	}
 
@@ -578,10 +577,10 @@ func TestTunnelOnlyAgent(t *testing.T) {
 	tok, _, _ := ts.st.CreateEnrollToken(ctx, "remote", 0, 1, time.Hour, "test")
 
 	c := newTunnelAgent(t, ts, "svc.access", "s3cret")
-	if _, err := c.Enroll(ctx, tok, facts.Collect("test")); err != nil {
+	if _, err := c.Enroll(ctx, tok, testFacts("test")); err != nil {
 		t.Fatalf("enroll over tunnel: %v", err)
 	}
-	if _, err := c.Checkin(ctx, facts.Collect("test")); err != nil {
+	if _, err := c.Checkin(ctx, testFacts("test")); err != nil {
 		t.Fatal(err)
 	}
 	a, _ := ts.st.GetAgent(ctx, c.Identity().AgentID)
@@ -593,7 +592,7 @@ func TestTunnelOnlyAgent(t *testing.T) {
 	// returns at enrollment must match.
 	tok2, _, _ := ts.st.CreateEnrollToken(ctx, "remote2", 0, 1, time.Hour, "test")
 	bad := newTunnelAgentFP(t, ts, "svc.access", "s3cret", strings.Repeat("cd", 32))
-	if _, err := bad.Enroll(ctx, tok2, facts.Collect("test")); err == nil || !strings.Contains(err.Error(), "pinned") {
+	if _, err := bad.Enroll(ctx, tok2, testFacts("test")); err == nil || !strings.Contains(err.Error(), "pinned") {
 		t.Fatalf("tunnel enroll with wrong pin: %v", err)
 	}
 }

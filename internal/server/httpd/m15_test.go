@@ -19,7 +19,6 @@ import (
 	"github.com/sentinel-communications/minirmm-open/internal/agent/client"
 	agentcfg "github.com/sentinel-communications/minirmm-open/internal/agent/config"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/console"
-	"github.com/sentinel-communications/minirmm-open/internal/agent/facts"
 	"github.com/sentinel-communications/minirmm-open/internal/api"
 	"github.com/sentinel-communications/minirmm-open/internal/server/auth"
 	"github.com/sentinel-communications/minirmm-open/internal/server/httpd"
@@ -53,7 +52,7 @@ func (e *m15env) code() string {
 
 func (e *m15env) checkin(account string) {
 	e.t.Helper()
-	f := facts.Collect("0.15.0")
+	f := testFacts("0.15.0")
 	f.Hostname, f.Console = "shellhost", account
 	if _, err := e.c.Checkin(context.Background(), f); err != nil {
 		e.t.Fatal(err)
@@ -82,7 +81,7 @@ func setupM15(t *testing.T, tunnel bool) *m15env {
 	e.stop = cancel
 	tok, _, _ := e.ts.st.CreateEnrollToken(ctx, "x", 0, 1, time.Hour, "test")
 	e.c = newAgent(t, e.ts, e.ts.ca.RootFingerprint())
-	if _, err := e.c.Enroll(ctx, tok, facts.Collect("0.15.0")); err != nil {
+	if _, err := e.c.Enroll(ctx, tok, testFacts("0.15.0")); err != nil {
 		t.Fatal(err)
 	}
 	e.id = e.c.Identity().AgentID
@@ -515,7 +514,7 @@ func TestConsoleAllHosts(t *testing.T) {
 		go m.Run(ctx)
 		return func() bool {
 			t.Helper()
-			f := facts.Collect("0.15.0")
+			f := testFacts("0.15.0")
 			f.Hostname, f.ConsoleMode = "shellhost", cfg.Mode()
 			if f.ConsoleMode != api.ConsoleOff {
 				f.Console = cfg.Account()

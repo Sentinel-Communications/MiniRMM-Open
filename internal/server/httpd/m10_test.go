@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sentinel-communications/minirmm-open/internal/agent/facts"
 	"github.com/sentinel-communications/minirmm-open/internal/api"
 	"github.com/sentinel-communications/minirmm-open/internal/server/httpd"
 	"github.com/sentinel-communications/minirmm-open/internal/server/store"
@@ -27,7 +26,7 @@ func TestNodeRoleNeedsConfirmation(t *testing.T) {
 	ctx := context.Background()
 	ts := e.ts
 
-	f := facts.Collect("test")
+	f := testFacts("test")
 	f.Role = api.RolePVENode
 	fake := &api.PVEFacts{CollectedAt: time.Now(), Node: "pve-evil", Version: "8.3.2",
 		Nodes:  []api.PVENode{{Name: "pve-evil", Online: true}},

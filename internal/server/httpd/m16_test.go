@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/sentinel-communications/minirmm-open/internal/agent"
-	"github.com/sentinel-communications/minirmm-open/internal/agent/facts"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/patcher"
 	"github.com/sentinel-communications/minirmm-open/internal/api"
 	"github.com/sentinel-communications/minirmm-open/internal/server/auth"
@@ -50,7 +49,7 @@ func TestSavedScripts(t *testing.T) {
 	ctx := context.Background()
 	tok, _, _ := ts.st.CreateEnrollToken(ctx, "x", 0, 1, time.Hour, "test")
 	c := newAgent(t, ts, ts.ca.RootFingerprint())
-	if _, err := c.Enroll(ctx, tok, facts.Collect("0.16.0")); err != nil {
+	if _, err := c.Enroll(ctx, tok, testFacts("0.16.0")); err != nil {
 		t.Fatal(err)
 	}
 	id := c.Identity().AgentID

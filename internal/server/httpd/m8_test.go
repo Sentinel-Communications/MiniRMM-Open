@@ -16,7 +16,6 @@ import (
 
 	"github.com/sentinel-communications/minirmm-open/internal/agent"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/client"
-	"github.com/sentinel-communications/minirmm-open/internal/agent/facts"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/journal"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/patcher"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/pvenode/pvesim"
@@ -112,7 +111,7 @@ func setupM8(t *testing.T, cl *pvesim.Cluster) *m8env {
 	for _, nd := range cl.Nodes {
 		tok, _, _ := e.ts.st.CreateEnrollToken(e.ctx, "node", 0, 1, time.Hour, "test")
 		c := newAgent(t, e.ts, e.ts.ca.RootFingerprint())
-		f := facts.Collect("test")
+		f := testFacts("test")
 		f.Hostname, f.Role = nd.Name, api.RolePVENode
 		if _, err := c.Enroll(e.ctx, tok, f); err != nil {
 			t.Fatal(err)

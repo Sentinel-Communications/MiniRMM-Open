@@ -25,7 +25,6 @@ import (
 
 	"github.com/sentinel-communications/minirmm-open/internal/agent/client"
 	agentcfg "github.com/sentinel-communications/minirmm-open/internal/agent/config"
-	"github.com/sentinel-communications/minirmm-open/internal/agent/facts"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/jobs"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/journal"
 	"github.com/sentinel-communications/minirmm-open/internal/api"
@@ -155,13 +154,13 @@ func TestAgentLifecycle(t *testing.T) {
 
 	// A wrong pin must refuse the server before anything is sent.
 	bad := newAgent(t, ts, strings.Repeat("ab", 32))
-	if _, err := bad.Enroll(ctx, tok, facts.Collect("test")); err == nil || !strings.Contains(err.Error(), "pinned CA") {
+	if _, err := bad.Enroll(ctx, tok, testFacts("test")); err == nil || !strings.Contains(err.Error(), "pinned CA") {
 		t.Fatalf("enroll with wrong pin: %v", err)
 	}
 
 	// Enroll.
 	c := newAgent(t, ts, fp)
-	resp, err := c.Enroll(ctx, tok, facts.Collect("test"))
+	resp, err := c.Enroll(ctx, tok, testFacts("test"))
 	if err != nil {
 		t.Fatalf("enroll: %v", err)
 	}
@@ -169,12 +168,12 @@ func TestAgentLifecycle(t *testing.T) {
 
 	// The single-use token is gone.
 	c2 := newAgent(t, ts, fp)
-	if _, err := c2.Enroll(ctx, tok, facts.Collect("test")); !client.IsCode(err, api.CodeBadToken) {
+	if _, err := c2.Enroll(ctx, tok, testFacts("test")); !client.IsCode(err, api.CodeBadToken) {
 		t.Fatalf("reused token: %v", err)
 	}
 
 	// Check in; facts land in the store.
-	if _, err := c.Checkin(ctx, facts.Collect("test")); err != nil {
+	if _, err := c.Checkin(ctx, testFacts("test")); err != nil {
 		t.Fatalf("checkin: %v", err)
 	}
 	a, err := ts.st.GetAgent(ctx, agentID)
@@ -194,7 +193,7 @@ func TestAgentLifecycle(t *testing.T) {
 	scanID, _ := ts.st.QueueJob(ctx, agentID, "scan", nil, "test")
 	shellID, _ := ts.st.QueueJob(ctx, agentID, "shell", map[string]string{"cmd": "id"}, "test")
 	pveID, _ := ts.st.QueueJob(ctx, agentID, "pve-maintenance", nil, "test")
-	cr, err := c.Checkin(ctx, facts.Collect("test"))
+	cr, err := c.Checkin(ctx, testFacts("test"))
 	if err != nil || len(cr.Jobs) != 3 {
 		t.Fatalf("checkin jobs: %v %+v", err, cr)
 	}
@@ -222,7 +221,7 @@ func TestAgentLifecycle(t *testing.T) {
 			t.Fatalf("job %s (%s) status %s, want %s: %s", id, row.Type, row.Status, want, row.Output)
 		}
 	}
-	if cr, _ := c.Checkin(ctx, facts.Collect("test")); len(cr.Jobs) != 0 {
+	if cr, _ := c.Checkin(ctx, testFacts("test")); len(cr.Jobs) != 0 {
 		t.Fatalf("finished jobs redelivered: %+v", cr.Jobs)
 	}
 
@@ -240,7 +239,7 @@ func TestAgentLifecycle(t *testing.T) {
 	if newSerial == oldSerial {
 		t.Fatal("serial unchanged after renewal")
 	}
-	if _, err := c.Checkin(ctx, facts.Collect("test")); err != nil {
+	if _, err := c.Checkin(ctx, testFacts("test")); err != nil {
 		t.Fatalf("checkin after renew: %v", err)
 	}
 	if a, _ := ts.st.GetAgent(ctx, agentID); a.CertSerial != newSerial {
@@ -251,12 +250,12 @@ func TestAgentLifecycle(t *testing.T) {
 	// fail: the token belongs to another identity.
 	other := newAgent(t, ts, fp)
 	tok2, _, _ := ts.st.CreateEnrollToken(ctx, "other", 0, 1, time.Hour, "test")
-	if _, err := other.Enroll(ctx, tok2, facts.Collect("test")); err != nil {
+	if _, err := other.Enroll(ctx, tok2, testFacts("test")); err != nil {
 		t.Fatal(err)
 	}
 	otherID := other.Identity().AgentID
 	other.Identity().Token = c.Identity().Token // wrong token for this certificate
-	if _, err := other.Checkin(ctx, facts.Collect("test")); !client.IsCode(err, api.CodeBadToken) {
+	if _, err := other.Checkin(ctx, testFacts("test")); !client.IsCode(err, api.CodeBadToken) {
 		t.Fatalf("token from another agent: %v", err)
 	}
 
@@ -264,31 +263,31 @@ func TestAgentLifecycle(t *testing.T) {
 	if err := ts.st.RevokeAgent(ctx, agentID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Checkin(ctx, facts.Collect("test")); !client.IsCode(err, api.CodeRevoked) {
+	if _, err := c.Checkin(ctx, testFacts("test")); !client.IsCode(err, api.CodeRevoked) {
 		t.Fatalf("checkin after revoke: %v", err)
 	}
 
 	// Re-enrolling a revoked agent gives it a new ID.
 	tok3, _, _ := ts.st.CreateEnrollToken(ctx, "again", 0, 1, time.Hour, "test")
-	resp3, err := c.Enroll(ctx, tok3, facts.Collect("test"))
+	resp3, err := c.Enroll(ctx, tok3, testFacts("test"))
 	if err != nil {
 		t.Fatalf("re-enroll after revoke: %v", err)
 	}
 	if resp3.AgentID == agentID || resp3.AgentID == otherID {
 		t.Fatal("revoked agent got its old ID back")
 	}
-	if _, err := c.Checkin(ctx, facts.Collect("test")); err != nil {
+	if _, err := c.Checkin(ctx, testFacts("test")); err != nil {
 		t.Fatalf("checkin after re-enroll: %v", err)
 	}
 
 	// Re-enrolling a healthy agent keeps its ID.
 	good := newAgent(t, ts, fp)
 	tok4, _, _ := ts.st.CreateEnrollToken(ctx, "g", 0, 0, time.Hour, "test") // unlimited uses
-	r4, err := good.Enroll(ctx, tok4, facts.Collect("test"))
+	r4, err := good.Enroll(ctx, tok4, testFacts("test"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	r5, err := good.Enroll(ctx, tok4, facts.Collect("test"))
+	r5, err := good.Enroll(ctx, tok4, testFacts("test"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,18 +298,18 @@ func TestAgentLifecycle(t *testing.T) {
 	// Audit: an enrollment token alone does not take over another agent's
 	// ID. evil holds a valid token and good's ID, but not good's agent token.
 	evil := newAgent(t, ts, fp)
-	if _, err := evil.Enroll(ctx, tok4, facts.Collect("test")); err != nil {
+	if _, err := evil.Enroll(ctx, tok4, testFacts("test")); err != nil {
 		t.Fatal(err)
 	}
 	evil.Identity().AgentID = r5.AgentID
-	r6, err := evil.Enroll(ctx, tok4, facts.Collect("test"))
+	r6, err := evil.Enroll(ctx, tok4, testFacts("test"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if r6.AgentID == r5.AgentID {
 		t.Fatal("enrollment token alone took over another agent's ID")
 	}
-	if _, err := good.Checkin(ctx, facts.Collect("test")); err != nil {
+	if _, err := good.Checkin(ctx, testFacts("test")); err != nil {
 		t.Fatalf("real agent refused after a takeover attempt: %v", err)
 	}
 }
@@ -529,10 +528,10 @@ func TestEnrollWithReplacedServer(t *testing.T) {
 			t.Fatal(err)
 		}
 		tok, _, _ := ts.st.CreateEnrollToken(ctx, "t", 0, 1, time.Hour, "test")
-		if _, err := c.Enroll(ctx, tok, facts.Collect("test")); err != nil {
+		if _, err := c.Enroll(ctx, tok, testFacts("test")); err != nil {
 			t.Fatalf("enroll: %v", err)
 		}
-		if _, err := c.Checkin(ctx, facts.Collect("test")); err != nil {
+		if _, err := c.Checkin(ctx, testFacts("test")); err != nil {
 			t.Fatalf("checkin: %v", err)
 		}
 		return c

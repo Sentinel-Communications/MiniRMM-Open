@@ -17,7 +17,6 @@ import (
 
 	"github.com/sentinel-communications/minirmm-open/internal/agent"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/client"
-	"github.com/sentinel-communications/minirmm-open/internal/agent/facts"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/jobs"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/journal"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/patcher"
@@ -146,7 +145,7 @@ func setupM4(t *testing.T) *m4env {
 	b.loginFirst("admin", "correct horse battery")
 	tok, _, _ := ts.st.CreateEnrollToken(ctx, "t", 0, 5, time.Hour, "test")
 	c := newAgent(t, ts, ts.ca.RootFingerprint())
-	if _, err := c.Enroll(ctx, tok, facts.Collect("test")); err != nil {
+	if _, err := c.Enroll(ctx, tok, testFacts("test")); err != nil {
 		t.Fatal(err)
 	}
 	e := &m4env{ts: ts, b: b, c: c, id: c.Identity().AgentID, fake: &aptSim{pkgs: []api.PackageUpdate{
@@ -296,7 +295,7 @@ func TestBulkCancelTimeout(t *testing.T) {
 	// Two more hosts: a Proxmox node and a revoked guest.
 	tok, _, _ := ts.st.CreateEnrollToken(ctx, "t2", 0, 5, time.Hour, "test")
 	node := newAgent(t, ts, ts.ca.RootFingerprint())
-	nf := facts.Collect("test")
+	nf := testFacts("test")
 	nf.Hostname, nf.Role = "pve1", api.RolePVENode
 	if _, err := node.Enroll(ctx, tok, nf); err != nil {
 		t.Fatal(err)
@@ -305,7 +304,7 @@ func TestBulkCancelTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	gone := newAgent(t, ts, ts.ca.RootFingerprint())
-	if _, err := gone.Enroll(ctx, tok, facts.Collect("test")); err != nil {
+	if _, err := gone.Enroll(ctx, tok, testFacts("test")); err != nil {
 		t.Fatal(err)
 	}
 	_ = ts.st.RevokeAgent(ctx, gone.Identity().AgentID)
@@ -360,7 +359,7 @@ func TestBulkCancelTimeout(t *testing.T) {
 
 	// Timeout: a running job with no result is failed by the server; a late
 	// result still replaces it.
-	resp, _ := e.c.Checkin(ctx, facts.Collect("test"))
+	resp, _ := e.c.Checkin(ctx, testFacts("test"))
 	var patch api.Job
 	for _, j := range resp.Jobs {
 		if j.Type == "patch" {

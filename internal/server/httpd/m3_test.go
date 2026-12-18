@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sentinel-communications/minirmm-open/internal/agent/facts"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/patcher"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/scan"
 	"github.com/sentinel-communications/minirmm-open/internal/api"
@@ -51,7 +50,7 @@ func TestScanFlow(t *testing.T) {
 
 	tok, _, _ := ts.st.CreateEnrollToken(ctx, "t", 0, 1, time.Hour, "test")
 	c := newAgent(t, ts, ts.ca.RootFingerprint())
-	if _, err := c.Enroll(ctx, tok, facts.Collect("test")); err != nil {
+	if _, err := c.Enroll(ctx, tok, testFacts("test")); err != nil {
 		t.Fatal(err)
 	}
 	id := c.Identity().AgentID
@@ -72,7 +71,7 @@ func TestScanFlow(t *testing.T) {
 	}
 
 	// Check-in tells the agent the scan interval.
-	resp, err := c.Checkin(ctx, facts.Collect("test"))
+	resp, err := c.Checkin(ctx, testFacts("test"))
 	if err != nil || resp.ScanIntervalSec != 6*3600 {
 		t.Fatalf("scan interval: %v %+v", err, resp)
 	}
@@ -131,7 +130,7 @@ func TestScanFlow(t *testing.T) {
 	if !strings.Contains(r.Request.URL.RawQuery, "already+queued") || !strings.Contains(body, "Scan queued") {
 		t.Fatalf("second scan now: %s", r.Request.URL)
 	}
-	resp, err = c.Checkin(ctx, facts.Collect("test"))
+	resp, err = c.Checkin(ctx, testFacts("test"))
 	if err != nil || len(resp.Jobs) != 1 || resp.Jobs[0].Type != "scan" {
 		t.Fatalf("job delivery: %v %+v", err, resp)
 	}

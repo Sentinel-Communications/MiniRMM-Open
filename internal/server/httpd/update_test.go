@@ -23,7 +23,6 @@ import (
 
 	"github.com/sentinel-communications/minirmm-open/internal/agent"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/client"
-	"github.com/sentinel-communications/minirmm-open/internal/agent/facts"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/patcher"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/selfupdate"
 	"github.com/sentinel-communications/minirmm-open/internal/api"
@@ -139,7 +138,7 @@ func TestAgentSelfUpdate(t *testing.T) {
 	b.loginFirst("admin", "correct horse battery")
 	tok, _, _ := ts.st.CreateEnrollToken(ctx, "t", 0, 5, time.Hour, "test")
 	c := newAgent(t, ts, ts.ca.RootFingerprint())
-	if _, err := c.Enroll(ctx, tok, facts.Collect("0.6.0")); err != nil {
+	if _, err := c.Enroll(ctx, tok, testFacts("0.6.0")); err != nil {
 		t.Fatal(err)
 	}
 	e := &updEnv{ts: ts, b: b, c: c, id: c.Identity().AgentID, exe: filepath.Join(t.TempDir(), "minirmm-agent")}
@@ -292,7 +291,7 @@ func TestAgentUpdateSeveralKeys(t *testing.T) {
 	b.loginFirst("admin", "correct horse battery")
 	tok, _, _ := ts.st.CreateEnrollToken(ctx, "t", 0, 5, time.Hour, "test")
 	c := newAgent(t, ts, ts.ca.RootFingerprint())
-	if _, err := c.Enroll(ctx, tok, facts.Collect("0.6.0")); err != nil {
+	if _, err := c.Enroll(ctx, tok, testFacts("0.6.0")); err != nil {
 		t.Fatal(err)
 	}
 	e := &updEnv{ts: ts, b: b, c: c, id: c.Identity().AgentID, exe: filepath.Join(t.TempDir(), "minirmm-agent")}

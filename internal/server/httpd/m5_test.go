@@ -18,7 +18,6 @@ import (
 
 	"github.com/sentinel-communications/minirmm-open/internal/agent"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/client"
-	"github.com/sentinel-communications/minirmm-open/internal/agent/facts"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/journal"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/patcher"
 	"github.com/sentinel-communications/minirmm-open/internal/api"
@@ -57,7 +56,7 @@ func addHost(t *testing.T, ts *testServer) *m5host {
 	ctx := context.Background()
 	tok, _, _ := ts.st.CreateEnrollToken(ctx, "m5", 0, 1, time.Hour, "test")
 	c := newAgent(t, ts, ts.ca.RootFingerprint())
-	if _, err := c.Enroll(ctx, tok, facts.Collect("test")); err != nil {
+	if _, err := c.Enroll(ctx, tok, testFacts("test")); err != nil {
 		t.Fatal(err)
 	}
 	h := &m5host{c: c, id: c.Identity().AgentID, fake: &aptSim{pkgs: basePkgs()}}
@@ -212,7 +211,7 @@ func TestPolicyApprovalRun(t *testing.T) {
 	if busy, _ := ts.st.InActiveRun(ctx, h.id); !busy {
 		t.Fatal("not in active run")
 	}
-	if resp, err := h.c.Checkin(ctx, facts.Collect("test")); err != nil || resp.NextCheckinSec != 5 {
+	if resp, err := h.c.Checkin(ctx, testFacts("test")); err != nil || resp.NextCheckinSec != 5 {
 		t.Fatalf("fast check-in: %v %d", err, resp.NextCheckinSec)
 	}
 	_ = h.ag.RunOnce(ctx) // patch

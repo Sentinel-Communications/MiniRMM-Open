@@ -199,7 +199,20 @@ func TestDeviceUPSAlert(t *testing.T) {
 	}
 }
 
+// clearOfQuarterHour waits past the next quarter hour when one is near.
+// Readings are kept in 15-minute slots, so checks either side of a slot's
+// edge would add a short line to every graph and change what the test
+// counts.
+func clearOfQuarterHour(t *testing.T) {
+	t.Helper()
+	if d := time.Until(time.Now().Truncate(15 * time.Minute).Add(15 * time.Minute)); d < 30*time.Second {
+		t.Logf("waiting %s for the next quarter hour", d.Round(time.Second))
+		time.Sleep(d + time.Second)
+	}
+}
+
 func TestDevicePages(t *testing.T) {
+	clearOfQuarterHour(t)
 	e := setupM14(t, monitor.KindServer)
 	ctx := context.Background()
 	// The community is sealed and never shown.
