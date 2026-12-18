@@ -1,0 +1,35 @@
+{{define "title"}}Remote console settings · MiniRMM{{end}}
+{{define "content"}}
+<h1>Remote console</h1>
+<p class="intro">A terminal on your hosts, in the browser. <a href="/consoles">Past sessions and recordings</a></p>
+{{if and .C.Enabled .NoRule}}<p class="flash error">No alert rule sends "Remote console opened", so nobody is told. Add it to a rule in <a href="/settings/alerts">Alert settings</a>.</p>{{end}}
+<section class="card">
+  <p>A console gives full control of a host: <strong>root</strong> on Linux unless the host names another account, <strong>SYSTEM</strong> on Windows.</p>
+  <form method="post" action="/settings/console">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label class="check"><input type="checkbox" name="enabled" {{if .C.Enabled}}checked{{end}}> Allow remote consoles (turning this off ends open ones)</label>
+    <label class="check"><input type="checkbox" name="all_hosts" {{if .C.AllHosts}}checked{{end}}> Allow on all hosts, Proxmox nodes and hosts added later included</label>
+    <p class="warn small">With this on, whoever controls this server controls every host. Without it, only hosts that turned consoles on themselves.</p>
+    <fieldset><legend>Safeguards</legend>
+      <p class="muted small">Opening a console always takes a fresh authenticator code. These can be changed:</p>
+      <label class="check"><input type="checkbox" name="record" {{if .C.Record}}checked{{end}}> Record what the terminal shows (not what is typed)</label>
+      <label>Keep recordings, days <input type="number" name="record_days" min="1" max="365" value="{{.C.RecordDays}}" required></label>
+      <label>Largest recording, MiB <input type="number" name="record_mib" min="1" max="200" value="{{.C.RecordMiB}}" required></label>
+      <label class="check"><input type="checkbox" name="alert" {{if .C.Alert}}checked{{end}}> Alert when a console opens</label>
+      <label>End after this many minutes without input (0: never) <input type="number" name="idle_min" min="0" max="120" value="{{.C.IdleMin}}" required></label>
+      <label>End after this many minutes in any case <input type="number" name="max_min" min="15" max="1440" value="{{.C.MaxMin}}" required></label>
+    </fieldset>
+    <label>Authenticator code <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required></label>
+    <button type="submit">Save</button>
+  </form>
+  <p class="muted small">Every change is in the audit log and raises an alert.</p>
+</section>
+<section class="card">
+  <h2>Hosts that allow consoles</h2>
+  {{if .Hosts}}<p>{{if not .C.Enabled}}Once consoles are allowed above: {{end}}{{range $i, $h := .Hosts}}{{if $i}}, {{end}}<a href="/hosts/{{$h.ID}}">{{$h.Hostname}}</a> (as {{$h.Console}}){{end}}</p>
+  {{else}}<p class="muted">None yet.</p>{{end}}
+  {{if .Refused}}<p>Refused by the host itself: {{range $i, $h := .Refused}}{{if $i}}, {{end}}<a href="/hosts/{{$h.ID}}">{{$h.Hostname}}</a>{{end}}</p>{{end}}
+  {{if .Old}}<p>{{.Old}} more need{{if eq .Old 1}}s{{end}} an <a href="/updates">agent update</a> first (0.15.0-alpha.2 or later).</p>{{end}}
+  <p class="muted small">On a host, <code>minirmm-agent console on</code> allows consoles there whatever "all hosts" says, <code>console off</code> refuses them, and <code>console auto</code> goes back to following the server. Run it as root, or in an elevated PowerShell on Windows, then restart the agent.</p>
+</section>
+{{end}}

@@ -1,0 +1,19 @@
+{{define "title"}}Host health settings · MiniRMM{{end}}
+{{define "content"}}
+<h1>Host health</h1>
+{{if and .C.Enabled .NoRule}}<p class="flash error">No alert rule sends "Host limit crossed", so nobody is told. Add it to a rule in <a href="/settings/alerts">Alert settings</a>.</p>{{end}}
+<section class="card">
+  <form method="post" action="/settings/health">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label class="check"><input type="checkbox" name="enabled" {{if .C.Enabled}}checked{{end}}> Alert on host health (turning this off ends open alerts quietly)</label>
+    <label>Disk full at, percent (0: off) <input type="number" name="disk_pct" min="0" max="100" value="{{.C.DiskPct}}" required></label>
+    <label>Memory full at, percent (0: off) <input type="number" name="mem_pct" min="0" max="100" value="{{.C.MemPct}}" required></label>
+    <label>Load over 5 minutes, per CPU (0: off) <input type="number" name="load_per_cpu" min="0" max="100" step="0.1" value="{{.C.LoadPerCPU}}" required></label>
+    <label>Memory and load must stay over for, minutes <input type="number" name="sustain_min" min="0" max="240" value="{{.C.SustainMin}}" required></label>
+    <label class="check"><input type="checkbox" name="services" {{if .C.Services}}checked{{end}}> Alert on failed services (after 5 minutes)</label>
+    <label class="check"><input type="checkbox" name="smart" {{if .C.SMART}}checked{{end}}> Alert on failing disks (SMART)</label>
+    <button type="submit">Save</button>
+  </form>
+  <p class="muted small">Every disk counts, not only the system disk. Containers see the host's load, so load is not checked in them; Windows has no load average. Hosts on agents before 0.16 are checked for their main disk and memory only. Each host can ignore failed services by name (its Agent and network tab).</p>
+</section>
+{{end}}

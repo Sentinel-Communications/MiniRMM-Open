@@ -1,0 +1,16 @@
+Updating and loading repositories:
+Repositories loaded.
+Package                     Arch    Version              Repository      Size
+Upgrading:
+ openssl                    x86_64  1:3.5.10-1.fc43      updates      2.0 MiB
+   replacing openssl        x86_64  1:3.5.9-1.fc43       updates      2.0 MiB
+ curl                       x86_64  8.15.0-3.fc43        updates    470.6 KiB
+   replacing curl           x86_64  8.15.0-2.fc43        updates    470.6 KiB
+Installing dependencies:
+ libfoo                     x86_64  1.0-1.fc43           updates     12.0 KiB
+
+Transaction Summary:
+ Installing:         1 package
+ Upgrading:          2 packages
+ Replacing:          2 packages
+Operation aborted by the user.

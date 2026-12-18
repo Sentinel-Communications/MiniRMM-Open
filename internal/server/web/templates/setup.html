@@ -1,0 +1,18 @@
+{{define "title"}}Account setup · MiniRMM{{end}}
+{{define "content"}}
+<section class="login">
+  <h1>{{if eq .Link.Purpose "first-admin"}}Create the first admin{{else if eq .Link.Purpose "reset"}}Reset your account{{else}}Create your account{{end}}</h1>
+  {{if eq .Link.Purpose "reset"}}<p class="muted">Setting a new password also removes your authenticator and recovery codes; you set them up again at the next login.</p>{{end}}
+  <form method="post" action="/setup/{{.Token}}">
+    {{if eq .Link.Purpose "first-admin"}}
+    <label>Username <input name="username" value="{{.Username}}" autocomplete="username" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,31}" required autofocus></label>
+    {{else}}
+    <p>Username: <strong>{{.Username}}</strong></p>
+    {{end}}
+    <label>Password (12 characters or more) <input name="password" type="password" autocomplete="new-password" minlength="12" required></label>
+    <label>Password again <input name="password2" type="password" autocomplete="new-password" minlength="12" required></label>
+    <button type="submit">Set password</button>
+  </form>
+  <p class="muted small">This link expires {{date .Link.ExpiresAt}}.</p>
+</section>
+{{end}}

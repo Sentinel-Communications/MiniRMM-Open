@@ -1,0 +1,58 @@
+{{define "title"}}{{if .New}}New script{{else}}{{.S.Name}}{{end}} · MiniRMM{{end}}
+{{define "content"}}
+<div class="pagehead">
+  <div><h1>{{if .New}}New script{{else}}{{.S.Name}}{{end}}</h1>
+  {{if not .New}}<span class="sub">{{if eq .S.Lang "powershell"}}PowerShell{{else}}shell{{end}} · changed {{date .S.UpdatedAt}} by {{.S.UpdatedBy}}</span>{{end}}</div>
+</div>
+<div class="cards">
+<section class="card">
+  <h2>Script</h2>
+  <form method="post" action="/scripts/{{if .New}}new{{else}}{{.S.ID}}{{end}}">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Name <input name="name" value="{{.S.Name}}" maxlength="100" required></label>
+    <label>Description <input name="description" value="{{.S.Description}}" maxlength="500"></label>
+    <label>Language <select name="lang">{{range .Langs}}<option value="{{.ID}}" {{if eq .ID $.S.Lang}}selected{{end}}>{{.Name}}</option>{{end}}</select></label>
+    <label>Script <textarea name="body" rows="16" class="mono" spellcheck="false" required>{{.S.Body}}</textarea></label>
+    <label>Stop after, minutes <input type="number" name="timeout_min" min="1" max="60" value="{{div .S.TimeoutSec 60}}" required></label>
+    <button type="submit">Save</button>
+  </form>
+  <p class="muted small">Shell scripts run with <code>/bin/sh</code> as root, PowerShell scripts with Windows PowerShell 5.1 as SYSTEM, with no input. Exit code 0 counts as done; anything else as failed. Output is kept with the job.</p>
+</section>
+{{if not .New}}
+<section class="card">
+  <h2>Run</h2>
+  {{if not .C.Enabled}}<p class="notice">Scripts are turned off on the server. <a href="/settings/scripts">Script settings</a></p>{{else}}
+  <form method="post" action="/scripts/{{.S.ID}}/run" data-confirm="Run {{.S.Name}} on the selected hosts, as {{if eq .S.Lang "powershell"}}SYSTEM{{else}}root{{end}}?">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label class="check"><input type="checkbox" data-check-all="id"> All hosts it can run on</label>
+    <div class="pick">
+    {{range .Hosts}}<label class="check{{if .Refusal}} muted{{end}}"><input type="checkbox" name="id" value="{{.A.ID}}" {{if .Checked}}checked{{end}} {{if .Refusal}}disabled{{end}}> {{.A.Hostname}}{{if eq .A.Role "pve-node"}} <span class="tag">PVE</span>{{end}}{{if .Refusal}} <span class="small">({{.Refusal}})</span>{{end}}</label>
+    {{end}}
+    </div>
+    <p class="muted small">It runs the script as saved now; save first if you changed it. Proxmox nodes run it too: it can touch every guest on them.</p>
+    <label>Authenticator code <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required></label>
+    <button type="submit">Run</button>
+  </form>{{end}}
+</section>
+{{end}}
+</div>
+{{if .Runs}}
+<section class="card">
+  <h2>Runs</h2>
+  <div class="scroll">
+  <table class="small">
+  <thead><tr><th>Started</th><th>By</th><th class="num">Hosts</th></tr></thead>
+  <tbody>{{range .Runs}}<tr><td><a href="/scripts/runs/{{.ID}}">{{date .CreatedAt}}</a></td><td>{{.CreatedBy}}</td><td class="num">{{.Hosts}}</td></tr>{{end}}</tbody>
+  </table></div>
+</section>
+{{end}}
+{{if not .New}}
+<section class="danger">
+  <h2>Delete</h2>
+  <p>Past runs keep their copy of the script and their output.</p>
+  <form method="post" action="/scripts/{{.S.ID}}/delete" data-confirm="Delete the script {{.S.Name}}? Its past runs keep their copy.">
+    <input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="danger">Delete script</button>
+  </form>
+</section>
+{{end}}
+{{end}}

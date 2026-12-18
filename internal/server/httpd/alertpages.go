@@ -1,0 +1,852 @@
+package httpd
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/sentinel-communications/minirmm-open/internal/server/notify"
+	"github.com/sentinel-communications/minirmm-open/internal/server/store"
+)
+
+// --- alert history ---
+
+type alertRow struct {
+	*store.Alert
+	TypeName string
+	Held     bool // pending, due later (quiet hours, grouping window or retry)
+	Sends    []alertSend
+}
+
+type alertSend struct{ Name, State string }
+
+type alertsData struct {
+	page
+	Alerts  []alertRow
+	Types   []alertType
+	Type    string
+	AgentID string
+	Host    string
+	Older   int64
+}
+
+const alertsPerPage = 100
+
+func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	q := r.URL.Query()
+	f := store.AlertFilter{Type: q.Get("type"), AgentID: q.Get("host")}
+	if f.AgentID != "" && !validID(f.AgentID) {
+		f.AgentID = ""
+	}
+	if _, ok := alertTypeOf(f.Type); !ok {
+		f.Type = ""
+	}
+	f.Before, _ = strconv.ParseInt(q.Get("before"), 10, 64)
+	list, err := s.st.ListAlerts(ctx, f, alertsPerPage+1)
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	d := alertsData{page: s.basePage(r, "alerts"), Types: alertTypes, Type: f.Type, AgentID: f.AgentID}
+	if len(list) > alertsPerPage {
+		list = list[:alertsPerPage]
+		d.Older = list[len(list)-1].ID
+	}
+	now := time.Now()
+	c, _ := s.alertSettings(ctx)
+	for _, a := range list {
+		t, _ := alertTypeOf(a.Type)
+		row := alertRow{Alert: a, TypeName: t.Name, Held: a.State == store.AlertPending && a.DueAt.After(now)}
+		ids := make([]string, 0, len(a.Deliveries))
+		for id := range a.Deliveries {
+			ids = append(ids, id)
+		}
+		slices.Sort(ids)
+		for _, id := range ids {
+			name := id + " (deleted channel)"
+			if c != nil {
+				if ch := c.channel(id); ch != nil {
+					name = ch.Name
+				}
+			}
+			row.Sends = append(row.Sends, alertSend{Name: name, State: a.Deliveries[id]})
+		}
+		d.Alerts = append(d.Alerts, row)
+	}
+	if f.AgentID != "" {
+		if a, err := s.st.GetAgent(ctx, f.AgentID); err == nil {
+			d.Host = hostLabel(a)
+		}
+	}
+	d.Flash = q.Get("flash")
+	s.ui.Render(w, http.StatusOK, "alerts", "", d)
+}
+
+// --- alert settings ---
+
+type alertSettingsData struct {
+	page
+	C          *alertSettings
+	Channels   []channelRow
+	Rules      []ruleRow
+	DefaultURL string
+	ServerTZ   string
+	Days       []string
+}
+
+type channelRow struct {
+	*channel
+	Target string
+	Used   int // rules that use it
+}
+
+type ruleRow struct {
+	*rule
+	N         int
+	Types     string
+	AppliesTo string
+	Channels  string
+	Last      bool
+}
+
+func (s *Server) alertSettingsPage(w http.ResponseWriter, r *http.Request, code int, c *alertSettings, errMsg string) {
+	ctx := r.Context()
+	if c == nil {
+		var err error
+		if c, err = s.alertSettings(ctx); err != nil {
+			s.pageError(w, r, err)
+			return
+		}
+	}
+	d := alertSettingsData{
+		page:     s.basePage(r, "settings"),
+		C:        c,
+		ServerTZ: time.Local.String(),
+		Days:     []string{"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"},
+	}
+	d.DefaultURL = s.dashboardURL(&alertSettings{})
+	groups, hosts := s.namesForRules(ctx)
+	for i := range c.Channels {
+		ch := &c.Channels[i]
+		row := channelRow{channel: ch, Target: channelTarget(ch)}
+		for _, ru := range c.Rules {
+			if slices.Contains(ru.Channels, ch.ID) {
+				row.Used++
+			}
+		}
+		d.Channels = append(d.Channels, row)
+	}
+	for i := range c.Rules {
+		ru := &c.Rules[i]
+		d.Rules = append(d.Rules, ruleRow{rule: ru, N: i + 1, Types: ruleTypes(ru), AppliesTo: ruleScope(ru, groups, hosts),
+			Channels: ruleChannels(c, ru), Last: i == len(c.Rules)-1})
+	}
+	d.Flash = r.URL.Query().Get("flash")
+	d.Error = errMsg
+	s.ui.Render(w, code, "alertsettings", "", d)
+}
+
+// namesForRules maps group IDs and agent IDs to names for rule summaries.
+func (s *Server) namesForRules(ctx context.Context) (map[int64]string, map[string]string) {
+	groups, hosts := map[int64]string{}, map[string]string{}
+	if gs, err := s.st.ListGroups(ctx); err == nil {
+		for _, g := range gs {
+			groups[g.ID] = g.Name
+		}
+	}
+	if as, err := s.st.ListAgents(ctx); err == nil {
+		for _, a := range as {
+			hosts[a.ID] = hostLabel(a)
+		}
+	}
+	return groups, hosts
+}
+
+func ruleTypes(ru *rule) string {
+	if len(ru.Types) == 0 {
+		return "every alert"
+	}
+	var names []string
+	for _, id := range ru.Types {
+		if t, ok := alertTypeOf(id); ok {
+			names = append(names, t.Name)
+		}
+	}
+	return strings.Join(names, "; ")
+}
+
+func ruleScope(ru *rule, groups map[int64]string, hosts map[string]string) string {
+	if !ru.filtered() {
+		return "all hosts, and alerts not about a host"
+	}
+	var parts []string
+	for _, g := range ru.Groups {
+		n := groups[g]
+		if n == "" {
+			n = fmt.Sprintf("deleted group %d", g)
+		}
+		parts = append(parts, "group "+n)
+	}
+	for _, h := range ru.Hosts {
+		n := hosts[h]
+		if n == "" {
+			n = h + " (deleted)"
+		}
+		parts = append(parts, n)
+	}
+	return strings.Join(parts, ", ")
+}
+
+func ruleChannels(c *alertSettings, ru *rule) string {
+	var names []string
+	for _, id := range ru.Channels {
+		if ch := c.channel(id); ch != nil {
+			n := ch.Name
+			if !ch.Enabled {
+				n += " (off)"
+			}
+			names = append(names, n)
+		}
+	}
+	if len(names) == 0 {
+		return "no channel"
+	}
+	return strings.Join(names, ", ")
+}
+
+func (s *Server) handleAlertSettings(w http.ResponseWriter, r *http.Request) {
+	s.alertSettingsPage(w, r, http.StatusOK, nil, "")
+}
+
+// editAlertSettings loads, changes and saves the alert settings under a
+// lock, so two admins editing at once do not lose each other's changes.
+func (s *Server) editAlertSettings(ctx context.Context, f func(c *alertSettings) error) (*alertSettings, error) {
+	s.notifyMu.Lock()
+	defer s.notifyMu.Unlock()
+	c, err := s.alertSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := f(c); err != nil {
+		return c, err
+	}
+	return c, s.saveAlertSettings(ctx, c)
+}
+
+// errForm is a validation error to show on the form.
+type errForm struct{ msg string }
+
+func (e errForm) Error() string { return e.msg }
+
+// handleSaveAlertSettings stores the general settings (quiet hours,
+// grouping, reports, links).
+func (s *Server) handleSaveAlertSettings(w http.ResponseWriter, r *http.Request) {
+	si := sessionFrom(r)
+	ctx := r.Context()
+	c, err := s.editAlertSettings(ctx, func(c *alertSettings) error { return parseGeneralAlertSettings(r, c) })
+	var fe errForm
+	switch {
+	case errors.As(err, &fe):
+		s.alertSettingsPage(w, r, http.StatusBadRequest, c, fe.msg)
+		return
+	case err != nil:
+		s.pageError(w, r, err)
+		return
+	}
+	s.log.Info("alert settings changed", "by", si.Username)
+	_ = s.st.Audit(ctx, si.Username, "settings.alerts", "", fmt.Sprintf("quiet=%t dedup=%dm weekly=%t", c.QuietEnabled, c.DedupMinutes, c.WeeklyEnabled), remoteIP(r))
+	http.Redirect(w, r, "/settings/alerts?flash="+url.QueryEscape("Saved."), http.StatusSeeOther)
+}
+
+func parseGeneralAlertSettings(r *http.Request, c *alertSettings) error {
+	v := func(k string) string { return strings.TrimSpace(r.PostFormValue(k)) }
+	on := func(k string) bool { return r.PostFormValue(k) == "on" }
+	c.QuietEnabled = on("quiet_enabled")
+	c.QuietStart, c.QuietEnd, c.TimeZone = v("quiet_start"), v("quiet_end"), v("time_zone")
+	c.DedupMinutes, _ = strconv.Atoi(v("dedup_minutes"))
+	c.RebootDays, _ = strconv.Atoi(v("reboot_days"))
+	c.WeeklyEnabled = on("weekly_enabled")
+	c.WeeklyDay, _ = strconv.Atoi(v("weekly_day"))
+	c.WeeklyHour, _ = strconv.Atoi(v("weekly_hour"))
+	c.DashboardURL = strings.TrimRight(v("dashboard_url"), "/")
+	if _, err := parseHHMM(c.QuietStart); err != nil {
+		return errForm{"quiet hours: " + err.Error()}
+	}
+	if _, err := parseHHMM(c.QuietEnd); err != nil {
+		return errForm{"quiet hours: " + err.Error()}
+	}
+	if c.TimeZone != "" {
+		if _, err := time.LoadLocation(c.TimeZone); err != nil {
+			return errForm{fmt.Sprintf("unknown time zone %q", c.TimeZone)}
+		}
+	}
+	if c.DedupMinutes < 1 || c.DedupMinutes > 24*60 {
+		return errForm{"the grouping window must be 1 to 1440 minutes"}
+	}
+	if c.RebootDays < 1 || c.RebootDays > 365 {
+		return errForm{"reboot pending days must be 1 to 365"}
+	}
+	if c.WeeklyDay < 0 || c.WeeklyDay > 6 || c.WeeklyHour < 0 || c.WeeklyHour > 23 {
+		return errForm{"pick a day and an hour for the weekly report"}
+	}
+	if c.DashboardURL != "" {
+		u, err := url.Parse(c.DashboardURL)
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return errForm{"the dashboard URL must be an https URL such as https://rmm.example.lan:8443"}
+		}
+	}
+	return nil
+}
+
+func splitList(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// --- channels ---
+
+type channelData struct {
+	page
+	Ch        *channel
+	New       bool
+	EmailTo   string
+	HasToken  bool
+	HasPass   bool
+	HasURL    bool
+	HasSecret bool
+	HasAuth   bool
+}
+
+func (s *Server) channelPage(w http.ResponseWriter, r *http.Request, code int, ch *channel, isNew bool, errMsg string) {
+	d := channelData{page: s.basePage(r, "settings"), Ch: ch, New: isNew}
+	switch {
+	case ch.Ntfy != nil:
+		d.HasToken = ch.Ntfy.Token != ""
+	case ch.Email != nil:
+		d.HasPass, d.EmailTo = ch.Email.Password != "", strings.Join(ch.Email.To, ", ")
+	case ch.Webhook != nil:
+		d.HasURL, d.HasSecret, d.HasAuth = ch.Webhook.URL != "", ch.Webhook.Secret != "", ch.Webhook.Auth != ""
+	}
+	d.Error = errMsg
+	d.Flash = r.URL.Query().Get("flash")
+	s.ui.Render(w, code, "alertchannel", "", d)
+}
+
+func newChannel(kind string) *channel {
+	ch := &channel{Kind: kind, Enabled: true}
+	switch kind {
+	case kindNtfy:
+		ch.Name, ch.Ntfy = "ntfy", &ntfySettings{Server: "https://ntfy.sh"}
+	case kindEmail:
+		ch.Name, ch.Email = "Email", &emailSettings{Port: 587, Security: notify.SecuritySTARTTLS}
+	case kindWebhook:
+		ch.Name, ch.Webhook = "Webhook", &webhookSettings{Format: notify.FormatJSON}
+	default:
+		return nil
+	}
+	return ch
+}
+
+func (s *Server) handleNewChannel(w http.ResponseWriter, r *http.Request) {
+	ch := newChannel(r.URL.Query().Get("kind"))
+	if ch == nil { // pick one on the settings page
+		http.Redirect(w, r, "/settings/alerts", http.StatusSeeOther)
+		return
+	}
+	s.channelPage(w, r, http.StatusOK, ch, true, "")
+}
+
+func (s *Server) handleChannel(w http.ResponseWriter, r *http.Request) {
+	c, err := s.alertSettings(r.Context())
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	ch := c.channel(r.PathValue("id"))
+	if ch == nil {
+		s.notFound(w, r)
+		return
+	}
+	s.channelPage(w, r, http.StatusOK, ch, false, "")
+}
+
+// handleSaveChannel creates (POST /settings/alerts/channels) or updates
+// (POST /settings/alerts/channels/{id}) a channel. Empty secret fields keep
+// the stored secret; the "clear" boxes remove it.
+func (s *Server) handleSaveChannel(w http.ResponseWriter, r *http.Request) {
+	si := sessionFrom(r)
+	ctx := r.Context()
+	id := r.PathValue("id")
+	isNew := id == ""
+	var form *channel
+	var changed []string
+	_, err := s.editAlertSettings(ctx, func(c *alertSettings) error {
+		var ch *channel
+		if isNew {
+			ch = newChannel(r.PostFormValue("kind"))
+			if ch == nil {
+				return errForm{"unknown channel kind"}
+			}
+			ch.ID = strings.ToLower(store.NewID())[:12]
+		} else {
+			old := c.channel(id)
+			if old == nil {
+				return store.ErrNotFound
+			}
+			cp := *old
+			ch = &cp
+		}
+		form = ch
+		var err error
+		changed, err = s.parseChannel(r, c, ch)
+		if err != nil {
+			return err
+		}
+		if isNew {
+			c.Channels = append(c.Channels, *ch)
+		} else {
+			*c.channel(id) = *ch
+		}
+		return nil
+	})
+	var fe errForm
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		s.notFound(w, r)
+		return
+	case errors.As(err, &fe):
+		s.channelPage(w, r, http.StatusBadRequest, form, isNew, fe.msg)
+		return
+	case err != nil:
+		s.pageError(w, r, err)
+		return
+	}
+	action := "settings.alerts.channel-edit"
+	if isNew {
+		action = "settings.alerts.channel-add"
+	}
+	detail := fmt.Sprintf("name=%q kind=%s enabled=%t", form.Name, form.Kind, form.Enabled)
+	if len(changed) > 0 {
+		detail += " " + strings.Join(changed, " ")
+	}
+	_ = s.st.Audit(ctx, si.Username, action, form.ID, detail, remoteIP(r))
+	msg := "Channel saved."
+	if isNew {
+		msg = "Channel added. Add it to a rule below so alerts reach it."
+	}
+	redirectFlash(w, r, "/settings/alerts", msg)
+}
+
+// parseChannel reads the channel form into ch and validates it.
+func (s *Server) parseChannel(r *http.Request, c *alertSettings, ch *channel) ([]string, error) {
+	v := func(k string) string { return strings.TrimSpace(r.PostFormValue(k)) }
+	on := func(k string) bool { return r.PostFormValue(k) == "on" }
+	var changed []string
+	ch.Name = oneLineForm(v("name"))
+	ch.Enabled = on("enabled")
+	if ch.Name == "" || len(ch.Name) > 64 {
+		return nil, errForm{"give the channel a name of up to 64 characters"}
+	}
+	for _, o := range c.Channels {
+		if o.ID != ch.ID && strings.EqualFold(o.Name, ch.Name) {
+			return nil, errForm{"another channel is already called " + ch.Name}
+		}
+	}
+	// secret handles one sealed field: a new value replaces it, the clear
+	// box removes it.
+	secret := func(field, formKey string, cur *string, raw bool) error {
+		val := v(formKey)
+		if raw {
+			val = r.PostFormValue(formKey)
+		}
+		switch {
+		case val != "":
+			sealed, err := s.box.Seal(val, sealAAD(ch.ID, field))
+			if err != nil {
+				return err
+			}
+			*cur = sealed
+			changed = append(changed, field+"=changed")
+		case on(formKey+"_clear") && *cur != "":
+			*cur = ""
+			changed = append(changed, field+"=cleared")
+		}
+		return nil
+	}
+	switch ch.Kind {
+	case kindNtfy:
+		n := *ch.Ntfy
+		n.Server, n.Topic = v("ntfy_server"), v("ntfy_topic")
+		if err := secret("token", "ntfy_token", &n.Token, false); err != nil {
+			return nil, err
+		}
+		srv, err := notify.CheckNtfy(n.Server, n.Topic)
+		if err != nil {
+			ch.Ntfy = &n
+			return nil, errForm{err.Error()}
+		}
+		n.Server = srv
+		n.Enabled = ch.Enabled
+		ch.Ntfy = &n
+	case kindEmail:
+		e := *ch.Email
+		e.Host, e.Security, e.Username, e.From = v("email_host"), v("email_security"), v("email_username"), v("email_from")
+		e.Port, _ = strconv.Atoi(v("email_port"))
+		to := v("email_to")
+		e.To = splitList(to)
+		if err := secret("password", "email_password", &e.Password, true); err != nil {
+			return nil, err
+		}
+		list, err := notify.CheckEmail(e.Host, e.Port, e.Security, e.From, to)
+		if err != nil {
+			ch.Email = &e
+			return nil, errForm{err.Error()}
+		}
+		e.To = list
+		e.Enabled = ch.Enabled
+		ch.Email = &e
+	case kindWebhook:
+		wh := *ch.Webhook
+		wh.Format = v("webhook_format")
+		if u := v("webhook_url"); u != "" {
+			if err := notify.CheckWebhook(u, wh.Format); err != nil {
+				ch.Webhook = &wh
+				return nil, errForm{err.Error()}
+			}
+			if err := secret("url", "webhook_url", &wh.URL, false); err != nil {
+				return nil, err
+			}
+			wh.Hint = notify.URLHint(u)
+		} else if wh.URL == "" {
+			ch.Webhook = &wh
+			return nil, errForm{"enter the webhook URL"}
+		} else if err := notify.CheckWebhook("https://stored.invalid/", wh.Format); err != nil {
+			ch.Webhook = &wh
+			return nil, errForm{err.Error()}
+		}
+		if err := secret("secret", "webhook_secret", &wh.Secret, true); err != nil {
+			return nil, err
+		}
+		if err := secret("auth", "webhook_auth", &wh.Auth, true); err != nil {
+			return nil, err
+		}
+		if strings.ContainsAny(r.PostFormValue("webhook_auth"), "\r\n") {
+			ch.Webhook = &wh
+			return nil, errForm{"the Authorization header value must be one line"}
+		}
+		ch.Webhook = &wh
+	}
+	return changed, nil
+}
+
+// oneLineForm trims a single-line form value and drops control characters.
+func oneLineForm(s string) string {
+	return strings.Join(strings.FieldsFunc(s, func(r rune) bool { return r < ' ' || r == 0x7f }), " ")
+}
+
+func (s *Server) handleDeleteChannel(w http.ResponseWriter, r *http.Request) {
+	si := sessionFrom(r)
+	id := r.PathValue("id")
+	var name string
+	_, err := s.editAlertSettings(r.Context(), func(c *alertSettings) error {
+		ch := c.channel(id)
+		if ch == nil {
+			return store.ErrNotFound
+		}
+		name = ch.Name
+		c.Channels = slices.DeleteFunc(c.Channels, func(x channel) bool { return x.ID == id })
+		for i := range c.Rules {
+			c.Rules[i].Channels = slices.DeleteFunc(c.Rules[i].Channels, func(x string) bool { return x == id })
+		}
+		return nil
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		s.notFound(w, r)
+		return
+	} else if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	_ = s.st.Audit(r.Context(), si.Username, "settings.alerts.channel-delete", id, fmt.Sprintf("name=%q", name), remoteIP(r))
+	redirectFlash(w, r, "/settings/alerts", "Channel "+name+" deleted; rules no longer use it.")
+}
+
+// handleTestChannel sends a test message through one channel right away
+// (turned on or not), using its saved settings, and shows the result.
+// POST /settings/alerts/channels/{id}/test, or the older
+// POST /settings/alerts/test with channel=<id>.
+func (s *Server) handleTestChannel(w http.ResponseWriter, r *http.Request) {
+	si := sessionFrom(r)
+	ctx := r.Context()
+	id := r.PathValue("id")
+	if id == "" {
+		id = r.PostFormValue("channel")
+	}
+	c, err := s.alertSettings(ctx)
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	ch := c.channel(id)
+	if ch == nil {
+		http.Error(w, "unknown channel", http.StatusBadRequest)
+		return
+	}
+	snd, err := s.sender(ch)
+	if err == nil {
+		sctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+		err = snd.Send(sctx, notify.Message{
+			Title:    "MiniRMM test alert",
+			Body:     fmt.Sprintf("This is a test from MiniRMM, sent by %s at %s. If you can read this, the %s channel works.", si.Username, time.Now().Format(time.RFC1123), ch.Name),
+			Priority: notify.PriorityDefault,
+			URL:      strings.TrimRight(s.dashboardURL(c), "/") + "/alerts",
+			Type:     alertTest, TypeName: "Test", Count: 1, Time: time.Now(), Test: true,
+		})
+		cancel()
+	}
+	result := "ok"
+	if err != nil {
+		result = "failed: " + err.Error()
+	}
+	_ = s.st.Audit(ctx, si.Username, "alerts.test", ch.ID, fmt.Sprintf("channel=%q %s", ch.Name, result), remoteIP(r))
+	if err != nil {
+		s.alertSettingsPage(w, r, http.StatusOK, nil, "Test message to "+ch.Name+" failed: "+err.Error())
+		return
+	}
+	redirectFlash(w, r, "/settings/alerts", "Test message sent to "+ch.Name+". Check that it arrived.")
+}
+
+// --- rules ---
+
+type ruleData struct {
+	page
+	R        *rule
+	New      bool
+	AllTypes bool
+	Types    []checkItem
+	Groups   []checkItem
+	Hosts    []checkItem
+	Channels []checkItem
+}
+
+type checkItem struct {
+	Value   string
+	Label   string
+	Note    string
+	Checked bool
+}
+
+func (s *Server) rulePage(w http.ResponseWriter, r *http.Request, code int, c *alertSettings, ru *rule, isNew bool, errMsg string) {
+	ctx := r.Context()
+	d := ruleData{page: s.basePage(r, "settings"), R: ru, New: isNew, AllTypes: len(ru.Types) == 0}
+	for _, t := range alertTypes {
+		d.Types = append(d.Types, checkItem{Value: t.ID, Label: t.Name, Note: t.Priority, Checked: slices.Contains(ru.Types, t.ID)})
+	}
+	if gs, err := s.st.ListGroups(ctx); err == nil {
+		for _, g := range gs {
+			d.Groups = append(d.Groups, checkItem{Value: strconv.FormatInt(g.ID, 10), Label: g.Name, Note: fmt.Sprintf("%d hosts", g.Hosts),
+				Checked: slices.Contains(ru.Groups, g.ID)})
+		}
+	}
+	if as, err := s.st.ListAgents(ctx); err == nil {
+		for _, a := range as {
+			if a.Revoked() && !slices.Contains(ru.Hosts, a.ID) {
+				continue
+			}
+			d.Hosts = append(d.Hosts, checkItem{Value: a.ID, Label: hostLabel(a), Note: a.GroupName, Checked: slices.Contains(ru.Hosts, a.ID)})
+		}
+	}
+	for _, ch := range c.Channels {
+		note := ch.Kind
+		if !ch.Enabled {
+			note += ", off"
+		}
+		d.Channels = append(d.Channels, checkItem{Value: ch.ID, Label: ch.Name, Note: note, Checked: slices.Contains(ru.Channels, ch.ID)})
+	}
+	d.Error = errMsg
+	s.ui.Render(w, code, "alertrule", "", d)
+}
+
+func (s *Server) handleRule(w http.ResponseWriter, r *http.Request) {
+	c, err := s.alertSettings(r.Context())
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	id := r.PathValue("id")
+	if id == "" {
+		s.rulePage(w, r, http.StatusOK, c, &rule{Enabled: true}, true, "")
+		return
+	}
+	_, ru := c.rule(id)
+	if ru == nil {
+		s.notFound(w, r)
+		return
+	}
+	s.rulePage(w, r, http.StatusOK, c, ru, false, "")
+}
+
+func (s *Server) handleSaveRule(w http.ResponseWriter, r *http.Request) {
+	si := sessionFrom(r)
+	ctx := r.Context()
+	id := r.PathValue("id")
+	isNew := id == ""
+	ru := &rule{}
+	c, err := s.editAlertSettings(ctx, func(c *alertSettings) error {
+		if isNew {
+			ru.ID = strings.ToLower(store.NewID())[:12]
+		} else if _, old := c.rule(id); old == nil {
+			return store.ErrNotFound
+		} else {
+			ru.ID = old.ID
+		}
+		if err := s.parseRule(r, c, ru); err != nil {
+			return err
+		}
+		if isNew {
+			c.Rules = append(c.Rules, *ru)
+		} else {
+			_, old := c.rule(id)
+			*old = *ru
+		}
+		return nil
+	})
+	var fe errForm
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		s.notFound(w, r)
+		return
+	case errors.As(err, &fe):
+		s.rulePage(w, r, http.StatusBadRequest, c, ru, isNew, fe.msg)
+		return
+	case err != nil:
+		s.pageError(w, r, err)
+		return
+	}
+	action := "settings.alerts.rule-edit"
+	if isNew {
+		action = "settings.alerts.rule-add"
+	}
+	_ = s.st.Audit(ctx, si.Username, action, ru.ID, fmt.Sprintf("enabled=%t types=%s groups=%v hosts=%v channels=%s",
+		ru.Enabled, strings.Join(ru.Types, ","), ru.Groups, ru.Hosts, strings.Join(ru.Channels, ",")), remoteIP(r))
+	redirectFlash(w, r, "/settings/alerts", "Rule saved.")
+}
+
+// parseRule reads the rule form; every ID must exist.
+func (s *Server) parseRule(r *http.Request, c *alertSettings, ru *rule) error {
+	ctx := r.Context()
+	if err := r.ParseForm(); err != nil {
+		return errForm{"bad form"}
+	}
+	f := r.PostForm
+	ru.Enabled = f.Get("enabled") == "on"
+	ru.Types, ru.Groups, ru.Hosts, ru.Channels = nil, nil, nil, nil
+	if f.Get("all_types") != "on" {
+		for _, t := range f["type"] {
+			if _, ok := alertTypeOf(t); ok && t != alertTest && routeID(t) == t && !slices.Contains(ru.Types, t) {
+				ru.Types = append(ru.Types, t)
+			}
+		}
+		if len(ru.Types) == 0 {
+			return errForm{"pick the alert types (or every alert)"}
+		}
+	}
+	for _, g := range f["group"] {
+		id, err := strconv.ParseInt(g, 10, 64)
+		if err != nil {
+			return errForm{"unknown group"}
+		}
+		if _, err := s.st.GetGroup(ctx, id); err != nil {
+			return errForm{"unknown group"}
+		}
+		if !slices.Contains(ru.Groups, id) {
+			ru.Groups = append(ru.Groups, id)
+		}
+	}
+	for _, h := range f["host"] {
+		if !validID(h) {
+			return errForm{"unknown host"}
+		}
+		if _, err := s.st.GetAgent(ctx, h); err != nil {
+			return errForm{"unknown host"}
+		}
+		if !slices.Contains(ru.Hosts, h) {
+			ru.Hosts = append(ru.Hosts, h)
+		}
+	}
+	for _, ch := range f["channel"] {
+		if c.channel(ch) == nil {
+			return errForm{"unknown channel"}
+		}
+		if !slices.Contains(ru.Channels, ch) {
+			ru.Channels = append(ru.Channels, ch)
+		}
+	}
+	if len(ru.Channels) == 0 {
+		return errForm{"pick at least one channel"}
+	}
+	return nil
+}
+
+func (s *Server) handleDeleteRule(w http.ResponseWriter, r *http.Request) {
+	si := sessionFrom(r)
+	id := r.PathValue("id")
+	_, err := s.editAlertSettings(r.Context(), func(c *alertSettings) error {
+		i, _ := c.rule(id)
+		if i < 0 {
+			return store.ErrNotFound
+		}
+		c.Rules = slices.Delete(c.Rules, i, i+1)
+		return nil
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		s.notFound(w, r)
+		return
+	} else if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	_ = s.st.Audit(r.Context(), si.Username, "settings.alerts.rule-delete", id, "", remoteIP(r))
+	redirectFlash(w, r, "/settings/alerts", "Rule deleted.")
+}
+
+// handleMoveRule moves a rule up or down; order is only for reading, since
+// every matching rule fires.
+func (s *Server) handleMoveRule(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	up := r.PostFormValue("dir") == "up"
+	_, err := s.editAlertSettings(r.Context(), func(c *alertSettings) error {
+		i, _ := c.rule(id)
+		if i < 0 {
+			return store.ErrNotFound
+		}
+		j := i + 1
+		if up {
+			j = i - 1
+		}
+		if j >= 0 && j < len(c.Rules) {
+			c.Rules[i], c.Rules[j] = c.Rules[j], c.Rules[i]
+		}
+		return nil
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		s.notFound(w, r)
+		return
+	} else if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	http.Redirect(w, r, "/settings/alerts#rules", http.StatusSeeOther)
+}

@@ -1,0 +1,20 @@
+[Unit]
+Description=MiniRMM agent
+Documentation=https://github.com/Sentinel-Communications/MiniRMM-Open
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# The agent runs as root because it patches and reboots the system. What it
+# may do is limited by its fixed job list, not by sandboxing, so the usual
+# ProtectSystem-style hardening is deliberately not applied here.
+ExecStart=/usr/local/bin/minirmm-agent run -config /etc/minirmm/agent.yaml
+Restart=always
+RestartSec=10
+# A patch job must not be killed by a stop that systemd times out.
+TimeoutStopSec=90
+KillMode=mixed
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{block "title" .}}MiniRMM{{end}}</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+{{if .User}}
+<header class="top">
+  <a class="brand" href="/hosts">MiniRMM</a>
+  <button type="button" class="menu" aria-expanded="false" aria-controls="menubar">Menu</button>
+  <div class="menubar" id="menubar">
+  <nav>
+    {{range .Menu}}<a href="{{.Href}}" {{if .On}}class="on" aria-current="true"{{end}}>{{.Label}}</a>
+    {{end}}
+  </nav>
+  <form method="post" action="/logout" class="logout">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <a href="/account" class="muted">{{.User}}</a>
+    <button type="submit" class="link">Log out</button>
+  </form>
+  </div>
+</header>
+{{end}}
+<main>
+{{if .Tabs}}<nav class="tabs section" aria-label="Section">{{range .Tabs}}<a href="{{.Href}}" {{if .On}}aria-current="page"{{end}}>{{.Label}}</a>{{end}}</nav>
+{{else if .Back}}<p class="back"><a href="{{.Back.Href}}">← {{.Back.Label}}</a></p>
+{{end}}
+{{if .Flash}}<p class="flash">{{.Flash}}</p>{{end}}
+{{if .Error}}<p class="flash error">{{.Error}}</p>{{end}}
+{{block "content" .}}{{end}}
+</main>
+<footer class="muted">MiniRMM {{.Version}}</footer>
+</body>
+</html>
+
+{{define "jobstatus"}}<span class="tag js-{{.}}">{{.}}</span>{{end}}
+
+{{define "jobrows"}}
+<div class="scroll">
+<table class="small jobs">
+<thead><tr><th>Queued</th>{{if .Host}}<th>Host</th>{{end}}<th>Job</th><th>By</th><th>Status</th><th>Started</th><th class="num">Took</th><th></th></tr></thead>
+<tbody>
+{{range .Jobs}}
+<tr>
+  <td>{{date .CreatedAt}}</td>
+  {{if $.Host}}<td><a href="/hosts/{{.AgentID}}">{{if .Hostname}}{{.Hostname}}{{else}}{{.AgentID}}{{end}}</a></td>{{end}}
+  <td>{{.What}}</td>
+  <td>{{if .ByLink}}<a href="{{.ByLink}}">{{.By}}</a>{{else}}{{.By}}{{end}}</td>
+  <td>{{template "jobstatus" .Status}}{{if .ClosedByServer}} <span class="muted" title="closed by the server; a late result from the agent replaces it">*</span>{{end}}</td>
+  <td>{{if isZero .StartedAt}}–{{else}}{{date .StartedAt}}{{end}}</td>
+  <td class="num">{{durationShort .Duration}}</td>
+  <td><a href="/jobs/{{.ID}}">{{if .Open}}{{if eq .Status "running"}}live output{{else}}details{{end}}{{else}}output{{end}}</a></td>
+</tr>
+{{end}}
+</tbody>
+</table>
+</div>
+{{end}}
+
+{{define "runrows"}}
+<div class="scroll">
+<table class="small">
+<thead><tr><th>Started</th><th>Group</th><th>Trigger</th><th>State</th><th>Summary</th><th></th></tr></thead>
+<tbody>
+{{range .}}
+<tr><td>{{date .StartedAt}}</td><td>{{.GroupName}}</td><td>{{.Trigger}}</td><td><span class="tag run-{{.State}}">{{.State}}</span></td><td>{{.Summary}}</td><td><a href="/runs/{{.ID}}">details</a></td></tr>
+{{end}}
+</tbody>
+</table>
+</div>
+{{end}}
+
+{{/* One small line graph (httpd.chart), drawn by the server. */}}
+{{define "chart"}}
+<section class="card chart">
+  <h3>{{.Title}} <span class="now">{{.Last}}</span></h3>
+  <div class="plot" data-points="{{.Data}}">
+    <svg viewBox="0 0 400 110" preserveAspectRatio="none" role="img" aria-label="{{.Title}}, {{.From}} to now; last {{.Last}}">
+      <line class="grid" x1="0" y1="4" x2="400" y2="4"></line><line class="grid" x1="0" y1="55" x2="400" y2="55"></line><line class="grid" x1="0" y1="106" x2="400" y2="106"></line>
+      {{range .Lines}}<polyline points="{{.}}"></polyline>{{end}}
+      {{range .Dots}}<line class="dotmark" x1="{{index . 0}}" y1="{{index . 1}}" x2="{{index . 0}}" y2="{{index . 1}}"></line>{{end}}
+      <line class="cross" x1="0" y1="0" x2="0" y2="110"></line>
+    </svg>
+    <span class="top-label">{{.Top}}</span><span class="bottom-label">{{.Bottom}}</span>
+  </div>
+  <div class="axis"><span>{{.From}}</span><span class="tip"></span><span>{{.To}}</span></div>
+  <details><summary class="small">As a table</summary>
+  <div class="tall">
+  <div class="scroll">
+  <table class="small flow"><thead><tr><th>From</th><th>Average</th><th>Peak</th></tr></thead>
+  <tbody>{{range .Rows}}<tr><td>{{index . 0}}</td><td>{{index . 1}}</td><td>{{index . 2}}</td></tr>{{end}}</tbody></table>
+  </div>
+  </div>
+  </details>
+</section>
+{{end}}

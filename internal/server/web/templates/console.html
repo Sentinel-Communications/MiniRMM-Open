@@ -1,0 +1,14 @@
+{{define "title"}}Console: {{.C.Hostname}} · MiniRMM{{end}}
+{{define "content"}}
+<link rel="stylesheet" href="/static/vendor/xterm/xterm.css">
+<script src="/static/vendor/xterm/xterm.js" defer></script>
+<script src="/static/vendor/xterm/addon-fit.js" defer></script>
+<script src="/static/console.js" defer></script>
+<div class="head">
+  <h1><a href="/hosts/{{.C.AgentID}}">{{.C.Hostname}}</a></h1>
+  <span class="muted small">as {{.C.Account}}{{if .Node}} · <span class="warn">Proxmox VE node</span>{{end}} · {{if .Record}}recorded{{else}}not recorded{{end}} · until {{date .Until}} at the latest</span>
+  <button type="button" class="small danger" id="console-end">End session</button>
+</div>
+<p id="console-status" class="small" role="status">Connecting…</p>
+<div id="terminal" class="terminal" data-live="/console/{{.C.ID}}/ws?ticket={{.Ticket}}" data-build="{{.Build}}" data-record="/consoles/{{.C.ID}}"></div>
+{{end}}

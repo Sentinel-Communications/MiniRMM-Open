@@ -1,0 +1,101 @@
+{{define "title"}}Agent updates · MiniRMM{{end}}
+{{define "content"}}
+<h1>Agent updates</h1>
+<p class="intro">Agents update themselves through signed <code>update-agent</code> jobs. Each agent checks the release signature with the key built into it, refuses older versions, and keeps its previous binary: if the new one does not check in within 5 minutes, the previous one is restored. Per host (host page, or select hosts on Hosts and pick "Update agent"), all at once, or as a rollout under the update policy below: a canary first, a soak, the other guests in batches, then the Proxmox node agents one at a time. The MiniRMM server's own agent is never part of a rollout: update it by hand.</p>
+{{if not .KeySet}}<p class="warn">No release key: this server was built without one and <code>release_pubkey</code> is not set in server.yaml, so no release can be imported.</p>{{end}}
+
+<section class="card">
+  <div class="head">
+    <h2>Agents by version</h2>
+    {{if .Outdated}}
+    {{if .Active}}<a href="/runs/{{.Active.ID}}" class="small">Rollout open: {{.Active.GroupName}}</a>{{else}}
+    <form method="post" action="/updates/rollout" class="inline" data-confirm="Start a rollout to {{.Outdated}} outdated agent(s) under the update policy? The canary updates first.">
+      <input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="small">Start rollout</button>
+    </form>{{end}}
+    <form method="post" action="/updates/all" class="inline" data-confirm="Update {{.Outdated}} outdated agent(s) to the latest release? Each agent restarts once.">
+      <input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="small">Update {{.Outdated}} outdated agent{{if ne .Outdated 1}}s{{end}}</button>
+    </form>
+    {{end}}
+  </div>
+  <div class="scroll">
+  <table class="small">
+  <thead><tr><th>Version</th><th class="num">Agents</th><th></th></tr></thead>
+  <tbody>
+  {{range .Versions}}
+  <tr><td class="mono">{{.Version}}</td><td class="num">{{.Agents}}</td>
+    <td>{{if .Old}}<span class="tag warn">predates self-update</span> <span class="muted">re-run the install one-liner on these hosts once</span>{{else if .Outdated}}<span class="tag">update available</span>{{end}}</td></tr>
+  {{else}}
+  <tr><td colspan="3" class="muted">No agents enrolled.</td></tr>
+  {{end}}
+  </tbody>
+  </table>
+  </div>
+</section>
+
+<section class="card">
+  <h2>Update policy</h2>
+  <p class="muted small">{{if eq .Pol.Trigger "automatic"}}Automatic: a rollout starts in the window when an agent is behind the newest release{{with .Next}}; next window {{date .}}{{end}}.{{else}}Manual: rollouts start only with Start rollout.{{end}} A rollout stops at the failure threshold (a rolled-back update counts as a failure) or when any canary fails. Offline agents are updated when they check in, for 7 days.</p>
+  <form method="post" action="/updates/policy">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Trigger <select name="trigger"><option value="manual" {{if ne .Pol.Trigger "automatic"}}selected{{end}}>manual</option><option value="automatic" {{if eq .Pol.Trigger "automatic"}}selected{{end}}>automatic</option></select></label>
+    <div class="days">{{range .Days}}<label class="check"><input type="checkbox" name="day" value="{{.Bit}}" {{if .On}}checked{{end}}> {{.Name}}</label>{{end}}</div>
+    <label>Start time (24h) <input name="start_time" value="{{.Pol.StartTime}}" pattern="[0-2][0-9]:[0-5][0-9]" required></label>
+    <label>Time zone (IANA name; empty: server time) <input name="time_zone" value="{{.Pol.TimeZone}}"></label>
+    <label>Canary group <select name="canary_group"><option value="0">none: the first batch is the canary</option>{{range .Groups}}{{if ne .Builtin "pve-nodes"}}<option value="{{.ID}}" {{if eq .ID $.Pol.CanaryGroup}}selected{{end}}>{{.Name}} ({{.Hosts}})</option>{{end}}{{end}}</select></label>
+    <label>Soak after the canary, hours (automatic rollouts; manual ones wait for Continue) <input type="number" name="soak_hours" min="0" max="336" value="{{.Pol.SoakHours}}"></label>
+    <label>Batch size <input type="number" name="batch_size" min="1" max="100" value="{{.Pol.BatchSize}}"></label>
+    <label>Stop after this many failures or rollbacks <input type="number" name="threshold" min="1" max="1000" value="{{.Pol.Threshold}}"></label>
+    <button type="submit">Save policy</button>
+  </form>
+</section>
+
+<section class="card">
+  <h2>Releases</h2>
+  {{if .Releases}}
+  <div class="scroll">
+  <table class="small">
+  <thead><tr><th>Version</th><th>Platforms</th><th>Imported</th><th></th></tr></thead>
+  <tbody>
+  {{range .Releases}}
+  <tr class="{{if .Withdrawn}}muted{{end}}">
+    <td class="mono">{{.Version}}{{if .Withdrawn}} <span class="tag warn">withdrawn</span>{{end}}</td>
+    <td>{{range .Platforms}}<div><span class="mono">{{.Platform}}</span> <span class="muted mono" title="SHA-256 {{.SHA256}}">{{slice .SHA256 0 12}}…</span> {{bytes .Size}}, protocol {{.Protocol}}{{if .Withdrawn}} (withdrawn){{end}}</div>{{end}}</td>
+    <td>{{with index .Platforms 0}}{{date .CreatedAt}} by {{.CreatedBy}}{{end}}</td>
+    <td>{{if not .Withdrawn}}
+      <form method="post" action="/updates/{{.Version}}/withdraw" class="inline" data-confirm="Withdraw {{.Version}}? It will no longer be offered. Agents already on it stay on it.">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="small">Withdraw</button>
+      </form>{{end}}</td>
+  </tr>
+  {{end}}
+  </tbody>
+  </table>
+  </div>
+  {{else}}
+  <p class="muted">No releases imported yet.</p>
+  {{end}}
+</section>
+
+<section class="card">
+  <h2>Import a release</h2>
+  <p class="muted small">Build and sign on a build machine with <code>make dist RELEASE_KEY=/path/to/release.key</code>, then import here, one platform at a time: the agent binary with its <code>.manifest.json</code> and <code>.sig</code>. Or, on the server: <code>minirmm-server release import DIR</code>. The signature is checked against the release key before anything is stored.</p>
+  <form method="post" action="/updates/upload" enctype="multipart/form-data">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Agent binary <input type="file" name="binary" required></label>
+    <label>Manifest (.manifest.json) <input type="file" name="manifest" required></label>
+    <label>Signature (.sig) <input type="file" name="signature" required></label>
+    <button type="submit">Import</button>
+  </form>
+</section>
+<section class="card">
+  <h2>Fetch releases from GitHub</h2>
+  <p class="muted small">Off by default. When on, the server checks the repository's latest releases once a day and imports agent builds it does not have. Each build's signature is checked against the release key before it is stored, exactly as for an upload. Importing a release does not update any agent.</p>
+  {{with .GitHub}}{{if not .CheckedAt.IsZero}}<p class="small">Last check {{date .CheckedAt}}: <span class="{{if .Failed}}warn{{end}}">{{.Result}}</span></p>{{end}}{{end}}
+  <form method="post" action="/updates/github">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label class="check"><input type="checkbox" name="enabled" value="1" {{if .GitHub.Enabled}}checked{{end}}> Check daily</label>
+    <label>Repository (owner/name) <input name="repo" value="{{.GitHub.Repo}}" placeholder="Sentinel-Communications/MiniRMM-Open"></label>
+    <button type="submit">Save</button>
+    {{if .GitHub.Repo}}<button type="submit" name="check" value="1" class="small">Check now</button>{{end}}
+  </form>
+</section>
+{{end}}

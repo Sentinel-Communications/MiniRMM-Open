@@ -1,0 +1,40 @@
+{{define "title"}}{{if .New}}New rule{{else}}Rule{{end}} · Alert settings · MiniRMM{{end}}
+{{define "content"}}
+<h1>{{if .New}}New rule{{else}}Edit rule{{end}}</h1>
+<p class="muted"><a href="/settings/alerts#rules">Alert settings</a></p>
+<form method="post" action="{{if .New}}/settings/alerts/rules{{else}}/settings/alerts/rules/{{.R.ID}}{{end}}" class="policy">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<label class="check"><input type="checkbox" name="enabled" {{if .R.Enabled}}checked{{end}}> Turned on</label>
+<div class="cards">
+<section class="card">
+  <h2>Alerts</h2>
+  <label class="check"><input type="checkbox" name="all_types" {{if .AllTypes}}checked{{end}}> Every alert type (including ones added later)</label>
+  <p class="muted small">Or only these:</p>
+  {{range .Types}}<label class="check"><input type="checkbox" name="type" value="{{.Value}}" {{if .Checked}}checked{{end}}> {{.Label}} <span class="muted">({{.Note}})</span></label>{{end}}
+  <p class="muted small">"Agent offline" also covers its "back online" message.</p>
+</section>
+<section class="card">
+  <h2>About</h2>
+  <p class="muted small">Leave all unticked for every host, and for alerts not about a host (weekly report, server certificate). Ticked: only alerts about these groups or hosts.</p>
+  <h3>Groups</h3>
+  {{range .Groups}}<label class="check"><input type="checkbox" name="group" value="{{.Value}}" {{if .Checked}}checked{{end}}> {{.Label}} <span class="muted">({{.Note}})</span></label>{{end}}
+  <h3>Hosts</h3>
+  {{range .Hosts}}<label class="check"><input type="checkbox" name="host" value="{{.Value}}" {{if .Checked}}checked{{end}}> {{.Label}} <span class="muted">({{.Note}})</span></label>{{else}}<p class="muted small">No hosts.</p>{{end}}
+</section>
+<section class="card">
+  <h2>Send to</h2>
+  {{range .Channels}}<label class="check"><input type="checkbox" name="channel" value="{{.Value}}" {{if .Checked}}checked{{end}}> {{.Label}} <span class="muted">({{.Note}})</span></label>{{else}}<p class="muted small">No channels yet: <a href="/settings/alerts">add one</a> first.</p>{{end}}
+</section>
+</div>
+<button type="submit">{{if .New}}Add rule{{else}}Save{{end}}</button>
+</form>
+{{if not .New}}
+<section class="danger">
+  <h2>Delete</h2>
+  <form method="post" action="/settings/alerts/rules/{{.R.ID}}/delete" data-confirm="Delete this rule?">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button type="submit" class="danger">Delete rule</button>
+  </form>
+</section>
+{{end}}
+{{end}}

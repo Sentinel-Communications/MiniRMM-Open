@@ -1,0 +1,37 @@
+{{define "title"}}Inventory · MiniRMM{{end}}
+{{define "content"}}
+<div class="hostshead">
+  <h1>Inventory</h1>
+  <form method="get" action="/inventory" class="search" role="search">
+    <input type="search" name="q" value="{{.Q}}" maxlength="100" placeholder="Software, serial, model or CPU" aria-label="Search the inventory">
+  </form>
+</div>
+{{if .Q}}
+<section class="card">
+  <h2>Software matching “{{.Q}}”</h2>
+  {{if .Hits}}
+  <div class="scroll">
+  <table class="small">
+  <thead><tr><th>Name</th><th>Version</th><th>Publisher</th><th>Hosts</th></tr></thead>
+  <tbody>{{range .Hits}}<tr><td>{{.Name}}</td><td class="mono">{{.Version}}</td><td>{{.Publisher}}</td>
+    <td>{{range $i, $h := .Hosts}}{{if $i}}, {{end}}<a href="/hosts/{{$h.ID}}?tab=inventory">{{$h.Hostname}}</a>{{end}}</td></tr>{{end}}</tbody>
+  </table></div>
+  {{if .More}}<p class="muted small">Only the first 1000 matches; search for more words to narrow it down.</p>{{end}}
+  {{else}}<p class="muted">No installed software matches.</p>{{end}}
+</section>
+{{end}}
+<section class="card">
+  <h2>{{if .Q}}Hardware matching “{{.Q}}”{{else}}Hardware{{end}}</h2>
+  {{if .Hosts}}
+  <div class="scroll">
+  <table class="small">
+  <thead><tr><th>Host</th><th>Maker and model</th><th>Serial</th><th>CPU</th><th class="num">Memory</th><th class="num">Software</th><th>Collected</th></tr></thead>
+  <tbody>{{range .Hosts}}<tr><td><a href="/hosts/{{.A.ID}}?tab=inventory">{{.A.Hostname}}</a></td>
+    {{with .Inv}}<td>{{.Hardware.Vendor}} {{.Hardware.Model}}</td><td class="mono">{{.Hardware.Serial}}</td><td>{{.Hardware.CPU}}{{if .Hardware.Cores}} <span class="muted">×{{.Hardware.Cores}}</span>{{end}}</td>
+    <td class="num">{{kb .Hardware.MemoryKB}}</td><td class="num">{{.SoftwareN}}</td><td>{{ago .CollectedAt}}</td>
+    {{else}}<td colspan="6" class="muted">{{if $.Q}}–{{else if .A.ScriptsMode}}not yet{{else}}agent too old (0.16 or later needed){{end}}</td>{{end}}</tr>{{end}}</tbody>
+  </table></div>
+  {{else}}<p class="muted">{{if .Q}}No host's hardware matches.{{else}}No hosts yet.{{end}}</p>{{end}}
+</section>
+<p class="muted small">Agents send their inventory once a day. In virtual machines the maker, model and serial are the virtual machine's; containers show none.</p>
+{{end}}

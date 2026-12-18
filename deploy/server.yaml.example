@@ -1,0 +1,51 @@
+# MiniRMM server configuration (/etc/minirmm/server.yaml).
+# Only settings needed at startup live here; everything else is in the UI.
+
+# Where the database, PKI, secret key and agent downloads live.
+data_dir: /var/lib/minirmm
+
+# Dashboard (HTTPS) and agent API (mutual TLS).
+admin_listen: ":8443"
+agent_listen: ":8444"
+
+# Names and addresses for the server certificate. Leave ips empty to use
+# every non-loopback IPv4 address of this machine.
+# hostname: minirmm
+# dns_names: [minirmm.home.arpa]
+# ips: [192.168.1.10]
+
+# What agents are told to connect to. Default: first dns_name, else first IP.
+# Prefer a DNS name so the server can change IP later.
+# agent_server: minirmm.home.arpa:8444
+
+# Name constraints written into the root CA on FIRST START ONLY. The root can
+# then vouch only for these names and networks, which keeps it harmless if
+# you import it into a browser. Defaults: the hostname, the parent domain of
+# each dns_name, and the /24 around each IP. Changing them later means a new
+# CA and re-enrolling every agent, so set them now if the defaults are wrong.
+# ca_permitted_dns: [minirmm, home.arpa]
+# ca_permitted_nets: [192.168.1.0/24]
+
+# agent_cert_lifetime: 2160h   # 90 days
+# checkin_interval: 60s
+# scan_interval: 6h           # agents scan packages this often (15m to 168h)
+# offline_after_missed: 3
+# session_lifetime: 12h
+# log_level: info
+
+# Tunnel listener for agents in tunnel mode (milestone 2). Off by default.
+# Point a cloudflared ingress rule at http://localhost:8080 and protect the
+# hostname with a Cloudflare Access application that allows a service token.
+# tunnel_listen: 127.0.0.1:8080
+# tunnel_access_team_domain: myteam.cloudflareaccess.com
+# tunnel_access_aud: <Access application AUD tag>
+# tunnel_require_access_jwt: true   # set false only for testing
+
+# Encrypted backups (minirmm-server backup, nightly with minirmm-backup.timer).
+# backup_recipient is the age public key backups are encrypted to. Create
+# the key pair OFF the server (minirmm-server backup keygen, or age-keygen)
+# and keep the secret key there: a backup contains the CA key and the
+# secret key, and is useless to a thief without it.
+#backup_recipient: age1...
+#backup_dir: /var/lib/minirmm/backups
+#backup_keep: 14

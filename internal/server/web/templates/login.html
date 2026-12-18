@@ -1,0 +1,16 @@
+{{define "title"}}Log in · MiniRMM{{end}}
+{{define "content"}}
+<section class="login">
+  <h1>MiniRMM</h1>
+  <form method="post" action="/login{{if .Next}}?next={{.Next | urlquery}}{{end}}">
+    <label>Username <input name="username" autocomplete="username" required autofocus></label>
+    <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+    <button type="submit">Next</button>
+  </form>
+  {{if .NoUsers}}
+  <p class="muted">No admin account exists yet. The server prints a one-time setup link to its log on every start:<br>
+  <code>journalctl -u minirmm-server | grep setup</code><br>
+  or make a new one with <code>sudo -u minirmm minirmm-server admin setup-link</code></p>
+  {{end}}
+</section>
+{{end}}

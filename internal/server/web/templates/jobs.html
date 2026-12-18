@@ -1,0 +1,20 @@
+{{define "title"}}Jobs · MiniRMM{{end}}
+{{define "content"}}
+<div class="hostshead">
+  <h1>Jobs</h1>
+  <nav class="chips" aria-label="Status">{{range .Chips}}<a href="{{.Href}}" {{if .On}}aria-current="true"{{end}}>{{.Label}}</a>{{end}}</nav>
+  <form method="get" action="/jobs" class="search">
+    {{if .F.AgentID}}<input type="hidden" name="host" value="{{.F.AgentID}}">{{end}}
+    {{if .F.Status}}<input type="hidden" name="status" value="{{.F.Status}}">{{end}}
+    <select name="type" aria-label="Type" data-autosubmit><option value="">every type</option>{{range .Types}}<option value="{{.}}" {{if eq . $.F.Type}}selected{{end}}>{{.}}</option>{{end}}</select>
+    <button type="submit" class="small noscript">Show</button>
+  </form>
+</div>
+{{if .F.AgentID}}<p class="notice">One host only: <a href="/hosts/{{.F.AgentID}}">{{.Host}}</a>. <a href="/jobs">Show every host</a></p>{{end}}
+{{if .Jobs}}
+{{template "jobrows" dict "Jobs" .Jobs "Host" (not .F.AgentID)}}
+{{if .Next}}<p><a href="{{.Next}}">Older jobs →</a></p>{{end}}
+{{else}}
+<p class="muted">No jobs{{if or .F.Type .F.Status .Paged}} match{{end}}. Start scans, patches and reboots from a host's page, or for many hosts at once from Hosts.</p>
+{{end}}
+{{end}}

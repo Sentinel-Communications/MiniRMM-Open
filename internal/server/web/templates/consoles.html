@@ -1,0 +1,28 @@
+{{define "title"}}Console sessions · MiniRMM{{end}}
+{{define "content"}}
+<h1>Console sessions</h1>
+{{if .Host}}<p class="notice">One host only. <a href="/consoles">Show every host</a></p>{{end}}
+{{if .List}}
+<div class="scroll">
+<table class="small">
+<thead><tr><th>Opened</th><th>Host</th><th>Admin</th><th>As</th><th>State</th><th class="num">Duration</th><th>Ended because</th><th>Recording</th><th></th></tr></thead>
+<tbody>
+{{range .List}}
+<tr>
+  <td>{{date .RequestedAt}}</td>
+  <td><a href="/hosts/{{.AgentID}}">{{.Hostname}}</a></td>
+  <td>{{.Admin}}</td><td>{{.Account}}</td>
+  <td><span class="tag {{if eq .State "open"}}js-running{{else if eq .State "refused"}}js-failed{{end}}">{{if eq .State "refused"}}not opened{{else}}{{.State}}{{end}}</span></td>
+  <td class="num">{{if .Duration}}{{duration .Duration}}{{else}}–{{end}}</td>
+  <td>{{.Reason}}</td>
+  <td>{{if .Recording}}{{bytes .Recording}}{{if .Cut}} <span class="warn">cut</span>{{end}}{{else}}–{{end}}</td>
+  <td><a href="/consoles/{{.ID}}">{{if .Live}}details, end{{else}}details{{end}}</a></td>
+</tr>
+{{end}}
+</tbody>
+</table>
+</div>
+{{else}}
+<p class="muted">No consoles opened yet. Open one from a host's page, once the host allows it.</p>
+{{end}}
+{{end}}

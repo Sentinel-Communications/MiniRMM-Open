@@ -1,0 +1,549 @@
+package httpd
+
+// Milestone 4: on-demand jobs (scan, patch, reboot) for one host or many,
+// live progress from agents, server-side timeouts, the Jobs pages.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/sentinel-communications/minirmm-open/internal/api"
+	"github.com/sentinel-communications/minirmm-open/internal/server/store"
+)
+
+// jobAction is something an admin can start from the dashboard.
+type jobAction struct {
+	Key       string
+	Label     string
+	Type      string
+	Params    map[string]string
+	Confirm   string // asked before submitting ("" = no question)
+	GuestOnly bool   // refused on Proxmox nodes (they go through the node rollout)
+	// WindowsOnly: offered and accepted only for Windows hosts.
+	WindowsOnly bool
+}
+
+var jobActions = []jobAction{
+	{Key: "scan", Label: "Scan", Type: "scan"},
+	{Key: "patch-security", Label: "Patch security updates", Type: "patch", GuestOnly: true,
+		Params:  map[string]string{api.ParamScope: "security"},
+		Confirm: "Install pending security updates now?"},
+	{Key: "patch-all", Label: "Patch all updates", Type: "patch", GuestOnly: true,
+		Params:  map[string]string{api.ParamScope: "all"},
+		Confirm: "Install all pending updates now?"},
+	{Key: "patch-optional", Label: "Patch all + optional updates", Type: "patch", GuestOnly: true, WindowsOnly: true,
+		Params:  map[string]string{api.ParamScope: "optional"},
+		Confirm: "Install all pending updates now, optional ones (drivers, previews, feature updates) included?"},
+	{Key: "reboot-if-required", Label: "Reboot if required", Type: "reboot", GuestOnly: true,
+		Params:  map[string]string{api.ParamMode: api.RebootIfRequired},
+		Confirm: "Reboot if a reboot is required? Services on the host go down during the reboot."},
+	{Key: "reboot-now", Label: "Reboot now", Type: "reboot", GuestOnly: true,
+		Params:  map[string]string{api.ParamMode: api.RebootNow},
+		Confirm: "Reboot now, whether or not a reboot is required? Services on the host go down during the reboot."},
+	{Key: "update-agent", Label: "Update agent", Type: "update-agent",
+		Confirm: "Update the MiniRMM agent to the latest release? The agent restarts; if the new one does not check in within 5 minutes, the old one is restored."},
+}
+
+func findAction(key string) (jobAction, bool) {
+	for _, a := range jobActions {
+		if a.Key == key {
+			return a, true
+		}
+	}
+	return jobAction{}, false
+}
+
+// Job timeouts from the plan (per type), plus grace for the network and
+// the agent's own timeout to fire first.
+var (
+	// update-agent: 10 minutes to download and install, 5 for the new
+	// binary to check in, and the restart.
+	jobTimeouts = map[string]time.Duration{"scan": 15 * time.Minute, "patch": 60 * time.Minute, "reboot": 15 * time.Minute, "update-agent": 20 * time.Minute,
+		// Node jobs: the agent's own timeouts, plus room. Evacuations carry
+		// a timeout per move; 12 hours bounds the whole job.
+		"pve-precheck": 10 * time.Minute, "pve-maintenance": 30 * time.Minute, "pve-evacuate": 12 * time.Hour,
+		"pve-migrate-back": 12 * time.Hour, "pve-ceph-flags": 5 * time.Minute, "pve-snapshot": 35 * time.Minute,
+		// Release upgrades: the agent's precheck limit; the upgrade's 30
+		// minutes to prepare, 3 hours in its unit and 20 to reboot.
+		typeRelPrecheck: 30 * time.Minute, typeRelUpgrade: 4 * time.Hour,
+		// Scripts: at most an hour, as the agent limits them.
+		api.TypeScript: api.MaxScriptTimeout + time.Minute, api.TypeInventory: 10 * time.Minute}
+	jobTimeout = 60 * time.Minute // other types
+	jobGrace   = 10 * time.Minute
+	// Windows: cumulative updates take long to download and install, and
+	// the restart after them can take 10 minutes or more.
+	windowsJobTimeouts = map[string]time.Duration{"patch": 4 * time.Hour, "reboot": 45 * time.Minute}
+)
+
+// jobLimit is a job's timeout: per type, longer on Windows.
+func jobLimit(j *store.JobRow) time.Duration {
+	if j.OSID == "windows" {
+		if d, ok := windowsJobTimeouts[j.Type]; ok {
+			return d
+		}
+	}
+	if d, ok := jobTimeouts[j.Type]; ok {
+		return d
+	}
+	return jobTimeout
+}
+
+// queueAction queues one action on one host. refusal is a reason for the
+// admin when the action does not apply; err is an internal error.
+func (s *Server) queueAction(ctx context.Context, a *store.Agent, act jobAction, user, ip string) (jobID, refusal string, err error) {
+	if a.Revoked() {
+		return "", "the agent is revoked", nil
+	}
+	if a.Protocol < minFullProtocol() && act.Type != typeUpdateAgent {
+		return "", "its agent is too old for this server (protocol " + strconv.Itoa(a.Protocol) + "); update the agent first", nil
+	}
+	if act.WindowsOnly && a.OSID != "windows" {
+		return "", "optional updates are Windows updates; this host is not Windows", nil
+	}
+	if act.GuestOnly && a.Role == api.RolePVENode {
+		return "", "it is a Proxmox VE node; nodes are patched and rebooted through the node rollout, which moves guests off first", nil
+	}
+	if act.Key == "patch-security" {
+		sc, err := s.st.GetScan(ctx, a.ID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return "", "", err
+		}
+		if sc != nil && !sc.ScannedAt.IsZero() && !sc.SecurityKnown {
+			return "", sc.Manager + " cannot tell which updates are security updates; use Patch all updates", nil
+		}
+	}
+	if busy, err := s.relupActive(ctx, a.ID); err != nil {
+		return "", "", err
+	} else if busy && act.Type != "scan" {
+		return "", "a release upgrade is running on it", nil
+	}
+	open, err := s.st.HasOpenJob(ctx, a.ID, act.Type)
+	if err != nil {
+		return "", "", err
+	}
+	if open {
+		return "", "a " + act.Type + " job is already queued or running", nil
+	}
+	if act.Type == typeUpdateAgent {
+		params, refusal, err := s.updateParams(ctx, a)
+		if err != nil || refusal != "" {
+			return "", refusal, err
+		}
+		act.Params = params // act is a copy; jobActions is not changed
+	}
+	jobID, err = s.st.QueueJob(ctx, a.ID, act.Type, act.Params, user)
+	if err != nil {
+		return "", "", err
+	}
+	detail := "type=" + act.Type
+	keys := make([]string, 0, len(act.Params))
+	for k := range act.Params {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		detail += " " + k + "=" + act.Params[k]
+	}
+	_ = s.st.Audit(ctx, user, "job.queue", a.ID, detail+" job="+jobID, ip)
+	return jobID, "", nil
+}
+
+// handleHostAction: POST /hosts/{id}/jobs (action=...). Also serves the
+// milestone 3 route POST /hosts/{id}/scan.
+func (s *Server) handleHostAction(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	key := r.PostFormValue("action")
+	if strings.HasSuffix(r.URL.Path, "/scan") {
+		key = "scan"
+	}
+	act, ok := findAction(key)
+	if !ok {
+		http.Error(w, "unknown action", http.StatusBadRequest)
+		return
+	}
+	ctx := r.Context()
+	a, err := s.st.GetAgent(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		s.notFound(w, r)
+		return
+	} else if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	jobID, refusal, err := s.queueAction(ctx, a, act, sessionFrom(r).Username, remoteIP(r))
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	msg := act.Label + " queued; the agent runs it at its next check-in."
+	if refusal != "" {
+		msg = act.Label + " not queued: " + refusal + "."
+	}
+	_ = jobID
+	back := "/hosts/" + id
+	if act.Type == "update-agent" {
+		back += "?tab=agent"
+	}
+	redirectFlash(w, r, back, msg)
+}
+
+// maxBulk is the most hosts one bulk action takes.
+const maxBulk = 2000
+
+// handleBulk: POST /hosts/bulk (action=..., id=... repeated).
+func (s *Server) handleBulk(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	act, ok := findAction(r.PostForm.Get("action"))
+	ids := r.PostForm["id"]
+	back := func(msg string) {
+		redirectFlash(w, r, hostsBack(r), msg)
+	}
+	if r.PostForm.Get("action") == "move" {
+		s.bulkMove(w, r, ids, back)
+		return
+	}
+	if r.PostForm.Get("action") == "script" {
+		if len(ids) == 0 {
+			back("Select at least one host.")
+			return
+		}
+		http.Redirect(w, r, "/scripts"+pickQuery(ids), http.StatusSeeOther)
+		return
+	}
+	if !ok {
+		back("Choose an action.")
+		return
+	}
+	if len(ids) == 0 {
+		back("Select at least one host.")
+		return
+	}
+	if len(ids) > maxBulk {
+		back(fmt.Sprintf("Too many hosts selected (at most %d).", maxBulk))
+		return
+	}
+	ctx := r.Context()
+	user, ip := sessionFrom(r).Username, remoteIP(r)
+	queued := 0
+	skipped := map[string][]string{} // reason -> hosts
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		a, err := s.st.GetAgent(ctx, id)
+		if errors.Is(err, store.ErrNotFound) {
+			skipped["no longer exists"] = append(skipped["no longer exists"], id)
+			continue
+		} else if err != nil {
+			s.pageError(w, r, err)
+			return
+		}
+		_, refusal, err := s.queueAction(ctx, a, act, user, ip)
+		if err != nil {
+			s.pageError(w, r, err)
+			return
+		}
+		if refusal != "" {
+			name := a.Hostname
+			if name == "" {
+				name = a.ID
+			}
+			skipped[refusal] = append(skipped[refusal], name)
+			continue
+		}
+		queued++
+	}
+	msg := fmt.Sprintf("%s: queued on %d host%s.", act.Label, queued, plural(queued))
+	reasons := make([]string, 0, len(skipped))
+	for k := range skipped {
+		reasons = append(reasons, k)
+	}
+	sort.Strings(reasons)
+	for _, k := range reasons {
+		hosts := skipped[k]
+		list := strings.Join(hosts[:min(len(hosts), 5)], ", ")
+		if len(hosts) > 5 {
+			list += fmt.Sprintf(" and %d more", len(hosts)-5)
+		}
+		msg += fmt.Sprintf(" Skipped %d (%s): %s.", len(hosts), k, list)
+	}
+	back(msg)
+}
+
+func plural(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
+}
+
+// jobView adds display fields to a job.
+type jobView struct {
+	*store.JobRow
+	What     string // "patch (security)", "reboot (if required)"
+	Duration time.Duration
+	By       string // who queued it, for reading
+	ByLink   string
+}
+
+// jobBy reads a job's "created by": a user, the system, a patch run or a
+// rolling node update ("run:<id>"), or a rollout.
+func jobBy(by string) (label, link string) {
+	if id, ok := strings.CutPrefix(by, "run:"); ok {
+		return "patch run", "/runs/" + id
+	}
+	return by, ""
+}
+
+func viewJob(j *store.JobRow) jobView {
+	v := jobView{JobRow: j, What: j.Type}
+	v.By, v.ByLink = jobBy(j.CreatedBy)
+	switch {
+	case j.Params[api.ParamScope] != "":
+		v.What += " (" + j.Params[api.ParamScope] + ")"
+	case j.Params[api.ParamMode] != "":
+		v.What += " (" + strings.ReplaceAll(j.Params[api.ParamMode], "-", " ") + ")"
+	}
+	if n := j.Params[api.ParamScriptName]; j.Type == api.TypeScript && n != "" {
+		v.What = "script: " + n
+	}
+	if j.Params[api.ParamTransaction] != "" {
+		v.What += " (approved transaction)"
+	}
+	if j.Type == typeRelPrecheck || j.Type == typeRelUpgrade {
+		if t := j.Params[api.ParamTarget]; t != "" {
+			v.What += " (to " + t + ")"
+		}
+		cp := *j // the report line is for the server, not for reading
+		cp.Output = beforeMarker(cp.Output)
+		v.JobRow = &cp
+	}
+	if !j.StartedAt.IsZero() && !j.FinishedAt.IsZero() {
+		v.Duration = j.FinishedAt.Sub(j.StartedAt).Round(time.Second)
+	}
+	return v
+}
+
+func viewJobs(js []*store.JobRow) []jobView {
+	out := make([]jobView, len(js))
+	for i, j := range js {
+		out[i] = viewJob(j)
+	}
+	return out
+}
+
+// jobTypes are the types the jobs list can show alone.
+var jobTypes = []string{"scan", "patch", "reboot", api.TypeScript, api.TypeInventory, "update-agent", typeRelPrecheck, typeRelUpgrade,
+	"pve-precheck", "pve-maintenance", "pve-evacuate", "pve-migrate-back", "pve-snapshot"}
+
+var jobStatuses = []string{"open", "queued", "sent", "running", "done", "failed", "needs-reapproval", "unsupported", "cancelled"}
+
+// handleJobs: GET /jobs, the job history across hosts.
+func (s *Server) handleJobs(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	f := store.JobFilter{Type: q.Get("type"), Status: q.Get("status"), AgentID: q.Get("host")}
+	f.Before, _ = strconv.ParseInt(q.Get("before"), 10, 64)
+	const pageSize = 100
+	jobs, err := s.st.ListAllJobs(r.Context(), f, pageSize+1)
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	next := ""
+	if len(jobs) > pageSize {
+		jobs = jobs[:pageSize]
+		v := url.Values{}
+		for k, val := range map[string]string{"type": f.Type, "status": f.Status, "host": f.AgentID} {
+			if val != "" {
+				v.Set(k, val)
+			}
+		}
+		v.Set("before", strconv.FormatInt(jobs[len(jobs)-1].Seq, 10))
+		next = "/jobs?" + v.Encode()
+	}
+	p := s.basePage(r, "jobs")
+	p.Flash = q.Get("flash")
+	host := f.AgentID
+	if f.AgentID != "" {
+		if a, err := s.st.GetAgent(r.Context(), f.AgentID); err == nil && a.Hostname != "" {
+			host = a.Hostname
+		}
+	}
+	var chips []navItem
+	for _, c := range [][2]string{{"", "All"}, {"open", "Open"}, {"failed", "Failed"}, {"needs-reapproval", "Needs re-approval"}, {"done", "Done"}, {"cancelled", "Cancelled"}} {
+		v := url.Values{}
+		for k, val := range map[string]string{"type": f.Type, "host": f.AgentID, "status": c[0]} {
+			if val != "" {
+				v.Set(k, val)
+			}
+		}
+		href := "/jobs"
+		if len(v) > 0 {
+			href += "?" + v.Encode()
+		}
+		chips = append(chips, navItem{Label: c[1], Href: href, On: f.Status == c[0]})
+	}
+	if f.Status != "" && !slices.ContainsFunc(chips, func(n navItem) bool { return n.On }) {
+		chips = append(chips, navItem{Label: f.Status, Href: "#", On: true})
+	}
+	s.ui.Render(w, http.StatusOK, "jobs", "", struct {
+		page
+		Host     string
+		Chips    []navItem
+		Jobs     []jobView
+		F        store.JobFilter
+		Types    []string
+		Statuses []string
+		Next     string
+		Paged    bool
+	}{p, host, chips, viewJobs(jobs), f, jobTypes, jobStatuses, next, f.Before > 0})
+}
+
+// handleJob: GET /jobs/{id}. While the job is open the page polls itself.
+func (s *Server) handleJob(w http.ResponseWriter, r *http.Request) {
+	j, err := s.st.GetJob(r.Context(), r.PathValue("id"))
+	if errors.Is(err, store.ErrNotFound) {
+		s.notFound(w, r)
+		return
+	} else if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	var tx []api.PackageUpdate
+	if t := j.Params[api.ParamTransaction]; t != "" {
+		_ = json.Unmarshal([]byte(t), &tx)
+	}
+	p := s.basePage(r, "jobs")
+	p.Flash = r.URL.Query().Get("flash")
+	s.ui.Render(w, http.StatusOK, "job", "", struct {
+		page
+		J           jobView
+		Transaction []api.PackageUpdate
+	}{p, viewJob(j), tx})
+}
+
+// handleCancelJob: POST /jobs/{id}/cancel, for jobs that have not started.
+func (s *Server) handleCancelJob(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	si := sessionFrom(r)
+	err := s.st.CancelJob(r.Context(), id, si.Username)
+	msg := "Job cancelled."
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		s.notFound(w, r)
+		return
+	case errors.Is(err, store.ErrNotCancellable):
+		msg = "Only jobs that have not started can be cancelled."
+	case err != nil:
+		s.pageError(w, r, err)
+		return
+	default:
+		j, _ := s.st.GetJob(r.Context(), id)
+		target := ""
+		if j != nil {
+			target = j.AgentID
+		}
+		_ = s.st.Audit(r.Context(), si.Username, "job.cancel", target, "job="+id, remoteIP(r))
+	}
+	http.Redirect(w, r, "/jobs/"+id+"?flash="+url.QueryEscape(msg), http.StatusSeeOther)
+}
+
+// handleProgress stores a running job's output so far (agent API).
+func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
+	a := agentFrom(r.Context())
+	var p api.JobProgress
+	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+		agentError(w, http.StatusBadRequest, "bad request body", "")
+		return
+	}
+	err := s.st.RecordProgress(r.Context(), a.ID, p)
+	if errors.Is(err, store.ErrStaleResult) {
+		agentError(w, http.StatusGone, "no such running job for this agent", "")
+		return
+	} else if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	// The agent is busy with this job, not offline.
+	if err := s.st.TouchAgent(r.Context(), a.ID, time.Now()); err != nil {
+		s.log.Error("recording agent activity", "agent", a.ID, "err", err)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// jobSweeper fails running jobs whose agent never reported a result.
+func (s *Server) jobSweeper(ctx context.Context) {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		s.safely("job sweeper", func() {
+			closed, err := s.st.TimeOutJobs(ctx, time.Now(), jobLimit, jobGrace)
+			if err != nil && ctx.Err() == nil {
+				s.log.Error("job timeouts", "err", err)
+			}
+			for _, j := range closed {
+				s.log.Warn("job timed out", "job", j.ID, "type", j.Type, "agent", j.AgentID)
+				_ = s.st.Audit(ctx, "system", "job.timeout", j.AgentID, "type="+j.Type+" job="+j.ID, "")
+				s.jobFinished(ctx, j.ID)
+			}
+			s.RelupOnce(ctx, time.Now())
+		})
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// bulkMove moves the selected hosts to a group.
+func (s *Server) bulkMove(w http.ResponseWriter, r *http.Request, ids []string, back func(string)) {
+	ctx := r.Context()
+	gid, _ := strconv.ParseInt(r.PostForm.Get("group_id"), 10, 64)
+	g, err := s.st.GetGroup(ctx, gid)
+	if err != nil {
+		back("Choose a group.")
+		return
+	}
+	if len(ids) == 0 || len(ids) > maxBulk {
+		back("Select at least one host.")
+		return
+	}
+	moved := 0
+	skipped := map[string][]string{}
+	for _, id := range ids {
+		a, err := s.st.GetAgent(ctx, id)
+		if err != nil {
+			continue
+		}
+		refusal, err := s.moveHost(r, a, g)
+		if err != nil {
+			s.pageError(w, r, err)
+			return
+		}
+		if refusal != "" {
+			skipped[refusal] = append(skipped[refusal], a.Hostname)
+			continue
+		}
+		moved++
+	}
+	msg := fmt.Sprintf("Moved %d host%s to %s.", moved, plural(moved), g.Name)
+	for k, hosts := range skipped {
+		msg += fmt.Sprintf(" Skipped %d (%s): %s.", len(hosts), k, strings.Join(hosts[:min(len(hosts), 5)], ", "))
+	}
+	back(msg)
+}

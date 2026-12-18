@@ -1,0 +1,38 @@
+{{define "title"}}Console session: {{.C.Hostname}} · MiniRMM{{end}}
+{{define "content"}}
+{{with .C}}
+<h1>Console on {{.Hostname}}</h1>
+<p class="muted small"><a href="/consoles">All sessions</a> · <a href="/hosts/{{.AgentID}}">host</a></p>
+<section class="card">
+  <dl>
+    <dt>Admin</dt><dd>{{.Admin}} from <span class="mono">{{.IP}}</span></dd>
+    <dt>Ran as</dt><dd>{{.Account}}</dd>
+    <dt>State</dt><dd>{{if eq .State "refused"}}not opened{{else}}{{.State}}{{end}}{{if .Reason}}: {{.Reason}}{{end}}</dd>
+    <dt>Requested</dt><dd>{{date .RequestedAt}}</dd>
+    {{if not (isZero .OpenedAt)}}<dt>Opened</dt><dd>{{date .OpenedAt}}</dd>{{end}}
+    {{if not (isZero .ClosedAt)}}<dt>Ended</dt><dd>{{date .ClosedAt}}{{if .Duration}}, after {{duration .Duration}}{{end}}</dd>
+    <dt>Data</dt><dd>{{bytes .BytesIn}} typed, {{bytes .BytesOut}} shown</dd>{{end}}
+  </dl>
+  {{if .Live}}
+  <form method="post" action="/consoles/{{.ID}}/end" class="inline" data-confirm="End this console session?">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <button type="submit" class="danger">End session</button>
+  </form>
+  {{end}}
+</section>
+{{if .Recording}}
+<link rel="stylesheet" href="/static/vendor/xterm/xterm.css">
+<script src="/static/vendor/xterm/xterm.js" defer></script>
+<script src="/static/console.js" defer></script>
+<h2>Recording</h2>
+<p class="muted small">What the terminal showed, not what was typed. Every viewing and download is in the audit log.{{if .Cut}} <span class="warn">It reached its size limit, so the end is missing.</span>{{end}}</p>
+<div class="actions">
+  <button type="button" id="play">Play</button>
+  <label>Speed <select id="speed"><option value="1">1×</option><option value="2">2×</option><option value="5">5×</option><option value="0">all at once</option></select></label>
+  <a class="button" href="/consoles/{{.ID}}/recording" download>Download ({{bytes .Recording}})</a>
+  <span id="console-status" class="small muted" role="status"></span>
+</div>
+<div class="scroll"><div id="terminal" class="replay" data-replay="/consoles/{{.ID}}/recording"></div></div>
+{{else if not .Live}}<p class="muted">No recording: recording was off, the shell never ran, or it is past its retention.</p>{{end}}
+{{end}}
+{{end}}

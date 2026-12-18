@@ -1,0 +1,33 @@
+{{define "title"}}Authenticator · MiniRMM{{end}}
+{{define "content"}}
+<section class="login wide">
+{{if .Setup}}
+  <h1>Set up your authenticator</h1>
+  <p>Every MiniRMM account needs an authenticator app (any TOTP app: Aegis, 2FAS, Google Authenticator, 1Password, Bitwarden…).</p>
+  <ol>
+    <li>Scan this code with the app, or type the key by hand.</li>
+    <li>Enter the 6-digit code the app shows.</li>
+  </ol>
+  <p class="qr"><img src="{{.QR}}" alt="TOTP QR code" width="246" height="246"></p>
+  <p>Key: <code class="mono">{{.Secret}}</code></p>
+  <form method="post" action="/login/totp/setup?next={{.Next | urlquery}}">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="setup" value="{{.SealedSetup}}">
+    <label>Code <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" required autofocus></label>
+    <button type="submit">Confirm</button>
+  </form>
+{{else}}
+  <h1>Authenticator code</h1>
+  <form method="post" action="/login/totp?next={{.Next | urlquery}}">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>6-digit code, or a recovery code
+      <input name="code" autocomplete="one-time-code" required autofocus></label>
+    <button type="submit">Log in</button>
+  </form>
+{{end}}
+  <form method="post" action="/login/cancel" class="inline">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button type="submit" class="link">Cancel</button>
+  </form>
+</section>
+{{end}}

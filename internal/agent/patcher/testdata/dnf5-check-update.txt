@@ -1,0 +1,5 @@
+Updating and loading repositories:
+Repositories loaded.
+curl.x86_64                     8.9.1-5.fc41                     updates
+libcurl.x86_64                  8.9.1-5.fc41                     updates
+vim-minimal.x86_64              2:9.1.866-1.fc41                 updates

@@ -1,0 +1,60 @@
+{{define "title"}}{{if .New}}Add device{{else}}Edit {{.D.Name}}{{end}} · MiniRMM{{end}}
+{{define "content"}}
+<h1>{{if .New}}Add device{{else}}Edit {{.D.Name}}{{end}}</h1>
+<p class="muted"><a href="/devices">Devices</a>{{if not .New}} · <a href="/devices/{{.D.ID}}">{{.D.Name}}</a>{{end}}</p>
+<section class="card">
+<form method="post" action="/devices{{if not .New}}/{{.D.ID}}{{end}}" class="policy">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  {{with .D}}
+  <label>Name <input name="name" value="{{.Name}}" maxlength="100" required></label>
+  <label>IP address or DNS name <input name="address" value="{{.Address}}" required autocomplete="off"></label>
+  <label>Kind (decides what SNMP reads) <select name="kind">{{range $.Kinds}}<option value="{{.ID}}" {{if eq .ID $.D.Kind}}selected{{end}}>{{.Name}}</option>{{end}}</select></label>
+  <label class="check"><input type="checkbox" name="enabled" value="1" {{if .Enabled}}checked{{end}}> Check this device (untick to pause)</label>
+  {{end}}
+  {{with .D.Config}}
+  <fieldset><legend>Checks</legend>
+    <label class="check"><input type="checkbox" name="ping" value="1" {{if .Ping}}checked{{end}}> Ping</label>
+    <label class="check"><input type="checkbox" name="snmp" value="1" {{if .SNMP}}checked{{end}}> SNMP</label>
+    <label>Every <select name="interval">{{$iv := printf "%d" .IntervalSec}}{{range $.Intervals}}<option value="{{.ID}}" {{if eq .ID $iv}}selected{{end}}>{{.Name}}</option>{{end}}</select></label>
+    <label>Down after this many failed checks in a row <input name="down_after" type="number" min="1" max="60" value="{{.DownAfter}}"></label>
+  </fieldset>
+  <fieldset><legend>SNMP access</legend>
+    <p class="muted small">Use a read-only community or user. Version 2c sends the community unencrypted; prefer version 3 with authentication and encryption where the device has it.</p>
+    <label>Version <select name="version"><option value="2c" {{if ne .Version "3"}}selected{{end}}>2c</option><option value="3" {{if eq .Version "3"}}selected{{end}}>3</option></select></label>
+    <label>Port <input name="port" type="number" min="1" max="65535" value="{{.Port}}"></label>
+    <label>Community (version 2c) <input name="community" type="password" autocomplete="new-password" placeholder="{{if .Community}}stored, leave empty to keep{{end}}"></label>
+    <label>User (version 3) <input name="user" value="{{.User}}" maxlength="32" autocomplete="off"></label>
+    <label>Authentication (version 3) <select name="auth_proto"><option value="">none</option>{{$a := .AuthProto}}{{range $.AuthProtos}}<option {{if eq . $a}}selected{{end}}>{{.}}</option>{{end}}</select></label>
+    <label>Authentication password <input name="auth" type="password" autocomplete="new-password" placeholder="{{if .AuthPass}}stored, leave empty to keep{{end}}"></label>
+    <label>Encryption (version 3) <select name="priv_proto"><option value="">none</option>{{$p := .PrivProto}}{{range $.PrivProtos}}<option {{if eq . $p}}selected{{end}}>{{.}}</option>{{end}}</select></label>
+    <label>Encryption password <input name="priv" type="password" autocomplete="new-password" placeholder="{{if .PrivPass}}stored, leave empty to keep{{end}}"></label>
+    <p class="muted small">AES192C and AES256C are Cisco's variants. If AES192 or AES256 gives no answer, try those.</p>
+  </fieldset>
+  <fieldset><legend>Alert limits (0: no alert)</legend>
+    <label>Ping slower than, ms <input name="max_rtt" type="number" min="0" max="1000" value="{{.MaxRTT}}"></label>
+    <label>UPS battery below, % <input name="min_battery" type="number" min="0" max="100" value="{{.MinBattery}}"></label>
+    <label>NAS or server: disk fuller than, % <input name="max_disk" type="number" min="0" max="100" value="{{.MaxDisk}}"></label>
+    <label>NAS or server: memory above, % <input name="max_mem" type="number" min="0" max="100" value="{{.MaxMem}}"></label>
+    <label>NAS or server: CPU above, % <input name="max_cpu" type="number" min="0" max="100" value="{{.MaxCPU}}"></label>
+    <label>Printer: toner or ink below, % <input name="min_supply" type="number" min="0" max="100" value="{{.MinSupply}}"></label>
+    <p class="muted small">A UPS running on battery always raises an alert. Choose the ports to watch on the device's page, after the first check.</p>
+  </fieldset>
+  {{end}}
+  <fieldset><legend>Your own OIDs</legend>
+    <p class="muted small">For anything else the device reports, such as a temperature. The factor is multiplied with the value: 0.1 if the device counts tenths.</p>
+    {{range .OIDs}}
+    <div class="oidrow">
+      <label>Name <input name="oid_name" value="{{.Name}}" maxlength="60"></label>
+      <label>OID <input name="oid" value="{{.OID}}" placeholder="1.3.6.1.…" autocomplete="off"></label>
+      <label>Unit <input name="oid_unit" value="{{.Unit}}" maxlength="20"></label>
+      <label>Factor <input name="oid_scale" value="{{if .Scale}}{{.Scale}}{{end}}" inputmode="decimal" placeholder="1"></label>
+      <label>Alert when <select name="oid_op"><option value="">never</option>{{$op := .Op}}{{range $.Ops}}<option {{if eq . $op}}selected{{end}}>{{.}}</option>{{end}}</select></label>
+      <label>Limit <input name="oid_limit" value="{{if .Op}}{{.Limit}}{{end}}" inputmode="decimal"></label>
+    </div>
+    {{end}}
+    <p class="muted small">Save to get more rows. Clear a row's name and OID to remove it.</p>
+  </fieldset>
+  <button type="submit">Save and check</button>
+</form>
+</section>
+{{end}}

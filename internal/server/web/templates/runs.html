@@ -1,0 +1,5 @@
+{{define "title"}}Runs · MiniRMM{{end}}
+{{define "content"}}
+<h1>Patch runs</h1>
+{{if .Runs}}{{template "runrows" .Runs}}{{else}}<p class="muted">No runs yet. Runs start at each policy's window, or with Run now on a policy.</p>{{end}}
+{{end}}

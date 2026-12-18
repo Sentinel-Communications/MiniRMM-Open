@@ -1,0 +1,59 @@
+{{define "title"}}Approvals · MiniRMM{{end}}
+{{define "content"}}
+<h1>Approvals</h1>
+<p class="intro">Hosts in groups with approval mode <code>approve</code> or <code>auto-security</code>. An approval records the exact transaction the host's scan simulated; at the window the agent installs only that. Anything else (a newer version, a new package, a removal) stops the host as <em>needs re-approval</em>, with nothing installed.</p>
+{{range .Groups}}{{if .Rows}}
+<section class="card">
+  <div class="head">
+    <h2>{{.G.Name}} <span class="muted small">{{.Mode}}{{if .Review}} · {{.Review}} to review{{end}}</span></h2>
+    {{if .Review}}
+    <form method="post" action="/approvals/group/{{.G.ID}}/security" class="inline" data-confirm="Approve the pending security updates on every host in {{.G.Name}} that needs a decision?">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="small ghost">Approve all security</button>
+    </form>
+    {{end}}
+  </div>
+  {{if .Rows}}
+  <div class="scroll">
+  <table class="approvals">
+  <thead><tr><th>Host</th><th>Status</th><th class="num">Upgrades</th><th class="num">Security</th><th class="num">New</th><th class="num">Remove</th><th>Scan</th><th></th></tr></thead>
+  <tbody>
+  {{range .Rows}}
+  <tr>
+    <td><a href="/hosts/{{.A.ID}}">{{.A.Hostname}}</a></td>
+    <td><span class="tag ap-{{.Status}}">{{.Status}}</span>{{with .Decision}} <span class="muted small" title="{{.Note}}">{{.Kind}} by {{.CreatedBy}}, {{ago .CreatedAt}}</span>{{end}}</td>
+    <td class="num">{{.Counts.Upgrades}}{{if .Counts.Optional}} <span class="muted small" title="optional Windows updates (drivers, previews): only with Approve all + optional">+{{.Counts.Optional}} optional</span>{{end}}</td>
+    <td class="num">{{if .Scan.SecurityKnown}}{{.Counts.Security}}{{else}}<span class="muted" title="this package manager does not mark security updates">?</span>{{end}}</td>
+    <td class="num">{{.Counts.Installs}}</td>
+    <td class="num {{if .Counts.Removes}}warn{{end}}">{{.Counts.Removes}}</td>
+    <td>{{ago .Scan.ScannedAt}}</td>
+    <td><div class="rowactions">
+      {{$row := .}}
+      {{range $k := list "all" "security" "optional" "reject"}}
+      {{if and (or (ne $k "security") (and $row.Scan.SecurityKnown $row.Counts.Security)) (or (ne $k "optional") $row.Counts.Optional)}}
+      <form method="post" action="/approvals/{{$row.A.ID}}">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="hash" value="{{$row.Hash}}">
+        <input type="hidden" name="kind" value="{{$k}}"><input type="hidden" name="back" value="/approvals">
+        <button type="submit" class="small{{if eq $k "reject"}} bad{{else if eq $k "optional"}} ghost{{else if and (eq $k "all") $row.Scan.SecurityKnown $row.Counts.Security}} ghost{{end}}">{{if eq $k "all"}}Approve all{{else if eq $k "security"}}Approve security{{else if eq $k "optional"}}Approve all + optional{{else}}Reject{{end}}</button>
+      </form>
+      {{end}}{{end}}
+    </div></td>
+  </tr>
+  <tr class="detail"><td colspan="8"><details><summary>{{len .Packages}} package{{if ne (len .Packages) 1}}s{{end}}</summary>
+    <table class="small packages flow"><tbody>
+    {{range .Packages}}{{if ne .Channel "definitions"}}<tr class="{{if eq .Action "remove"}}warn{{end}}{{if eq .Channel "optional"}} muted{{end}}"><td>{{if .Security}}<span class="tag sec">security</span>{{end}}{{if eq .Channel "optional"}}<span class="tag">optional</span>{{end}}{{if eq .Action "install"}}<span class="tag">new</span>{{end}}{{if eq .Action "remove"}}<span class="tag warn">remove</span>{{end}}</td>
+      {{if .Title}}<td class="mono" title="update ID {{.Available}}">{{.Name}}</td><td colspan="3">{{.Title}}</td>{{else}}<td class="mono">{{.Name}}</td><td class="mono">{{.Arch}}</td><td class="mono">{{.Current}}</td><td class="mono">{{.Available}}</td>{{end}}</tr>{{end}}{{end}}
+    </tbody></table>
+  </details></td></tr>
+  {{end}}
+  </tbody>
+  </table>
+  </div>
+  {{end}}
+</section>
+{{end}}{{end}}
+{{$quiet := 0}}{{range .Groups}}{{if not .Rows}}{{$quiet = 1}}{{end}}{{end}}
+{{if $quiet}}<p class="muted">Nothing waiting in {{$first := true}}{{range .Groups}}{{if not .Rows}}{{if not $first}}, {{end}}{{$first = false}}<a href="/policies/{{.G.ID}}">{{.G.Name}}</a>{{end}}{{end}}: every host there is up to date or decided.</p>{{end}}
+{{if not .Groups}}
+<p class="muted">No group uses approvals: every policy is in <code>auto</code> mode. Change a group's approval mode on Policies.</p>
+{{end}}
+{{end}}

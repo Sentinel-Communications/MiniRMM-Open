@@ -1,0 +1,8 @@
+# Proposes updates to the pinned GitHub actions (as pull requests to review).
+# Go modules are updated by hand, after reading what changed.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

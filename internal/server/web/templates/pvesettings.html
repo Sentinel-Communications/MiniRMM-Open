@@ -1,0 +1,48 @@
+{{define "title"}}Proxmox settings · MiniRMM{{end}}
+{{define "content"}}
+<h1>Proxmox settings</h1>
+<p class="intro">The Proxmox API token for guest mapping and snapshots. <a href="/proxmox">Guest mapping</a></p>
+<section class="card">
+  <h2>Connection</h2>
+  <p>MiniRMM maps hosts to guests and takes snapshots before patching in one of two ways:</p>
+  <ul>
+    <li><b>API token:</b> a Proxmox user and token with only the rights it needs (see <code>docs/install.md</code>):
+      <ul>
+        <li>a role with <code>VM.Audit</code> (list guests, read their config) and <code>VM.Snapshot</code>, granted on path <code>/</code> with Propagate on;</li>
+        <li><b>privilege separation:</b> a token created in the web UI has it on by default, and then gets only rights granted to the token itself <em>and</em> to its user. Either untick it when creating the token, or add the role for the token too (Datacenter → Permissions → Add → API Token Permission). Without this, Proxmox shows the token no guests and reports no error;</li>
+        <li>only if a policy uses the vzdump fallback: <code>VM.Backup</code> on <code>/vms</code> and <code>Datastore.AllocateSpace</code> on the backup storage.</li>
+      </ul>
+      <b>Test connection</b> asks Proxmox what the token may do and names anything missing.</li>
+    <li><b>Node agents:</b> no token. The MiniRMM agents on the Proxmox nodes report the guests and take the snapshots (<code>pve-snapshot</code> jobs); each node needs <code>pve_host_jobs: true</code> in its own agent.yaml. There is no vzdump fallback this way.</li>
+  </ul>
+  {{if not .Sync.At.IsZero}}<p class="muted small">Last sync {{ago .Sync.At}}: {{if .Sync.Error}}<span class="warn">{{.Sync.Error}}</span>{{else}}{{.Sync.Guests}} guests, {{.Sync.Mapped}} hosts mapped{{end}}.{{if and (not .Sync.Error) (eq .Sync.Guests 0)}} <span class="warn">No guests: Proxmox shows a token only what it may see, so this usually means the token lacks <code>VM.Audit</code>. <b>Test connection</b> names what is missing.</span>{{end}}</p>{{end}}
+  <form method="post" action="/settings/proxmox">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Method
+      <select name="method">
+        <option value="" {{if ne .C.Method "agent"}}selected{{end}}>API token</option>
+        <option value="agent" {{if eq .C.Method "agent"}}selected{{end}}>node agents (no token; the fields below are not used)</option>
+      </select></label>
+    <label>API URL (any node of the cluster) <input name="url" value="{{.C.URL}}" placeholder="https://pve1.lan:8006"></label>
+    <label>Token ID <input name="token_id" value="{{.C.TokenID}}" placeholder="minirmm@pve!rmm" autocomplete="off"></label>
+    <label>Token secret <input name="secret" type="password" autocomplete="new-password" placeholder="{{if .HasSecret}}stored, leave empty to keep{{else}}the token's UUID{{end}}"></label>
+    <label>Certificate SHA-256 fingerprint (for Proxmox's self-signed certificate; empty: trust the system's CAs)
+      <input name="fingerprint" value="{{.C.Fingerprint}}" placeholder="AB:CD:…" autocomplete="off"></label>
+    <label>Delete MiniRMM snapshots after, days <input name="retention_days" type="number" min="1" max="365" value="{{.C.RetentionDays}}"></label>
+    <label>Keep release-upgrade snapshots after a successful upgrade, days <input name="relup_retention_days" type="number" min="1" max="365" value="{{.C.RelupRetentionDays}}"></label>
+    <button type="submit">Save</button>
+  </form>
+  <p class="muted small">Snapshots not named <code>minirmm-…</code> are never touched. Release-upgrade snapshots (<code>minirmm-relup-…</code>) follow only their own setting, and after a failed upgrade they are kept until you clear it on the host's page.</p>
+</section>
+<section class="card">
+  <h2>Check it</h2>
+  <form method="post" action="/settings/proxmox/test" class="inline">
+    <input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Test connection</button>
+  </form>
+  {{if or .C.URL .C.Method}}
+  <form method="post" action="/settings/proxmox" class="inline" data-confirm="Remove the Proxmox connection? Policies with snapshots on then use their fallback.">
+    <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="remove" value="1"><button type="submit" class="warn">Remove connection</button>
+  </form>
+  {{end}}
+</section>
+{{end}}

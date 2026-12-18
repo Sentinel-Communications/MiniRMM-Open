@@ -1,0 +1,73 @@
+{{define "title"}}Run {{.R.GroupName}} · MiniRMM{{end}}
+{{define "content"}}
+<div id="run" {{if eq .R.State "running"}}data-poll="/runs/{{.R.ID}}" data-every="5"{{end}}>
+<div class="pagehead">
+  <div><h1>{{if .Rollout}}Agent rollout: {{.Rollout.Version}}{{else if .Rolling}}Rolling node update{{else}}Patch run: {{.R.GroupName}}{{end}} <span class="tag run-{{.R.State}}">{{.R.State}}</span></h1>
+  <span class="sub">{{if not .Rollout}}{{if not .Rolling}}<a href="/policies/{{.R.GroupID}}">{{.R.GroupName}}</a> · {{end}}{{end}}started {{date .R.StartedAt}} ({{.R.Trigger}}{{if ne .R.CreatedBy "system"}} by {{.R.CreatedBy}}{{end}})</span></div>
+  <div class="pageactions">
+  {{if and .Rolling .Rolling.Waiting (eq .R.State "running")}}
+  <form method="post" action="/runs/{{.R.ID}}/continue">
+    <input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="small">Continue: {{.StepName}}</button>
+  </form>
+  {{end}}
+  {{if and .Rollout (eq .Rollout.Phase "soak") (eq .R.State "running")}}
+  <form method="post" action="/runs/{{.R.ID}}/continue" data-confirm="End the soak and update the remaining agents?">
+    <input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="small">Continue: update the rest</button>
+  </form>
+  {{end}}
+  {{if and .Rolling (eq .R.State "stopped")}}
+  <form method="post" action="/runs/{{.R.ID}}/resume" data-confirm="Resume this rolling update at {{.StepName}}? Fix what stopped it first.">
+    <input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="small">Resume at: {{.StepName}}</button>
+  </form>
+  {{end}}
+  {{if eq .R.State "running"}}
+  <form method="post" action="/runs/{{.R.ID}}/stop" data-confirm="Stop this run? Hosts not started are skipped; hosts being patched or rebooted finish first.">
+    <input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="small bad">Stop run</button>
+  </form>
+  {{end}}
+  </div>
+</div>
+<dl class="card">
+  {{if not .Rollout}}<dt>Window ends</dt><dd>{{date .R.WindowEnd}}</dd>{{end}}
+  {{if not (isZero .R.EndedAt)}}<dt>Ended</dt><dd>{{date .R.EndedAt}}</dd>{{end}}
+  {{if .Rollout}}
+  <dt>Phase</dt><dd>{{if eq .R.State "running"}}{{.StepName}}{{if eq .Rollout.Phase "soak"}}{{if .Rollout.Waiting}} <span class="warn">(waiting for Continue)</span>{{else}} until {{date .Rollout.SoakUntil}}{{end}}{{end}}{{else}}–{{end}}</dd>
+  <dt>Policy</dt><dd>{{len .Rollout.Canary}} canary agent{{if ne (len .Rollout.Canary) 1}}s{{end}}, batches of {{.Rollout.Batch}}, stop after {{.Rollout.Threshold}} failures or rollbacks, {{len .Rollout.Nodes}} Proxmox node{{if ne (len .Rollout.Nodes) 1}}s{{end}} last; offline agents are updated when they check in until {{date .Rollout.ClosesAt}}</dd>
+  {{else if .Rolling}}
+  <dt>Now</dt><dd>{{if eq .R.State "running"}}{{.NodeName}}: {{.StepName}}{{if .Rolling.Waiting}} <span class="warn">(waiting for Continue)</span>{{end}}{{else}}–{{end}}</dd>
+  <dt>Policy</dt><dd>reboot {{.R.Policy.Reboot}}, unmovable guests: {{.R.Policy.NodeUnmovable}}, local disks: {{.R.Policy.NodeLocalDisks}}{{if .R.Policy.NodeMoveBack}}, move guests back{{end}}{{if .R.Policy.NodeGuided}}, guided{{end}} <span class="muted">(as at the start)</span></dd>
+  {{else}}
+  <dt>Policy</dt><dd>{{.R.Policy.ApprovalMode}}, scope {{.R.Policy.Scope}}, batches of {{.R.Policy.BatchSize}}, stop after {{.R.Policy.FailureThreshold}} failures, reboot {{.R.Policy.Reboot}}{{if .R.Policy.AcceptNewer}}, accepts newer versions{{end}} <span class="muted">(as at the start)</span></dd>
+  {{end}}
+  <dt>Summary</dt><dd>{{.R.Summary}}</dd>
+</dl>
+<div class="scroll">
+<table>
+<thead><tr><th>{{if .Rolling}}Node{{else}}Host{{end}}</th><th>State</th><th>Detail</th><th>Jobs</th><th>Updated</th></tr></thead>
+<tbody>
+{{range .Hosts}}
+<tr>
+  <td><a href="/hosts/{{.AgentID}}">{{.Hostname}}</a></td>
+  <td><span class="tag rh-{{.State}}">{{.State}}</span></td>
+  <td class="small">{{.Detail}}{{if eq .State "needs-reapproval" "waiting-approval"}} · <a href="/approvals">Approvals</a>{{end}}</td>
+  <td class="small">{{if .PatchJob}}<a href="/jobs/{{.PatchJob}}">patch</a>{{end}}{{if .RebootJob}} · <a href="/jobs/{{.RebootJob}}">reboot</a>{{end}}</td>
+  <td>{{ago .UpdatedAt}}</td>
+</tr>
+{{end}}
+</tbody>
+</table>
+</div>
+{{if .Events}}
+<section class="card">
+  <h2>Log</h2>
+  <div class="scroll">
+  <table class="log flow">
+  <tbody>
+  {{range .Events}}<tr><td class="small nowrap">{{date .At}}</td><td class="small">{{.Node}}</td><td class="small">{{.Text}}</td></tr>{{end}}
+  </tbody>
+  </table>
+  </div>
+</section>
+{{end}}
+</div>
+{{end}}

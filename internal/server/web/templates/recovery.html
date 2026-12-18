@@ -1,0 +1,10 @@
+{{define "title"}}Recovery codes · MiniRMM{{end}}
+{{define "content"}}
+<section class="login wide">
+  <h1>Save your recovery codes</h1>
+  <p>Click the box to copy. Each code logs you in once if you lose your authenticator. <strong>They are shown only now.</strong> Keep them in a password manager or on paper.</p>
+  <pre class="codes copy">{{range .Codes}}{{.}}
+{{end}}</pre>
+  <p><a class="button" href="{{.Next}}">I saved them, continue</a></p>
+</section>
+{{end}}

@@ -1,0 +1,116 @@
+{{define "title"}}Enroll · MiniRMM{{end}}
+{{define "content"}}
+<h1>Enroll agents</h1>
+
+{{if .NewToken}}
+<section class="card highlight">
+  <h2>New token: {{.NewTokenLabel}} <span class="muted small">({{.NewTokenUses}})</span></h2>
+  <p>Copy what you need now. <strong>The token is not shown again.</strong></p>
+
+  <h3>One host: run as root</h3>
+  <pre class="copy">{{.OneLiner}}</pre>
+  <p class="small muted">The installer needs <code>curl</code>, and <code>openssl</code> 3 to check the release signature. Minimal images may not have them; install them first:</p>
+  <dl class="small">
+    {{range .CurlSetup}}<dt>{{.Distro}}</dt><dd class="mono">{{.Command}}</dd>{{end}}
+  </dl>
+
+  <h3>Many hosts: SSH loop from your workstation</h3>
+  <p class="small muted">Needs a token with more than one use. It asks for the token without echoing it, sends it to each host on stdin, installs <code>curl</code> and <code>openssl</code> if missing, and skips hosts that are already enrolled, so it is safe to run again. See <code>docs/install.md</code>.</p>
+  <pre class="copy">{{.SSHLoop}}</pre>
+
+  <h3>One Windows host: run in an elevated PowerShell</h3>
+  <pre class="copy">{{.WinOneLiner}}</pre>
+  <p class="small muted">Windows 10 1803 or later, or Windows Server 2019 or later (they have <code>curl.exe</code>). The installer checks the release signature itself, enrolls, and installs the MiniRMM Agent service. The agent sets Windows Update to download only; see <code>docs/install.md</code>.</p>
+
+  <h3>Many Windows hosts: PowerShell remoting</h3>
+  <p class="small muted">Needs a token with more than one use, and WinRM access to the hosts. It asks for the token without echoing it and skips hosts that are already enrolled.</p>
+  <pre class="copy">{{.WinLoop}}</pre>
+</section>
+{{end}}
+
+
+
+<section class="card">
+  <h2>Create a token</h2>
+  <form method="post" action="/enroll/tokens" class="row">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Label <input name="label" placeholder="e.g. web01 or guest rollout" maxlength="80"></label>
+    <label>Uses (hosts)
+      <input name="uses" type="number" min="0" max="10000" step="1" value="1" required
+             title="1 = one host, N = a batch of N hosts, 0 = unlimited until it expires">
+    </label>
+    <label>Expires after
+      <select name="ttl">
+        <option value="1h">1 hour</option>
+        <option value="24h" selected>24 hours</option>
+        <option value="168h">7 days</option>
+        <option value="720h">30 days</option>
+      </select>
+    </label>
+    <button type="submit">Create token</button>
+  </form>
+  <p class="small muted">Uses: 1 for one host, N for a batch of N hosts (for the SSH loop or any other tool), 0 for unlimited until it expires. Expire a bulk token once the rollout is done.</p>
+</section>
+
+<section class="card">
+  <h2>Active tokens</h2>
+  {{$active := 0}}{{$old := 0}}{{range .Tokens}}{{if .Active}}{{$active = 1}}{{else}}{{$old = add $old 1}}{{end}}{{end}}
+  {{if $active}}
+  <div class="scroll">
+  <table>
+  <thead><tr><th>Label</th><th>Uses</th><th>Expires in</th><th>Created</th><th>Last used</th><th></th></tr></thead>
+  <tbody>
+  {{range .Tokens}}{{if .Active}}
+  <tr class="{{if not .Active}}muted{{end}}">
+    <td>{{if .Label}}{{.Label}}{{else}}<span class="muted">#{{.ID}}</span>{{end}}</td>
+    <td>{{.UseCount}} used{{if .UsesLeft.Valid}}, {{.UsesLeft.Int64}} left{{else}}, unlimited{{end}}</td>
+    <td>{{if .Active}}{{until .ExpiresAt}}{{else}}{{date .ExpiresAt}}{{end}}</td>
+    <td>{{date .CreatedAt}} by {{.CreatedBy}}</td>
+    <td>{{if isZero .LastUsedAt}}–{{else}}{{ago .LastUsedAt}}{{end}}</td>
+    <td class="num">{{if .Active}}
+      <form method="post" action="/enroll/tokens/{{.ID}}/expire">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <button type="submit" class="small ghost">Expire now</button>
+      </form>{{end}}</td>
+  </tr>
+  {{end}}{{end}}
+  </tbody>
+  </table>
+  </div>
+  {{else}}<p class="muted">None: create one above to enroll a host.</p>{{end}}
+  {{if $old}}
+  <details><summary>{{$old}} used or expired</summary>
+  <div class="scroll">
+  <table>
+  <thead><tr><th>Label</th><th>Uses</th><th>Expired</th><th>Created</th><th>Last used</th><th></th></tr></thead>
+  <tbody>
+  {{range .Tokens}}{{if not .Active}}
+  <tr class="{{if not .Active}}muted{{end}}">
+    <td>{{if .Label}}{{.Label}}{{else}}<span class="muted">#{{.ID}}</span>{{end}}</td>
+    <td>{{.UseCount}} used{{if .UsesLeft.Valid}}, {{.UsesLeft.Int64}} left{{else}}, unlimited{{end}}</td>
+    <td>{{if .Active}}{{until .ExpiresAt}}{{else}}{{date .ExpiresAt}}{{end}}</td>
+    <td>{{date .CreatedAt}} by {{.CreatedBy}}</td>
+    <td>{{if isZero .LastUsedAt}}–{{else}}{{ago .LastUsedAt}}{{end}}</td>
+    <td class="num">{{if .Active}}
+      <form method="post" action="/enroll/tokens/{{.ID}}/expire">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <button type="submit" class="small ghost">Expire now</button>
+      </form>{{end}}</td>
+  </tr>
+  {{end}}{{end}}
+  </tbody>
+  </table>
+  </div>
+  </details>
+  {{end}}
+</section>
+<section class="card">
+  <h2>Server identity</h2>
+  <dl>
+    <dt>Agents connect to</dt><dd class="mono">{{.AgentServer}}</dd>
+    <dt>CA fingerprint (SHA-256)</dt><dd class="mono small">{{.CAFingerprintPretty}}</dd>
+    <dt>Server key pin</dt><dd class="mono small">{{.KeyPin}}</dd>
+    <dt>Root CA</dt><dd><a href="/ca.crt">Download ca.crt</a> to import into your browser; it is name-constrained to: <span class="mono small">{{.Constraints}}</span></dd>
+  </dl>
+</section>
+{{end}}

@@ -1,0 +1,19 @@
+#!/sbin/openrc-run
+# MiniRMM agent for Alpine Linux (OpenRC).
+
+name="minirmm-agent"
+description="MiniRMM agent"
+command="/usr/local/bin/minirmm-agent"
+command_args="run -config /etc/minirmm/agent.yaml"
+command_background=true
+pidfile="/run/${RC_SVCNAME}.pid"
+output_log="/var/log/minirmm-agent.log"
+error_log="/var/log/minirmm-agent.log"
+supervisor=supervise-daemon
+respawn_delay=10
+respawn_max=0
+
+depend() {
+	need net
+	after firewall
+}

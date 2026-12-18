@@ -1,0 +1,70 @@
+{{define "title"}}Proxmox · MiniRMM{{end}}
+{{define "content"}}
+<div class="pagehead">
+  <div><h1>Guests</h1><span class="sub">Which Proxmox guest each host is, for snapshots before patching</span></div>
+  {{if .Configured}}
+  <div class="pageactions">
+  <form method="post" action="/proxmox/sync">
+    <input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="small">Sync now</button>
+  </form>
+  </div>
+  {{end}}
+</div>
+{{if not .Configured}}
+<section class="card">
+  <h2>Proxmox is not set up</h2>
+  <p>With an API token MiniRMM finds which guest each host is, takes snapshots before patching and shows guests on each host's page.</p>
+  <p><a class="button" href="/settings/proxmox">Set up Proxmox</a></p>
+</section>
+{{else}}
+<p class="intro">Hosts are matched to guests by SMBIOS UUID (VMs), then by MAC address, every 10 minutes. A host that matches several guests, or a guest that matches several hosts (clones), is left for you to map by hand. {{if not .Sync.At.IsZero}}Last sync {{ago .Sync.At}}{{if .Sync.Error}}: <span class="warn">{{.Sync.Error}}</span>{{else}}: {{.Sync.Guests}} guests, {{.Sync.Mapped}} hosts mapped{{end}}.{{if and (not .Sync.Error) (eq .Sync.Guests 0)}} <span class="warn">No guests: Proxmox shows a token only what it may see, so this usually means the token lacks <code>VM.Audit</code>. <a href="/settings/proxmox">Test connection</a> names what is missing.</span>{{end}}{{end}}</p>
+
+<section class="card">
+  <h2>Hosts</h2>
+  <div class="scroll">
+  <table class="small">
+  <thead><tr><th>Host</th><th>Guest</th><th>Mapping</th><th>Set by hand</th></tr></thead>
+  <tbody>
+  {{range .Hosts}}
+  <tr>
+    <td><a href="/hosts/{{.A.ID}}">{{or .A.Hostname .A.ID}}</a></td>
+    <td>{{if .A.Guest}}{{if .Link}}<a href="{{.Link}}" rel="noopener" target="_blank">{{.A.PVEType}} {{.A.PVEVMID}}</a>{{else}}{{.A.PVEType}} {{.A.PVEVMID}}{{end}}{{with .Guest}} {{.Name}} <span class="muted">on {{.Node}}</span>{{end}}{{else}}–{{end}}</td>
+    <td>{{if eq .A.PVEMap "manual"}}by hand{{else if eq .A.PVEMap "auto"}}automatic{{else if eq .A.PVEMap "none"}}not a Proxmox guest{{else}}<span class="warn">not mapped</span>{{end}}{{if .A.PVENote}} <span class="muted">· {{.A.PVENote}}</span>{{end}}</td>
+    <td>
+      <form method="post" action="/hosts/{{.A.ID}}/pve" class="inline nowrap">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="back" value="/proxmox">
+        <select name="vmid" aria-label="Guest for {{or .A.Hostname .A.ID}}">
+          <option value="auto">automatic</option>
+          <option value="none" {{if eq .A.PVEMap "none"}}selected{{end}}>not a Proxmox guest</option>
+          {{$cur := .A}}{{range $.Guests}}<option value="{{.VMID}}" {{if and (eq $cur.PVEMap "manual") (eq $cur.PVEVMID .VMID)}}selected{{end}}>{{.VMID}} {{.Name}} ({{.Type}}, {{.Node}})</option>{{end}}
+        </select>
+        <button type="submit" class="small ghost">Set</button>
+      </form>
+    </td>
+  </tr>
+  {{else}}
+  <tr><td colspan="4" class="muted">No hosts enrolled.</td></tr>
+  {{end}}
+  </tbody>
+  </table>
+  </div>
+</section>
+{{end}}
+
+{{if .Unmapped}}
+<section class="card">
+  <h2>Guests without a host</h2>
+  <p class="muted small">Guests with no MiniRMM agent mapped to them.</p>
+  <div class="scroll">
+  <table class="small">
+  <thead><tr><th>VMID</th><th>Name</th><th>Type</th><th>Node</th><th>Status</th><th>Note</th></tr></thead>
+  <tbody>
+  {{range .Unmapped}}
+  <tr><td>{{.VMID}}</td><td>{{.Name}}</td><td>{{.Type}}</td><td>{{.Node}}</td><td>{{.Status}}</td><td>{{if .Lock}}locked ({{.Lock}}){{end}}</td></tr>
+  {{end}}
+  </tbody>
+  </table>
+  </div>
+</section>
+{{end}}
+{{end}}

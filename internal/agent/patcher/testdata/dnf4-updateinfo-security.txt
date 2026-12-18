@@ -1,0 +1,3 @@
+RLSA-2026:1234 Important/Sec.  openssl-1:3.2.2-6.el9_5.1.x86_64
+RLSA-2026:1234 Important/Sec.  openssl-libs-1:3.2.2-6.el9_5.1.x86_64
+RLSA-2026:1300 Moderate/Sec.   kernel-5.14.0-503.22.1.el9_5.x86_64

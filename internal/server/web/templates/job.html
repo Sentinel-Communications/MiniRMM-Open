@@ -1,0 +1,45 @@
+{{define "title"}}Job {{.J.What}} · MiniRMM{{end}}
+{{define "content"}}
+<div id="job" {{if .J.Open}}data-poll="/jobs/{{.J.ID}}" data-every="3" data-follow{{end}}>
+<div class="pagehead">
+  <div>
+    <h1>{{.J.What}} {{template "jobstatus" .J.Status}}</h1>
+    <span class="sub">on <a href="/hosts/{{.J.AgentID}}">{{if .J.Hostname}}{{.J.Hostname}}{{else}}{{.J.AgentID}}{{end}}</a> · queued {{ago .J.CreatedAt}} by {{if .J.ByLink}}<a href="{{.J.ByLink}}">{{.J.By}}</a>{{else}}{{.J.By}}{{end}}</span>
+  </div>
+  {{if or (eq .J.Status "queued") (eq .J.Status "sent")}}
+  <div class="pageactions">
+  <form method="post" action="/jobs/{{.J.ID}}/cancel" data-confirm="Cancel this job?">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button type="submit" class="small bad">Cancel job</button>
+  </form>
+  </div>
+  {{end}}
+</div>
+<dl class="card">
+  <dt>Status</dt><dd>{{template "jobstatus" .J.Status}}
+    {{if eq .J.Status "queued"}}<span class="muted">waiting for the agent's next check-in</span>{{end}}
+    {{if eq .J.Status "sent"}}<span class="muted">delivered; waiting for the agent to start it</span>{{end}}
+    {{if eq .J.Status "running"}}<span class="muted">last update {{ago .J.ProgressAt}}</span>{{end}}
+    {{if eq .J.Status "needs-reapproval"}}<span class="warn">nothing was installed: the upgrade changed since the scan or would remove packages; scan again and review</span>{{end}}
+    {{if eq .J.Status "unsupported"}}<span class="warn">this host's agent is too old for this job; update it by re-running the install one-liner from Enroll on the host (automatic agent updates come later)</span>{{end}}
+    {{if .J.ClosedByServer}}<span class="muted">(closed by the server; a late result from the agent replaces this)</span>{{end}}
+  </dd>
+  <dt>Job ID</dt><dd class="mono">{{.J.ID}}</dd>
+  <dt>Queued</dt><dd>{{date .J.CreatedAt}}</dd>
+  {{if not (isZero .J.SentAt)}}<dt>Delivered</dt><dd>{{date .J.SentAt}}</dd>{{end}}
+  {{if not (isZero .J.StartedAt)}}<dt>Started</dt><dd>{{date .J.StartedAt}}</dd>{{end}}
+  {{if not (isZero .J.FinishedAt)}}<dt>Finished</dt><dd>{{date .J.FinishedAt}}{{if .J.Duration}} ({{.J.Duration}}){{end}}</dd>{{end}}
+  {{if gt .J.Attempt 1}}<dt>Attempt</dt><dd>{{.J.Attempt}}</dd>{{end}}
+</dl>
+{{if .Transaction}}
+<h2>Approved transaction</h2>
+<div class="scroll">
+<table class="small"><thead><tr><th>Action</th><th>Package</th><th>Arch</th><th>Version</th></tr></thead><tbody>
+{{range .Transaction}}<tr><td>{{.Action}}</td><td class="mono">{{.Name}}</td><td class="mono">{{.Arch}}</td><td class="mono">{{.Available}}</td></tr>{{end}}
+</tbody></table>
+</div>
+{{end}}
+<h2>Output</h2>
+{{if .J.Output}}<pre class="output">{{.J.Output}}</pre>{{else}}<p class="muted">{{if .J.Open}}No output yet. Running jobs report their output every 10 seconds.{{else}}No output.{{end}}</p>{{end}}
+</div>
+{{end}}

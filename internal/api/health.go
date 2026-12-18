@@ -1,0 +1,115 @@
+package api
+
+import "time"
+
+// Milestones 16, 20 and 21: host health, inventory and saved scripts.
+
+// DiskUse is one mounted filesystem (Linux) or fixed drive (Windows).
+type DiskUse struct {
+	Mount   string `json:"mount"` // "/", "/data", "C:"
+	FS      string `json:"fs"`    // ext4, zfs, NTFS
+	TotalKB int64  `json:"total_kb"`
+	AvailKB int64  `json:"avail_kb"`
+}
+
+// SMARTReport is the disk health of a physical machine, read with
+// smartctl every few hours.
+type SMARTReport struct {
+	At    time.Time   `json:"at"`
+	Disks []SMARTDisk `json:"disks"`
+	Error string      `json:"error,omitempty"` // smartctl missing or failing
+}
+
+// SMARTDisk is one disk's health. Counts are -1 when the disk doesn't
+// report them.
+type SMARTDisk struct {
+	Device      string `json:"device"` // /dev/sda
+	Model       string `json:"model"`
+	Serial      string `json:"serial"`
+	Passed      bool   `json:"passed"`         // the disk's own overall assessment
+	TempC       int    `json:"temp_c"`         // 0: unknown
+	Reallocated int64  `json:"reallocated"`    // sectors (ATA 5)
+	Pending     int64  `json:"pending"`        // sectors waiting to be reallocated (ATA 197)
+	MediaErrors int64  `json:"media_errors"`   // NVMe
+	WearPct     int    `json:"wear_pct"`       // NVMe percentage used, -1: unknown
+	Note        string `json:"note,omitempty"` // why it could not be read
+}
+
+// Inventory is a host's hardware and installed software, sent once a day
+// and when asked for (POST /api/agent/inventory).
+type Inventory struct {
+	CollectedAt time.Time  `json:"collected_at"`
+	Hardware    Hardware   `json:"hardware"`
+	Manager     string     `json:"manager"` // where the software list comes from: dpkg, rpm, apk, windows
+	Software    []Software `json:"software"`
+	Error       string     `json:"error,omitempty"` // the software list could not be read
+}
+
+// Hardware is what the machine says about itself. In VMs and containers
+// it describes the virtual machine.
+type Hardware struct {
+	Vendor   string   `json:"vendor"`
+	Model    string   `json:"model"`
+	Serial   string   `json:"serial"`
+	BIOS     string   `json:"bios"` // vendor, version and date
+	CPU      string   `json:"cpu"`
+	Cores    int      `json:"cores"` // logical CPUs
+	MemoryKB int64    `json:"memory_kb"`
+	Disks    []HWDisk `json:"disks"`
+}
+
+// HWDisk is a physical (or virtual) disk.
+type HWDisk struct {
+	Name   string `json:"name"` // sda, nvme0n1, PhysicalDrive0
+	Model  string `json:"model"`
+	Serial string `json:"serial"`
+	Bytes  int64  `json:"bytes"`
+}
+
+// Software is one installed package or program.
+type Software struct {
+	Name      string `json:"name"`
+	Version   string `json:"version"`
+	Publisher string `json:"publisher,omitempty"`
+}
+
+// Inventory limits, checked by both sides.
+const (
+	MaxSoftware    = 20000
+	MaxInventoryKB = 4096
+)
+
+// Script modes: what a host's own config says about saved scripts, like
+// the console's modes.
+const (
+	ScriptsOn   = "on"
+	ScriptsOff  = "off"
+	ScriptsAuto = "auto"
+)
+
+// Script languages.
+const (
+	LangShell      = "sh"         // /bin/sh on Linux
+	LangPowerShell = "powershell" // Windows PowerShell 5.1
+)
+
+// Script job parameters (job type "script").
+const (
+	ParamScriptName = "script"
+	ParamScriptLang = "lang"
+	ParamScriptBody = "body"
+	ParamTimeoutSec = "timeout_sec"
+	ParamScriptRun  = "script_run" // the run the job belongs to (server side)
+)
+
+// Script limits, checked by both sides.
+const (
+	MaxScriptBytes   = 64 << 10
+	MaxScriptTimeout = 60 * time.Minute
+)
+
+// TypeScript and TypeInventory are job types.
+const (
+	TypeScript    = "script"
+	TypeInventory = "inventory"
+)

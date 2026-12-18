@@ -1,0 +1,43 @@
+{{define "title"}}Account · MiniRMM{{end}}
+{{define "content"}}
+<h1>Your account</h1>
+<div class="cards">
+<section class="card">
+  <h2>Sign-in</h2>
+  <dl>
+    <dt>Username</dt><dd>{{.U.Username}}</dd>
+    <dt>Authenticator</dt><dd>set up {{date .U.TOTPEnabledAt}}</dd>
+    <dt>Recovery codes</dt><dd class="{{if lt .CodesLeft 3}}warn{{end}}">{{.CodesLeft}} unused</dd>
+    <dt>Last login</dt><dd>{{if isZero .U.LastLoginAt}}–{{else}}{{date .U.LastLoginAt}}{{end}}</dd>
+  </dl>
+</section>
+
+<section class="card">
+  <h2>Change password</h2>
+  <form method="post" action="/account/password">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Current password <input name="current" type="password" autocomplete="current-password" required></label>
+    <label>New password ({{.MinPassLength}}+ characters) <input name="password" type="password" autocomplete="new-password" minlength="{{.MinPassLength}}" required></label>
+    <label>New password again <input name="password2" type="password" autocomplete="new-password" minlength="{{.MinPassLength}}" required></label>
+    <button type="submit">Change password</button>
+  </form>
+</section>
+
+<section class="card">
+  <h2>New recovery codes</h2>
+  {{if .NewCodes}}
+  <p><strong>Save these now; they are not shown again.</strong></p>
+  <pre class="codes copy">{{range .NewCodes}}{{.}}
+{{end}}</pre>
+  {{else}}
+  <p>Replaces all your recovery codes. Confirm with a code from your authenticator.</p>
+  <form method="post" action="/account/recovery-codes">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Authenticator code <input name="code" inputmode="numeric" autocomplete="one-time-code" required></label>
+    <button type="submit">Make new codes</button>
+  </form>
+  {{end}}
+</section>
+</div>
+<p class="muted">Lost your authenticator and your recovery codes? Another admin can send you a reset link from Users, or run <code>minirmm-server admin reset {{.U.Username}}</code> on the server.</p>
+{{end}}

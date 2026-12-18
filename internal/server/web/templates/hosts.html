@@ -1,0 +1,81 @@
+{{define "title"}}Hosts · MiniRMM{{end}}
+{{define "content"}}
+<div class="hostshead">
+  <h1>Hosts</h1>
+  {{template "summary" .}}
+  {{if .Total}}
+  <form method="get" action="/hosts" class="search" role="search">
+    {{if .Query.Show}}<input type="hidden" name="show" value="{{.Query.Show}}">{{end}}
+    {{if .Query.Sort}}<input type="hidden" name="sort" value="{{.Query.Sort}}">{{end}}
+    <input type="search" name="q" value="{{.Query.Q}}" maxlength="100" placeholder="Name, OS, IP or group" aria-label="Search hosts">
+  </form>
+  {{end}}
+</div>
+{{if .Total}}
+<label class="check m-only"><input type="checkbox" class="select-all"> Select all shown</label>
+<div class="scroll">
+<table class="hosts" data-refresh="/hosts/table" data-every="15">
+{{template "heads" .}}
+{{template "rows" .}}
+</table>
+</div>
+<form method="post" action="/hosts/bulk" id="bulk" class="bulk empty">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="query" value="{{.Query.URL}}">
+  <strong id="bulk-count">Selected hosts:</strong>
+  {{range .Actions}}{{if or (not .WindowsOnly) $.Windows}}<button type="submit" name="action" value="{{.Key}}" class="small{{if eq .Type "reboot"}} warn{{end}}" data-confirm="{{.Confirm}}">{{.Label}}</button>
+  {{end}}{{end}}
+  <button type="submit" name="action" value="script" class="small">Run script…</button>
+  <span class="move"><select name="group_id" aria-label="Group to move to">{{range .Groups}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+  <button type="submit" name="action" value="move" class="small">Move to group</button></span>
+  <span class="muted small">Proxmox nodes and hosts with the same job already open are skipped.</span>
+</form>
+{{else}}
+<p>No agents yet. <a href="/enroll">Create an enrollment token</a> and run the install one-liner on a guest.</p>
+{{end}}
+{{end}}
+
+{{define "summary"}}<div id="summary">
+  <nav class="chips" aria-label="Show">{{range .Filters}}<a href="{{$.Query.Filter .Key}}" {{if eq .Key $.Query.Show}}aria-current="true"{{end}}>{{.Label}} <b>{{.Count}}</b></a>{{end}}</nav>
+  <span class="muted small">{{.Counts.Pending}} updates pending, {{.Counts.Security}} security</span>
+</div>{{end}}
+
+{{define "th"}}<a href="{{.Q.SortBy .Key}}">{{.Label}}{{$o := .Q.Order .Key}}{{if eq $o "ascending"}} ▲{{else if eq $o "descending"}} ▼{{end}}</a>{{end}}
+
+{{define "heads"}}
+<thead><tr>
+  <th><input type="checkbox" id="select-all" class="select-all" title="select all shown" aria-label="Select all shown"></th>
+  <th aria-sort="{{.Query.Order "host"}}">{{template "th" dict "Q" .Query "Key" "host" "Label" "Host"}}</th>
+  <th aria-sort="{{.Query.Order "os"}}">{{template "th" dict "Q" .Query "Key" "os" "Label" "OS"}}</th>
+  <th aria-sort="{{.Query.Order "updates"}}" class="num">{{template "th" dict "Q" .Query "Key" "updates" "Label" "Updates"}}</th>
+  <th aria-sort="{{.Query.Order "attention"}}">{{template "th" dict "Q" .Query "Key" "attention" "Label" "Needs attention"}}</th>
+  <th aria-sort="{{.Query.Order "group"}}" class="more">{{template "th" dict "Q" .Query "Key" "group" "Label" "Group"}}</th>
+  <th aria-sort="{{.Query.Order "ip"}}" class="c-ip">{{template "th" dict "Q" .Query "Key" "ip" "Label" "IP"}}</th>
+  <th aria-sort="{{.Query.Order "ram"}}" class="num more">{{template "th" dict "Q" .Query "Key" "ram" "Label" "RAM"}}</th>
+  <th aria-sort="{{.Query.Order "disk"}}" class="num more">{{template "th" dict "Q" .Query "Key" "disk" "Label" "Disk /"}}</th>
+</tr></thead>
+{{end}}
+
+{{define "updates"}}{{with .Scan}}{{if and .Error (isZero .ScannedAt)}}<span class="muted">–</span>{{else if .Pending}}{{.Pending}}{{if .Security}} <span class="tag sec" title="security updates">{{.Security}} sec</span>{{end}}{{else}}<span class="muted">0</span>{{end}}{{else}}<span class="muted" title="no scan yet">–</span>{{end}}{{end}}
+
+{{define "rows"}}
+<tbody id="hosts-body">
+{{range .Hosts}}
+<tr class="st-{{.Status}}">
+  <td class="c-sel">{{if not .A.Revoked}}<input type="checkbox" name="id" value="{{.A.ID}}" form="bulk" class="sel" aria-label="Select {{.A.Hostname}}">{{end}}</td>
+  <td class="c-host"><span class="dot {{.Status}}" role="img" aria-label="{{.StatusText}}" title="{{.StatusText}}, last seen {{ago .A.LastSeen}}"></span><a href="/hosts/{{.A.ID}}">{{if .A.Hostname}}{{.A.Hostname}}{{else}}{{.A.ID}}{{end}}</a>{{if eq .A.Role "pve-node"}} <span class="tag">PVE</span>{{end}}{{if .A.Container}} <span class="tag">LXC</span>{{end}}</td>
+  <td class="c-os">{{.A.OSPretty}}</td>
+  <td class="num c-updates">{{template "updates" .}}</td>
+  <td class="c-att">{{if .A.Revoked}}<span class="tag">revoked</span>{{end}}{{range .Attention}}<a class="tag {{if .Bad}}sec{{else}}warn{{end}}" href="{{.Link}}" title="{{.Title}}">{{.Text}}</a> {{end}}</td>
+  <td class="more">{{.A.GroupName}}</td>
+  <td class="mono c-ip" title="{{join .A.IPs ", "}}">{{.IP}}</td>
+  <td class="more num">{{pct .A.MemTotalKB .A.MemAvailKB}}%</td>
+  <td class="more num">{{pct .A.DiskTotalKB .A.DiskAvailKB}}%</td>
+</tr>
+{{else}}
+<tr><td colspan="9" class="none muted">No hosts match. <a href="/hosts">Show all hosts</a></td></tr>
+{{end}}
+</tbody>
+{{end}}
+
+{{define "partial"}}{{template "summary" .}}<table>{{template "heads" .}}{{template "rows" .}}</table>{{end}}

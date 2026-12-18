@@ -1,0 +1,35 @@
+{{define "title"}}Devices · MiniRMM{{end}}
+{{define "content"}}
+<div class="pagehead">
+  <div>
+    <h1>Devices</h1>
+    {{if .Rows}}<span class="sub">{{len .Rows}} watched · {{if .Down}}<span class="warn">{{.Down}} down</span>{{else}}none down{{end}} · {{.Problem}} with problems</span>{{end}}
+  </div>
+  <div class="pageactions"><a class="button small" href="/devices/new">Add device</a></div>
+</div>
+{{if .NoRule}}<p class="flash error">No alert rule sends device alerts, so you won't be told when one goes down. Add the device alert types to a rule in <a href="/settings/alerts">Alert settings</a>.</p>{{end}}
+{{if .Rows}}
+<div class="scroll">
+<table class="devices">
+<thead><tr><th>Status</th><th>Device</th><th>Address</th><th>Kind</th><th class="num">Ping</th><th class="num">Up, 24 hours</th><th>Reading</th><th>Problems</th><th>Checked</th></tr></thead>
+<tbody>
+{{range .Rows}}
+<tr>
+  <td><span class="dot {{.Dot}}"></span>{{.Status}}</td>
+  <td><a href="/devices/{{.D.ID}}">{{.D.Name}}</a></td>
+  <td class="mono">{{.D.Address}}</td>
+  <td>{{.Kind}}</td>
+  <td class="num">{{if .St.RTT}}{{printf "%.1f" .St.RTT}} ms{{else}}–{{end}}</td>
+  <td class="num">{{.Uptime}}</td>
+  <td>{{if eq .Dot "offline"}}{{else if .St.SNMPError}}<span class="warn">SNMP doesn't answer</span>{{else}}{{.Summary}}{{end}}</td>
+  <td>{{range .Problems}}<div class="warn">{{.Text}}</div>{{end}}</td>
+  <td>{{ago .St.CheckedAt}}</td>
+</tr>
+{{end}}
+</tbody>
+</table>
+</div>
+{{else}}
+<p>Watch switches, UPS units, NAS boxes, printers and anything else that answers ping or SNMP. They need no agent: this server checks them over the network.</p>
+{{end}}
+{{end}}

@@ -1,0 +1,775 @@
+package httpd
+
+// Milestone 5 pages: Policies (and groups), Approvals, Runs.
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/sentinel-communications/minirmm-open/internal/api"
+	"github.com/sentinel-communications/minirmm-open/internal/server/policy"
+	"github.com/sentinel-communications/minirmm-open/internal/server/store"
+)
+
+func redirectFlash(w http.ResponseWriter, r *http.Request, path, msg string) {
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	http.Redirect(w, r, path+sep+"flash="+url.QueryEscape(msg), http.StatusSeeOther)
+}
+
+// --- policies and groups ---
+
+type policyRow struct {
+	G      store.Group
+	P      store.Policy
+	When   string
+	Next   time.Time
+	Active *store.Run
+}
+
+func (s *Server) handlePolicies(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	groups, err := s.st.ListGroups(ctx)
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	pols, err := s.st.ListPolicies(ctx)
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	var rows []policyRow
+	for _, g := range groups {
+		p, ok := pols[g.ID]
+		if !ok {
+			p = store.DefaultPolicy(g.ID)
+		}
+		row := policyRow{G: g, P: p, When: policy.Describe(p)}
+		if p.Enabled {
+			row.Next, _ = policy.NextSlot(p, time.Now())
+		}
+		row.Active, _ = s.st.ActiveRunForGroup(ctx, g.ID)
+		rows = append(rows, row)
+	}
+	pg := s.basePage(r, "policies")
+	pg.Flash = r.URL.Query().Get("flash")
+	s.ui.Render(w, http.StatusOK, "policies", "", struct {
+		page
+		Rows []policyRow
+	}{pg, rows})
+}
+
+func (s *Server) groupFromPath(w http.ResponseWriter, r *http.Request) *store.Group {
+	id, _ := strconv.ParseInt(r.PathValue("gid"), 10, 64)
+	g, err := s.st.GetGroup(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		s.notFound(w, r)
+		return nil
+	} else if err != nil {
+		s.pageError(w, r, err)
+		return nil
+	}
+	return g
+}
+
+func (s *Server) handlePolicy(w http.ResponseWriter, r *http.Request) {
+	g := s.groupFromPath(w, r)
+	if g == nil {
+		return
+	}
+	p, err := s.st.GetPolicy(r.Context(), g.ID)
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	s.renderPolicy(w, r, g, p, "")
+}
+
+func (s *Server) renderPolicy(w http.ResponseWriter, r *http.Request, g *store.Group, p store.Policy, formErr string) {
+	pg := s.basePage(r, "policies")
+	pg.Flash = r.URL.Query().Get("flash")
+	pg.Error = formErr
+	next, _ := policy.NextSlot(p, time.Now())
+	var days []day
+	for i, n := range policy.DayNames {
+		days = append(days, day{1 << i, n, p.Days&(1<<i) != 0})
+	}
+	runs, _ := s.st.ListRuns(r.Context(), "", 200)
+	var mine []*store.Run
+	for _, run := range runs {
+		if run.GroupID == g.ID && len(mine) < 10 {
+			mine = append(mine, run)
+		}
+	}
+	code := http.StatusOK
+	if formErr != "" {
+		code = http.StatusBadRequest
+	}
+	s.ui.Render(w, code, "policy", "", struct {
+		page
+		G        *store.Group
+		P        store.Policy
+		Days     []day
+		Next     time.Time
+		When     string
+		ServerTZ string
+		Runs     []*store.Run
+	}{pg, g, p, days, next, policy.Describe(p), time.Local.String(), mine})
+}
+
+func (s *Server) handleSavePolicy(w http.ResponseWriter, r *http.Request) {
+	g := s.groupFromPath(w, r)
+	if g == nil {
+		return
+	}
+	node := g.Builtin == "pve-nodes"
+	_ = r.ParseForm()
+	f := r.PostForm
+	old, err := s.st.GetPolicy(r.Context(), g.ID)
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	p := old
+	p.Enabled = f.Get("enabled") == "1"
+	p.Days = 0
+	for _, d := range f["day"] {
+		n, _ := strconv.Atoi(d)
+		if n > 0 && n <= 64 {
+			p.Days |= n
+		}
+	}
+	p.StartTime = strings.TrimSpace(f.Get("start_time"))
+	p.TimeZone = strings.TrimSpace(f.Get("time_zone"))
+	p.Reboot = f.Get("reboot")
+	p.WindowMinutes, _ = strconv.Atoi(f.Get("window_minutes"))
+	if node {
+		p.NodeUnmovable, p.NodeLocalDisks = f.Get("node_unmovable"), f.Get("node_local_disks")
+		p.NodeMoveBack, p.NodeGuided = f.Get("node_move_back") == "1", f.Get("node_guided") == "1"
+		p.NodeTwoNodeAuto, p.NodeStandalone = f.Get("node_two_node_auto") == "1", f.Get("node_standalone") == "1"
+	} else {
+		p.ApprovalMode, p.Scope = f.Get("approval_mode"), f.Get("scope")
+		p.BatchSize, _ = strconv.Atoi(f.Get("batch_size"))
+		p.FailureThreshold, _ = strconv.Atoi(f.Get("failure_threshold"))
+		p.AcceptNewer = f.Get("accept_newer") == "1"
+		p.Snapshot = f.Get("snapshot") == "1"
+		p.SnapshotFallback = f.Get("snapshot_fallback")
+		p.VzdumpStorage = strings.TrimSpace(f.Get("vzdump_storage"))
+		p.SnapshotKeep, _ = strconv.Atoi(f.Get("snapshot_keep"))
+	}
+	if err := policy.Validate(&p); err != nil {
+		s.renderPolicy(w, r, g, p, "Not saved: "+err.Error()+".")
+		return
+	}
+	user := sessionFrom(r).Username
+	if err := s.st.SavePolicy(r.Context(), p, user); err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	// A schedule change does not start a run for a window that has already
+	// begun: only windows starting after the save count.
+	if slot, ok := policy.LastSlot(p, time.Now()); ok && slot.Unix() > old.LastSlot {
+		_, _ = s.st.SetPolicySlot(r.Context(), g.ID, slot.Unix())
+	}
+	if node {
+		_ = s.st.Audit(r.Context(), user, "policy.save", "", fmt.Sprintf("group=%q enabled=%v schedule=%q window=%dm reboot=%s unmovable=%s local_disks=%s move_back=%v guided=%v two_node_auto=%v standalone=%v",
+			g.Name, p.Enabled, policy.Describe(p), p.WindowMinutes, p.Reboot, p.NodeUnmovable, p.NodeLocalDisks, p.NodeMoveBack, p.NodeGuided, p.NodeTwoNodeAuto, p.NodeStandalone), remoteIP(r))
+		redirectFlash(w, r, fmt.Sprintf("/policies/%d", g.ID), "Node policy saved.")
+		return
+	}
+	_ = s.st.Audit(r.Context(), user, "policy.save", "", fmt.Sprintf("group=%q enabled=%v schedule=%q mode=%s scope=%s batch=%d threshold=%d reboot=%s window=%dm accept_newer=%v snapshot=%v fallback=%s vzdump_storage=%s keep=%d",
+		g.Name, p.Enabled, policy.Describe(p), p.ApprovalMode, p.Scope, p.BatchSize, p.FailureThreshold, p.Reboot, p.WindowMinutes, p.AcceptNewer,
+		p.Snapshot, p.SnapshotFallback, p.VzdumpStorage, p.SnapshotKeep), remoteIP(r))
+	redirectFlash(w, r, fmt.Sprintf("/policies/%d", g.ID), "Policy saved.")
+}
+
+// handleRunNow: POST /policies/{gid}/run starts a manual run, its window
+// starting now.
+func (s *Server) handleRunNow(w http.ResponseWriter, r *http.Request) {
+	g := s.groupFromPath(w, r)
+	if g == nil {
+		return
+	}
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+	ctx := r.Context()
+	if g.Builtin == "pve-nodes" {
+		p, err := s.st.GetPolicy(ctx, g.ID)
+		if err != nil {
+			s.pageError(w, r, err)
+			return
+		}
+		run, refusal, err := s.startRolling(ctx, *g, p, "manual", sessionFrom(r).Username, time.Now())
+		if err != nil {
+			s.pageError(w, r, err)
+			return
+		}
+		if refusal != "" {
+			if run != nil {
+				redirectFlash(w, r, "/runs/"+run.ID, "Not started: "+refusal+".")
+				return
+			}
+			redirectFlash(w, r, "/cluster", "Not started: "+refusal+".")
+			return
+		}
+		redirectFlash(w, r, "/runs/"+run.ID, "Rolling node update started.")
+		return
+	}
+	if active, err := s.st.ActiveRunForGroup(ctx, g.ID); err != nil {
+		s.pageError(w, r, err)
+		return
+	} else if active != nil {
+		redirectFlash(w, r, "/runs/"+active.ID, "A run for this group is already going.")
+		return
+	}
+	p, err := s.st.GetPolicy(ctx, g.ID)
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	run, err := s.startRun(ctx, *g, p, "manual", sessionFrom(r).Username, time.Now())
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	redirectFlash(w, r, "/runs/"+run.ID, "Run started.")
+}
+
+var groupNameRE = regexp.MustCompile(`^[\pL\pN][\pL\pN _.\-]{0,63}$`)
+
+func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimSpace(r.PostFormValue("name"))
+	if !groupNameRE.MatchString(name) {
+		redirectFlash(w, r, "/policies", "Group names are 1–64 letters, digits, spaces, dots, dashes or underscores.")
+		return
+	}
+	id, err := s.st.CreateGroup(r.Context(), name)
+	if errors.Is(err, store.ErrExists) {
+		redirectFlash(w, r, "/policies", "A group with that name exists.")
+		return
+	} else if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	_ = s.st.Audit(r.Context(), sessionFrom(r).Username, "group.create", "", fmt.Sprintf("group=%q id=%d", name, id), remoteIP(r))
+	redirectFlash(w, r, fmt.Sprintf("/policies/%d", id), "Group created. Its policy starts with the defaults: check the schedule and approval mode.")
+}
+
+func (s *Server) handleDeleteGroup(w http.ResponseWriter, r *http.Request) {
+	g := s.groupFromPath(w, r)
+	if g == nil {
+		return
+	}
+	if active, _ := s.st.ActiveRunForGroup(r.Context(), g.ID); active != nil {
+		redirectFlash(w, r, "/policies", "This group has a run going; stop it first.")
+		return
+	}
+	err := s.st.DeleteGroup(r.Context(), g.ID)
+	if errors.Is(err, store.ErrBuiltin) {
+		redirectFlash(w, r, "/policies", "Built-in groups cannot be deleted.")
+		return
+	} else if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	_ = s.st.Audit(r.Context(), sessionFrom(r).Username, "group.delete", "", fmt.Sprintf("group=%q hosts_moved=%d", g.Name, g.Hosts), remoteIP(r))
+	redirectFlash(w, r, "/policies", fmt.Sprintf("Group %s deleted; its %d hosts moved to the default group.", g.Name, g.Hosts))
+}
+
+// moveHost moves one host to a group, keeping Proxmox nodes and guests apart.
+func (s *Server) moveHost(r *http.Request, a *store.Agent, g *store.Group) (refusal string, err error) {
+	if a.Revoked() {
+		return "the agent is revoked", nil
+	}
+	if a.Role == api.RolePVENode && g.Builtin != "pve-nodes" {
+		return "Proxmox nodes stay in the Proxmox nodes group", nil
+	}
+	if a.Role != api.RolePVENode && g.Builtin == "pve-nodes" {
+		return "only Proxmox nodes belong in the Proxmox nodes group", nil
+	}
+	if a.GroupID == g.ID {
+		return "already in " + g.Name, nil
+	}
+	if busy, err := s.st.InActiveRun(r.Context(), a.ID); err != nil {
+		return "", err
+	} else if busy {
+		return "it is in a running patch run", nil
+	}
+	if err := s.st.SetAgentGroup(r.Context(), a.ID, g.ID); err != nil {
+		return "", err
+	}
+	_ = s.st.Audit(r.Context(), sessionFrom(r).Username, "agent.group", a.ID, fmt.Sprintf("from=%q to=%q", a.GroupName, g.Name), remoteIP(r))
+	return "", nil
+}
+
+func (s *Server) handleHostGroup(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	a, err := s.st.GetAgent(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		s.notFound(w, r)
+		return
+	} else if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	gid, _ := strconv.ParseInt(r.PostFormValue("group_id"), 10, 64)
+	g, err := s.st.GetGroup(r.Context(), gid)
+	if err != nil {
+		redirectFlash(w, r, "/hosts/"+id+"?tab=agent", "Choose a group.")
+		return
+	}
+	refusal, err := s.moveHost(r, a, g)
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	if refusal != "" {
+		redirectFlash(w, r, "/hosts/"+id+"?tab=agent", "Not moved: "+refusal+".")
+		return
+	}
+	redirectFlash(w, r, "/hosts/"+id+"?tab=agent", "Moved to "+g.Name+".")
+}
+
+// --- approvals ---
+
+// approvalRow is a host on the Approvals page.
+type approvalRow struct {
+	A        *store.Agent
+	Scan     *store.Scan
+	Packages []store.Package
+	Hash     string
+	Decision *store.Approval
+	Status   string // needs-approval, changed, needs-reapproval, approved, rejected
+	Counts   struct{ Upgrades, Security, Installs, Removes, Optional int }
+}
+
+type approvalGroup struct {
+	G      store.Group
+	Mode   string
+	Rows   []approvalRow
+	Review int // rows needing a decision
+}
+
+// approvalStatus compares a host's latest decision with its current scan.
+func approvalStatus(dec *store.Approval, hash string, pending int) string {
+	switch {
+	case dec == nil:
+		if pending == 0 {
+			return ""
+		}
+		return "needs-approval"
+	case dec.State == store.ApprovalStale:
+		return "needs-reapproval"
+	case dec.ScanHash == hash && dec.State == store.ApprovalActive:
+		return "approved"
+	case dec.ScanHash == hash && dec.Kind == store.ApproveReject:
+		return "rejected"
+	case dec.ScanHash == hash:
+		return "" // used: installed, waiting for the next scan
+	case pending == 0:
+		return ""
+	case dec.State == store.ApprovalActive:
+		return "changed" // approved, but the scan has changed since
+	}
+	return "needs-approval"
+}
+
+func (s *Server) approvalGroups(r *http.Request) ([]approvalGroup, error) {
+	ctx := r.Context()
+	groups, err := s.st.ListGroups(ctx)
+	if err != nil {
+		return nil, err
+	}
+	pols, err := s.st.ListPolicies(ctx)
+	if err != nil {
+		return nil, err
+	}
+	agents, err := s.st.ListAgents(ctx)
+	if err != nil {
+		return nil, err
+	}
+	scans, err := s.st.ListScans(ctx)
+	if err != nil {
+		return nil, err
+	}
+	decs, err := s.st.LatestDecisions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []approvalGroup
+	for _, g := range groups {
+		p, ok := pols[g.ID]
+		if !ok {
+			p = store.DefaultPolicy(g.ID)
+		}
+		if g.Builtin == "pve-nodes" || p.ApprovalMode == store.ModeAuto {
+			continue
+		}
+		ag := approvalGroup{G: g, Mode: p.ApprovalMode}
+		for _, a := range agents {
+			if a.GroupID != g.ID || a.Revoked() {
+				continue
+			}
+			sc := scans[a.ID]
+			if sc == nil || sc.ScannedAt.IsZero() {
+				continue
+			}
+			pkgs, err := s.st.ListPackages(ctx, a.ID)
+			if err != nil {
+				return nil, err
+			}
+			row := approvalRow{A: a, Scan: sc, Packages: pkgs, Hash: store.PackagesHash(pkgs), Decision: decs[a.ID]}
+			for _, pk := range pkgs {
+				switch {
+				case pk.Channel == api.ChannelDefinitions:
+					continue
+				case pk.Channel == api.ChannelOptional:
+					row.Counts.Optional++
+					continue
+				}
+				switch pk.Action {
+				case api.ActionUpgrade:
+					row.Counts.Upgrades++
+					if pk.Security {
+						row.Counts.Security++
+					}
+				case api.ActionInstall:
+					row.Counts.Installs++
+				case api.ActionRemove:
+					row.Counts.Removes++
+				}
+			}
+			row.Status = approvalStatus(row.Decision, row.Hash, approvable(pkgs))
+			if row.Status == "" {
+				continue
+			}
+			if row.Status == "needs-approval" || row.Status == "changed" || row.Status == "needs-reapproval" {
+				ag.Review++
+			}
+			ag.Rows = append(ag.Rows, row)
+		}
+		sort.SliceStable(ag.Rows, func(i, j int) bool { return statusOrder(ag.Rows[i].Status) < statusOrder(ag.Rows[j].Status) })
+		out = append(out, ag)
+	}
+	return out, nil
+}
+
+func statusOrder(s string) int {
+	return map[string]int{"needs-reapproval": 0, "changed": 1, "needs-approval": 2, "approved": 3, "rejected": 4}[s]
+}
+
+func (s *Server) handleApprovals(w http.ResponseWriter, r *http.Request) {
+	groups, err := s.approvalGroups(r)
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	pg := s.basePage(r, "approvals")
+	pg.Flash = r.URL.Query().Get("flash")
+	s.ui.Render(w, http.StatusOK, "approvals", "", struct {
+		page
+		Groups []approvalGroup
+	}{pg, groups})
+}
+
+// decide records an approval decision for one host against the package
+// set the admin saw (hash). A changed scan is refused: review again.
+func (s *Server) decide(r *http.Request, agentID, kind, hash string) (string, error) {
+	ctx := r.Context()
+	a, err := s.st.GetAgent(ctx, agentID)
+	if err != nil {
+		return "host not found", nil
+	}
+	sc, err := s.st.GetScan(ctx, agentID)
+	if err != nil || sc.ScannedAt.IsZero() {
+		return a.Hostname + ": no successful scan", nil
+	}
+	pkgs, err := s.st.ListPackages(ctx, agentID)
+	if err != nil {
+		return "", err
+	}
+	if hash != "" && store.PackagesHash(pkgs) != hash {
+		return a.Hostname + ": the package list changed while you were looking; review it again", nil
+	}
+	var tx []api.PackageUpdate
+	switch kind {
+	case store.ApproveAll, store.ApproveSecurity, store.ApproveOptional:
+		tx = approvalPackages(kind, pkgs)
+		if kind == store.ApproveSecurity && !sc.SecurityKnown {
+			return a.Hostname + ": " + sc.Manager + " cannot tell security updates apart", nil
+		}
+	case store.ApproveReject:
+	default:
+		return "unknown decision", nil
+	}
+	if kind == store.ApproveSecurity && countUpgrades(tx) == 0 {
+		return a.Hostname + ": no security updates pending", nil
+	}
+	if kind == store.ApproveOptional && countUpgrades(tx) == countUpgrades(approvalPackages(store.ApproveAll, pkgs)) {
+		return a.Hostname + ": no optional updates pending", nil
+	}
+	user := sessionFrom(r).Username
+	id, err := s.st.CreateApproval(ctx, &store.Approval{AgentID: agentID, Kind: kind, Packages: tx, ScanHash: store.PackagesHash(pkgs),
+		ScannedAt: sc.ScannedAt, CreatedBy: user})
+	if err != nil {
+		return "", err
+	}
+	_ = s.st.Audit(ctx, user, "approval."+kind, agentID, fmt.Sprintf("approval=%d packages=%d scan=%s", id, len(tx), sc.ScannedAt.UTC().Format(time.RFC3339)), remoteIP(r))
+	return "", nil
+}
+
+func countUpgrades(tx []api.PackageUpdate) int {
+	n := 0
+	for _, t := range tx {
+		if t.Action == api.ActionUpgrade {
+			n++
+		}
+	}
+	return n
+}
+
+func (s *Server) handleDecide(w http.ResponseWriter, r *http.Request) {
+	kind := r.PostFormValue("kind")
+	refusal, err := s.decide(r, r.PathValue("id"), kind, r.PostFormValue("hash"))
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	back := r.PostFormValue("back")
+	if back != "/approvals" && !strings.HasPrefix(back, "/hosts/") {
+		back = "/approvals"
+	}
+	if refusal != "" {
+		redirectFlash(w, r, back, "Not recorded: "+refusal+".")
+		return
+	}
+	msg := map[string]string{store.ApproveAll: "Approved all pending packages.", store.ApproveSecurity: "Approved the security updates.",
+		store.ApproveOptional: "Approved all pending updates, optional ones (drivers, previews) included.",
+		store.ApproveReject:   "Rejected; the host is not patched until its package list changes."}[kind]
+	redirectFlash(w, r, back, msg+" The exact transaction is recorded; anything different at the window needs approval again.")
+}
+
+// handleApproveGroupSecurity approves the security updates of every host
+// in a group that needs a decision.
+func (s *Server) handleApproveGroupSecurity(w http.ResponseWriter, r *http.Request) {
+	g := s.groupFromPath(w, r)
+	if g == nil {
+		return
+	}
+	groups, err := s.approvalGroups(r)
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	n := 0
+	var skipped []string
+	for _, ag := range groups {
+		if ag.G.ID != g.ID {
+			continue
+		}
+		for _, row := range ag.Rows {
+			if row.Status == "approved" || row.Status == "rejected" || row.Counts.Security == 0 {
+				continue
+			}
+			refusal, err := s.decide(r, row.A.ID, store.ApproveSecurity, row.Hash)
+			if err != nil {
+				s.pageError(w, r, err)
+				return
+			}
+			if refusal != "" {
+				skipped = append(skipped, refusal)
+				continue
+			}
+			n++
+		}
+	}
+	msg := fmt.Sprintf("Approved security updates on %d host%s in %s.", n, plural(n), g.Name)
+	if len(skipped) > 0 {
+		msg += " Skipped: " + strings.Join(skipped, "; ") + "."
+	}
+	redirectFlash(w, r, "/approvals", msg)
+}
+
+// --- runs ---
+
+func (s *Server) handleRuns(w http.ResponseWriter, r *http.Request) {
+	runs, err := s.st.ListRuns(r.Context(), "", 200)
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	pg := s.basePage(r, "runs")
+	pg.Flash = r.URL.Query().Get("flash")
+	s.ui.Render(w, http.StatusOK, "runs", "", struct {
+		page
+		Runs []*store.Run
+	}{pg, runs})
+}
+
+func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
+	run, err := s.st.GetRun(r.Context(), r.PathValue("id"))
+	if errors.Is(err, store.ErrNotFound) {
+		s.notFound(w, r)
+		return
+	} else if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	hosts, err := s.st.RunHosts(r.Context(), run.ID)
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	pg := s.basePage(r, "runs")
+	pg.Flash = r.URL.Query().Get("flash")
+	var ro *store.Rolling
+	var events []store.RunEvent
+	stepName, nodeName := "", ""
+	var rollout *store.Rollout
+	if run.Kind == store.RunKindRollout {
+		if rollout, err = s.st.GetRollout(r.Context(), run.ID); err != nil {
+			s.pageError(w, r, err)
+			return
+		}
+		events, _ = s.st.RunEvents(r.Context(), run.ID)
+		stepName = phaseNames[rollout.Phase]
+	}
+	if run.Kind == store.RunKindRolling {
+		if ro, err = s.st.GetRolling(r.Context(), run.ID); err != nil {
+			s.pageError(w, r, err)
+			return
+		}
+		events, _ = s.st.RunEvents(r.Context(), run.ID)
+		stepName = stepNames[ro.Step]
+		if ro.Idx < len(ro.Nodes) {
+			for _, h := range hosts {
+				if h.AgentID == ro.Nodes[ro.Idx] {
+					nodeName = h.Hostname
+				}
+			}
+		}
+	}
+	s.ui.Render(w, http.StatusOK, "run", "", struct {
+		page
+		R        *store.Run
+		Hosts    []*store.RunHost
+		When     string
+		Rolling  *store.Rolling
+		Events   []store.RunEvent
+		StepName string
+		NodeName string
+		Rollout  *store.Rollout
+	}{pg, run, hosts, policy.Describe(run.Policy), ro, events, stepName, nodeName, rollout})
+}
+
+// handleRollingAction: POST /runs/{id}/continue and /runs/{id}/resume.
+func (s *Server) handleRollingAction(action string) func(http.ResponseWriter, *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
+		s.runMu.Lock()
+		defer s.runMu.Unlock()
+		ctx := r.Context()
+		run, err := s.st.GetRun(ctx, r.PathValue("id"))
+		if errors.Is(err, store.ErrNotFound) {
+			s.notFound(w, r)
+			return
+		} else if err != nil {
+			s.pageError(w, r, err)
+			return
+		}
+		user := sessionFrom(r).Username
+		var refusal string
+		if run.Kind == store.RunKindRollout && action == "continue" {
+			refusal, err = s.continueRollout(ctx, run, user)
+		} else if run.Kind != store.RunKindRolling {
+			refusal = "only rolling node updates can be resumed, and only they and rollouts continued"
+		} else if action == "continue" {
+			refusal, err = s.continueRolling(ctx, run, user)
+		} else {
+			refusal, err = s.resumeRolling(ctx, run, user)
+		}
+		if err != nil {
+			s.pageError(w, r, err)
+			return
+		}
+		if refusal != "" {
+			redirectFlash(w, r, "/runs/"+run.ID, "Not done: "+refusal+".")
+			return
+		}
+		msg := "Continuing."
+		if action == "resume" {
+			msg = "Run resumed."
+		}
+		redirectFlash(w, r, "/runs/"+run.ID, msg)
+	}
+}
+
+// stoppedBy marks hosts skipped by an admin's stop; a run with any of
+// them ends as "stopped".
+const stoppedBy = "run stopped by "
+
+// handleStopRun: POST /runs/{id}/stop. Hosts not started are skipped;
+// hosts being patched or rebooted finish what they are doing.
+func (s *Server) handleStopRun(w http.ResponseWriter, r *http.Request) {
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+	ctx := r.Context()
+	run, err := s.st.GetRun(ctx, r.PathValue("id"))
+	if errors.Is(err, store.ErrNotFound) {
+		s.notFound(w, r)
+		return
+	} else if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	if run.State != store.RunRunning {
+		redirectFlash(w, r, "/runs/"+run.ID, "This run has already ended.")
+		return
+	}
+	hosts, err := s.st.RunHosts(ctx, run.ID)
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	user := sessionFrom(r).Username
+	busy := 0
+	for _, h := range hosts {
+		switch h.State {
+		case store.HostPending:
+			h.State, h.Detail = store.HostSkipped, stoppedBy+user
+			if err := s.st.UpdateRunHost(ctx, h); err != nil {
+				s.pageError(w, r, err)
+				return
+			}
+		case store.HostSnapshotting, store.HostPatching, store.HostRebooting:
+			busy++
+		}
+	}
+	if busy == 0 {
+		_ = s.st.FinishRun(ctx, run.ID, store.RunStopped, stoppedBy+user)
+	} else {
+		_ = s.st.SetRunSummary(ctx, run.ID, fmt.Sprintf("%s%s; %d host%s still finishing", stoppedBy, user, busy, plural(busy)))
+	}
+	_ = s.st.Audit(ctx, user, "run.stop", "", "run="+run.ID, remoteIP(r))
+	msg := "Run stopped."
+	if busy > 0 {
+		msg = fmt.Sprintf("Run stopping: no new hosts start; %d already patching or rebooting finish first.", busy)
+	}
+	redirectFlash(w, r, "/runs/"+run.ID, msg)
+}
+
+// day is one weekday checkbox on a schedule form.
+type day struct {
+	Bit  int
+	Name string
+	On   bool
+}

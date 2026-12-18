@@ -1,0 +1,31 @@
+{{define "title"}}Audit · MiniRMM{{end}}
+{{define "content"}}
+<div class="pagehead">
+  <div><h1>Audit log</h1><span class="sub">{{if .Capped}}The newest 200 matching entries; the CSV has all of them{{else}}{{len .Audit}} entr{{if eq (len .Audit) 1}}y{{else}}ies{{end}}{{end}}</span></div>
+  <div class="pageactions"><a class="button small ghost" href="/audit.csv{{if .Query}}?{{.Query}}{{end}}">Export CSV</a></div>
+</div>
+<details class="card" {{if .Active}}open{{end}}><summary>Filter{{if .Active}} (on){{end}}</summary>
+<form method="get" action="/audit" class="row filters">
+  <label>Who <input name="actor" value="{{.F.Get "actor"}}" placeholder="alice, cli, agent:…"></label>
+  <label>What <input name="action" value="{{.F.Get "action"}}" placeholder="login, agent., user."></label>
+  <label>Target <input name="target" value="{{.F.Get "target"}}" placeholder="agent ID"></label>
+  <label>From <input name="since" type="date" value="{{.F.Get "since"}}"></label>
+  <label>To <input name="until" type="date" value="{{.F.Get "until"}}"></label>
+  <button type="submit">Filter</button>
+  {{if .Active}}<a href="/audit">Clear</a>{{end}}
+</form>
+<p class="muted small">"What" matches the start of the action, so <code>agent.</code> finds every agent action.</p>
+</details>
+<div class="scroll">
+<table class="small">
+<thead><tr><th>When</th><th>Who</th><th>What</th><th>Target</th><th>Detail</th><th>From</th></tr></thead>
+<tbody>
+{{range .Audit}}
+<tr><td>{{date .At}}</td><td>{{$actor := .Actor}}{{if and (gt (len $actor) 6) (eq (slice $actor 0 6) "agent:")}}{{$id := slice $actor 6}}{{with index $.Names $id}}<a href="/hosts/{{$id}}">{{.}}</a> <span class="muted">(agent)</span>{{else}}{{$actor}}{{end}}{{else}}{{$actor}}{{end}}</td><td>{{.Action}}</td>
+<td class="mono">{{if .Target}}<a href="/hosts/{{.Target}}">{{.Target}}</a>{{end}}</td>
+<td class="mono">{{.Detail}}</td><td class="mono">{{.IP}}</td></tr>
+{{end}}
+</tbody>
+</table>
+</div>
+{{end}}

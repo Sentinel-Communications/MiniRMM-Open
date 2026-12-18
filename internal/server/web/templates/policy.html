@@ -1,0 +1,105 @@
+{{define "title"}}Policy: {{.G.Name}} · MiniRMM{{end}}
+{{define "content"}}
+<div class="pagehead">
+  <div>
+    <h1>{{.G.Name}}</h1>
+    <span class="sub">{{.G.Hosts}} hosts · {{.When}}{{if not .P.Enabled}} · <span class="warn">paused</span>{{end}}{{if not (isZero .Next)}} · next window {{date .Next}}{{end}}{{if .P.Exists}} · saved {{date .P.UpdatedAt}} by {{.P.UpdatedBy}}{{else}} · <span class="warn">defaults, never saved</span>{{end}}</span>
+  </div>
+  <div class="pageactions">
+  {{if eq .G.Builtin "pve-nodes"}}
+  <form method="post" action="/policies/{{.G.ID}}/run" data-confirm="{{if eq .P.Reboot "never"}}Patch the Proxmox nodes in place now? Each node is prechecked and patched with dist-upgrade, one at a time; guests keep running and nothing reboots.{{else}}Start a rolling update of the Proxmox nodes now? Each node is prechecked, emptied, patched with dist-upgrade and rebooted if required, one at a time.{{end}}">
+    <input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="small">Start rolling update</button>
+  </form>
+  {{else}}
+  <form method="post" action="/policies/{{.G.ID}}/run" data-confirm="Start a patch run for {{.G.Name}} now ({{.G.Hosts}} hosts, {{.P.ApprovalMode}}, {{.P.Scope}}, reboot {{.P.Reboot}})?">
+    <input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="small">Run now</button>
+  </form>
+  {{end}}
+  </div>
+</div>
+<section class="card">
+<form method="post" action="/policies/{{.G.ID}}" class="policy wide">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <label class="check"><input type="checkbox" name="enabled" value="1" {{if .P.Enabled}}checked{{end}}> Scheduled runs on (unticked: paused; Run now still works)</label>
+  <div class="formgrid">
+  <fieldset><legend>Schedule</legend>
+    <div class="days">{{range .Days}}<label class="check"><input type="checkbox" name="day" value="{{.Bit}}" {{if .On}}checked{{end}}> {{.Name}}</label>{{end}}</div>
+    <p class="muted small">No days ticked: manual runs only.</p>
+    <label>Start time (24h) <input name="start_time" value="{{.P.StartTime}}" pattern="[0-2][0-9]:[0-5][0-9]" required></label>
+    <label>Time zone (IANA name, e.g. Europe/Berlin; empty: server time, {{.ServerTZ}}) <input name="time_zone" value="{{.P.TimeZone}}" placeholder="{{.ServerTZ}}"></label>
+    <label>Window length, minutes (hosts not started by the end are skipped) <input name="window_minutes" type="number" min="15" max="1440" value="{{.P.WindowMinutes}}"></label>
+  </fieldset>
+  {{if eq .G.Builtin "pve-nodes"}}
+  <fieldset><legend>Rolling node update</legend>
+    <p class="muted small">One node at a time: precheck, HA maintenance, move guests off, Ceph noout, <code>apt-get dist-upgrade</code>, reboot, wait for the node, quorum and storage health, then undo. <strong>With reboot "never" the nodes are patched in place:</strong> precheck, <code>apt-get dist-upgrade</code>, health check; no HA maintenance, no guest moves or shutdowns, no Ceph noout, and the guest options below don't apply. A node whose turn has not come when the window ends is left for next time; a node already started is finished. Node agents run these jobs only with <code>pve_host_jobs: true</code> in their own /etc/minirmm/agent.yaml.</p>
+    <label>Reboot after patching
+      <select name="reboot">
+        <option value="if-required" {{if eq .P.Reboot "if-required"}}selected{{end}}>if required (the kernel the node boots next differs from the running one)</option>
+        <option value="always" {{if eq .P.Reboot "always"}}selected{{end}}>always</option>
+        <option value="never" {{if eq .P.Reboot "never"}}selected{{end}}>never: patch in place, guests keep running</option>
+      </select></label>
+    <label><span>Guests that cannot be live-migrated (passthrough, an ISO on local storage, <code>cpu: host</code> across different CPUs)</span>
+      <select name="node_unmovable">
+        <option value="shutdown" {{if eq .P.NodeUnmovable "shutdown"}}selected{{end}}>shut them down for the reboot, start them again afterwards</option>
+        <option value="block" {{if eq .P.NodeUnmovable "block"}}selected{{end}}>stop the run before touching the node</option>
+      </select></label>
+    <label>Guests with disks on local storage (ZFS, LVM)
+      <select name="node_local_disks">
+        <option value="shutdown" {{if eq .P.NodeLocalDisks "shutdown"}}selected{{end}}>shut them down for the reboot</option>
+        <option value="migrate" {{if eq .P.NodeLocalDisks "migrate"}}selected{{end}}>migrate them with their disks (slow; needs room on the same storage)</option>
+        <option value="block" {{if eq .P.NodeLocalDisks "block"}}selected{{end}}>stop the run</option>
+      </select></label>
+    <label class="check"><input type="checkbox" name="node_move_back" value="1" {{if .P.NodeMoveBack}}checked{{end}}> Move non-HA guests back to their node afterwards (HA guests go back by themselves when maintenance ends)</label>
+    <label class="check"><input type="checkbox" name="node_guided" value="1" {{if .P.NodeGuided}}checked{{end}}> Guided: wait for a click on Continue after every step</label>
+    <label class="check"><input type="checkbox" name="node_two_node_auto" value="1" {{if .P.NodeTwoNodeAuto}}checked{{end}}> 2 nodes without a QDevice: run automatically (otherwise guided; automatic runs are still refused while HA resources exist)</label>
+    <label class="check"><input type="checkbox" name="node_standalone" value="1" {{if .P.NodeStandalone}}checked{{end}}> Standalone node: I accept that every guest on it stops while it reboots (and MiniRMM too, if it runs there)</label>
+  </fieldset>
+  {{else}}
+  <fieldset><legend>What gets installed</legend>
+    <label>Approval mode
+      <select name="approval_mode">
+        <option value="approve" {{if eq .P.ApprovalMode "approve"}}selected{{end}}>approve: nothing installs until approved on the Approvals page</option>
+        <option value="auto-security" {{if eq .P.ApprovalMode "auto-security"}}selected{{end}}>auto-security: security updates install; the rest wait for approval</option>
+        <option value="auto" {{if eq .P.ApprovalMode "auto"}}selected{{end}}>auto: everything in scope installs</option>
+      </select></label>
+    <label>Scope (auto mode)
+      <select name="scope">
+        <option value="all" {{if eq .P.Scope "all"}}selected{{end}}>all updates</option>
+        <option value="security" {{if eq .P.Scope "security"}}selected{{end}}>security updates only</option>
+      </select></label>
+    <label class="check"><input type="checkbox" name="accept_newer" value="1" {{if .P.AcceptNewer}}checked{{end}}> Accept newer versions of approved packages (off: a newer version than approved needs approval again)</label>
+  </fieldset>
+  <fieldset><legend>Pace and reboots</legend>
+    <label>Batch size (hosts patched at once) <input name="batch_size" type="number" min="1" max="100" value="{{.P.BatchSize}}"></label>
+    <label>Failure threshold (stop starting hosts after this many failures) <input name="failure_threshold" type="number" min="1" max="1000" value="{{.P.FailureThreshold}}"></label>
+    <label>Reboot after patching
+      <select name="reboot">
+        <option value="if-required" {{if eq .P.Reboot "if-required"}}selected{{end}}>if required</option>
+        <option value="always" {{if eq .P.Reboot "always"}}selected{{end}}>always</option>
+        <option value="never" {{if eq .P.Reboot "never"}}selected{{end}}>never</option>
+      </select></label>
+  </fieldset>
+  <fieldset><legend>Proxmox snapshots</legend>
+    <label class="check"><input type="checkbox" name="snapshot" value="1" {{if .P.Snapshot}}checked{{end}}> Snapshot each guest before patching it (no RAM state; named minirmm-YYYYMMDD-HHMM)</label>
+    <label>When there is no snapshot (storage cannot snapshot, the host is not mapped to a guest, or the snapshot fails)
+      <select name="snapshot_fallback">
+        <option value="skip" {{if eq .P.SnapshotFallback "skip"}}selected{{end}}>skip the host</option>
+        <option value="patch" {{if eq .P.SnapshotFallback "patch"}}selected{{end}}>patch it without a snapshot</option>
+        <option value="vzdump" {{if eq .P.SnapshotFallback "vzdump"}}selected{{end}}>back it up with vzdump first</option>
+      </select></label>
+    <label>Backup storage for vzdump <input name="vzdump_storage" value="{{.P.VzdumpStorage}}" placeholder="local or pbs"></label>
+    <label>Keep the newest N MiniRMM snapshots per guest (after a successful patch) <input name="snapshot_keep" type="number" min="1" max="20" value="{{.P.SnapshotKeep}}"></label>
+    <p class="muted small">A guest locked by a backup or migration is tried again later in the window. Hosts marked "not a Proxmox guest" are patched without a snapshot. Snapshots older than the age set in <a href="/settings/proxmox">Proxmox settings</a> are deleted.</p>
+  </fieldset>
+  {{end}}
+  </div>
+  <div><button type="submit">Save policy</button></div>
+</form>
+</section>
+{{if .Runs}}
+<section class="card">
+  <h2>Recent runs</h2>
+  {{template "runrows" .Runs}}
+</section>
+{{end}}
+{{end}}

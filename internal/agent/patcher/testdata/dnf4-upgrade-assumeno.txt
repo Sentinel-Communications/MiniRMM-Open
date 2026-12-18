@@ -1,0 +1,26 @@
+Last metadata expiration check: 0:02:11 ago on Sat Dec 12 14:01:02 2026.
+Dependencies resolved.
+================================================================================
+ Package                     Arch     Version                Repository    Size
+================================================================================
+Upgrading:
+ openssl                     x86_64   1:3.5.10-1.el9_9       baseos       1.4 M
+ openssl-libs                x86_64   1:3.5.10-1.el9_9       baseos       2.1 M
+ python3-a-rather-long-package-name-for-wrapping
+                             noarch   1.2-3.el9_9            appstream     40 k
+Installing:
+ kernel-core                 x86_64   5.14.0-611.el9_9       baseos        20 M
+     replacing  oldkernel-tools.x86_64 5.14.0-500.el9
+Installing dependencies:
+ libnewdep                   x86_64   2.0-1.el9              appstream     55 k
+Removing dependent packages:
+ legacy-plugin               x86_64   0.9-1.el9              @appstream    10 k
+
+Transaction Summary
+================================================================================
+Install  2 Packages
+Upgrade  3 Packages
+Remove   1 Package
+
+Total download size: 24 M
+Operation aborted.

@@ -1,0 +1,123 @@
+{{define "title"}}{{.D.Name}} · MiniRMM{{end}}
+{{define "content"}}
+<div class="pagehead">
+  <div>
+    <h1><span class="dot {{.Dot}}"></span>{{.D.Name}}</h1>
+    <span class="sub">{{.Status}}{{if and (not .St.Since.IsZero) (not .Problems)}} for {{duration .Since}}{{end}} · {{.Kind}} · <span class="mono">{{.D.Address}}</span> · checked {{ago .St.CheckedAt}}</span>
+  </div>
+  <div class="pageactions">
+  {{if .D.Enabled}}<form method="post" action="/devices/{{.D.ID}}/check"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="small">Check now</button></form>{{end}}
+  <a class="button small ghost" href="/devices/{{.D.ID}}/edit">Edit</a>
+  </div>
+</div>
+{{range .Warn}}<p class="flash error">{{.}}</p>{{end}}
+{{if .Problems}}
+<section class="card">
+  <h2>Problems</h2>
+  <ul>{{range .Problems}}<li class="warn">{{.Text}} <span class="muted">since {{date .Since}}</span></li>{{end}}</ul>
+</section>
+{{end}}
+<div class="cards">
+  <section class="card">
+    <h2>Availability</h2>
+    <dl>
+      {{if .D.Config.Ping}}<dt>Ping</dt><dd>{{if .St.RTT}}{{printf "%.1f" .St.RTT}} ms{{if .St.Lost}}, <span class="warn">{{.St.Lost}} of 3 lost</span>{{end}}{{else}}no answer{{end}}</dd>{{end}}
+      {{range .Uptimes}}<dt>Last {{.ID}}</dt><dd>{{.Name}} up</dd>{{end}}
+    </dl>
+  </section>
+  {{with .St.Reading}}
+  <section class="card">
+    <h2>SNMP</h2>
+    <dl>
+      {{if .Name}}<dt>Name</dt><dd>{{.Name}}</dd>{{end}}
+      {{if .Descr}}<dt>Description</dt><dd>{{.Descr}}</dd>{{end}}
+      {{if .Location}}<dt>Location</dt><dd>{{.Location}}</dd>{{end}}
+      {{if .UptimeSec}}<dt>Running for</dt><dd>{{$.RunningFor}}</dd>{{end}}
+      <dt>Read</dt><dd>{{ago .At}}</dd>
+      {{if .Unsupported}}<dt>Not offered</dt><dd>{{join .Unsupported ", "}}</dd>{{end}}
+    </dl>
+  </section>
+  {{with .UPS}}
+  <section class="card">
+    <h2>UPS</h2>
+    <dl>
+      <dt>Power</dt><dd>{{if .OnBattery}}<span class="warn">running on battery</span>{{else}}mains{{end}}</dd>
+      {{if .Charge}}<dt>Battery</dt><dd>{{whole .Charge}}%{{if .BatteryLow}} <span class="warn">low</span>{{end}}{{if .Replace}} <span class="warn">needs replacing</span>{{end}}</dd>{{end}}
+      {{if .MinutesLeft}}<dt>Time left</dt><dd>{{whole .MinutesLeft}} minutes</dd>{{end}}
+      {{if .Load}}<dt>Load</dt><dd>{{whole .Load}}%</dd>{{end}}
+    </dl>
+  </section>
+  {{end}}
+  {{if or .CPU .Mem .Disks}}
+  <section class="card">
+    <h2>Resources</h2>
+    <dl>
+      {{if .CPU}}<dt>CPU</dt><dd>{{whole .CPU}}%</dd>{{end}}
+      {{with .Mem}}<dt>Memory</dt><dd>{{printf "%.0f" .Pct}}% of {{bytes .Size}}</dd>{{end}}
+      {{range .Disks}}<dt>{{.Name}}</dt><dd>{{printf "%.0f" .Pct}}% of {{bytes .Size}}</dd>{{end}}
+    </dl>
+  </section>
+  {{end}}
+  {{if or .Supplies .Trays}}
+  <section class="card">
+    <h2>Supplies</h2>
+    <dl>
+      {{range .Supplies}}<dt>{{.Name}}</dt><dd>{{if lt .Pct 0.0}}<span class="muted">level not reported</span>{{else}}{{printf "%.0f" .Pct}}%{{if .Waste}} room left{{end}}{{end}}</dd>{{end}}
+      {{range .Trays}}<dt>{{.Name}}</dt><dd>{{if lt .Pct 0.0}}<span class="muted">level not reported</span>{{else}}{{printf "%.0f" .Pct}}% paper{{end}}</dd>{{end}}
+      {{if .Pages}}<dt>Pages printed</dt><dd>{{.Pages}}</dd>{{end}}
+    </dl>
+  </section>
+  {{end}}
+  {{end}}
+  {{if .Values}}
+  <section class="card">
+    <h2>Your values</h2>
+    <dl>
+      {{range .Values}}<dt>{{.Name}}</dt><dd>{{if .Error}}<span class="warn">{{.Error}}</span>{{else}}{{.Text}} {{.Unit}}{{end}}{{if .Alert}} <span class="muted">({{.Alert}})</span>{{end}}</dd>{{end}}
+    </dl>
+  </section>
+  {{end}}
+</div>
+<div class="head"><h2>History</h2>
+  <span>{{range $i, $r := .Ranges}}{{if $i}} · {{end}}{{if eq $r.ID $.Range}}<b>{{$r.Name}}</b>{{else}}<a href="?range={{$r.ID}}">{{$r.Name}}</a>{{end}}{{end}}</span>
+</div>
+{{if .Charts}}
+<div class="cards">
+{{range .Charts}}
+{{template "chart" .}}
+{{end}}
+</div>
+{{else}}<p class="muted">Graphs appear after the first checks.</p>{{end}}
+{{if .Ports}}
+<section class="card">
+  <h2>Ports</h2>
+  <p class="muted">Tick the ports that should always be up. You get an alert when one goes down, and their traffic is kept for graphs.</p>
+  <form method="post" action="/devices/{{.D.ID}}/ports" class="inline">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <div class="scroll">
+  <table class="small">
+  <thead><tr><th>Watch</th><th>Port</th><th>Description</th><th>State</th><th class="num">Speed</th><th class="num">In</th><th class="num">Out</th><th class="num">Errors per minute</th></tr></thead>
+  <tbody>
+  {{range .Ports}}
+  <tr>
+    <td><input type="checkbox" name="port" value="{{.Name}}" aria-label="watch {{.Name}}" {{if .Watched}}checked{{end}}></td>
+    <td>{{.Name}}</td>
+    <td>{{.Alias}}</td>
+    <td>{{if .Missing}}<span class="warn">gone</span>{{else if .Up}}up{{else if not .Admin}}<span class="muted">turned off</span>{{else if .Watched}}<span class="warn">down</span>{{else}}<span class="muted">down</span>{{end}}</td>
+    <td class="num">{{.Speed}}</td><td class="num">{{.In}}</td><td class="num">{{.Out}}</td>
+    <td class="num">{{if .HasRate}}{{if ge .ErrPerMn 1.0}}<span class="warn">{{printf "%.0f" .ErrPerMn}}</span>{{else}}0{{end}}{{else}}–{{end}}</td>
+  </tr>
+  {{end}}
+  </tbody>
+  </table>
+  </div>
+  <p><button type="submit">Save watched ports</button></p>
+  </form>
+</section>
+{{end}}
+<section class="danger">
+  <h2>Delete</h2>
+  <p>Deleting removes this device, its history and graphs. Open alerts for it end.</p>
+  <form method="post" action="/devices/{{.D.ID}}/delete" data-confirm="Delete {{.D.Name}} and its history?"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="danger">Delete device</button></form>
+</section>
+{{end}}

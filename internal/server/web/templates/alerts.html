@@ -1,0 +1,44 @@
+{{define "title"}}Alerts · MiniRMM{{end}}
+{{define "content"}}
+<div class="hostshead">
+  <h1>Alerts</h1>
+  <form method="get" action="/alerts" class="search">
+    {{if .AgentID}}<input type="hidden" name="host" value="{{.AgentID}}">{{end}}
+    <select name="type" aria-label="Type" data-autosubmit>
+      <option value="">every type</option>
+      {{range .Types}}<option value="{{.ID}}" {{if eq $.Type .ID}}selected{{end}}>{{.Name}}</option>{{end}}
+    </select>
+    <button type="submit" class="small noscript">Show</button>
+    <a class="button small ghost" href="/settings/alerts">Alert settings</a>
+  </form>
+</div>
+<p class="intro">Every alert MiniRMM raised, newest first, with what happened to it on each channel. Repeats within the grouping window go out as one message with a count.</p>
+{{if .AgentID}}<p class="notice">One host only: <a href="/hosts/{{.AgentID}}">{{or .Host .AgentID}}</a>. <a href="/alerts">Show every host</a></p>{{end}}
+<div class="scroll">
+<table class="small">
+<thead><tr><th>Raised</th><th>Alert</th><th>Type</th><th>Delivery</th></tr></thead>
+<tbody>
+{{range .Alerts}}
+<tr class="{{if or (eq .State "logged") (eq .State "cleared")}}muted{{end}}">
+  <td title="{{.CreatedAt}}">{{date .CreatedAt}}</td>
+  <td><details><summary>{{.Title}}{{if gt .Count 1}} <span class="tag">{{.Count}} times</span>{{end}}</summary><pre class="output">{{.Body}}</pre>{{if .URL}}<a href="{{.URL}}">open</a>{{end}}</details></td>
+  <td>{{.TypeName}} <span class="muted">({{.Priority}})</span></td>
+  <td>
+    {{if eq .State "sent"}}sent {{date .SentAt}}
+    {{else if eq .State "logged"}}not routed to any channel
+    {{else if eq .State "cleared"}}not sent: {{.LastError}}
+    {{else if .Held}}<span class="tag">held</span> until {{date .DueAt}}
+    {{else if eq .State "pending"}}sending
+    {{else}}<span class="warn">{{.State}}</span>{{end}}
+    {{range .Sends}}<div>{{.Name}}: {{.State}}</div>{{end}}
+    {{if and .LastError (ne .State "cleared")}}<div class="warn" title="{{.LastError}}">{{.Attempts}} attempt{{if ne .Attempts 1}}s{{end}}: {{.LastError}}</div>{{end}}
+  </td>
+</tr>
+{{else}}
+<tr><td colspan="4" class="muted">No alerts yet.</td></tr>
+{{end}}
+</tbody>
+</table>
+</div>
+{{if .Older}}<p><a href="/alerts?before={{.Older}}{{if .Type}}&amp;type={{.Type}}{{end}}{{if .AgentID}}&amp;host={{.AgentID}}{{end}}">Older</a></p>{{end}}
+{{end}}

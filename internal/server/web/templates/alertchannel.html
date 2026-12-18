@@ -1,0 +1,86 @@
+{{define "title"}}{{if .New}}New channel{{else}}{{.Ch.Name}}{{end}} · Alert settings · MiniRMM{{end}}
+{{define "content"}}
+<h1>{{if .New}}New {{.Ch.Kind}} channel{{else}}Channel {{.Ch.Name}}{{end}}</h1>
+<p class="muted"><a href="/settings/alerts">Alert settings</a></p>
+<form method="post" action="{{if .New}}/settings/alerts/channels{{else}}/settings/alerts/channels/{{.Ch.ID}}{{end}}" class="policy">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+{{if .New}}<input type="hidden" name="kind" value="{{.Ch.Kind}}">{{end}}
+<section class="card">
+  <label>Name <input name="name" value="{{.Ch.Name}}" maxlength="64" required></label>
+  <label class="check"><input type="checkbox" name="enabled" {{if .Ch.Enabled}}checked{{end}}> Turned on</label>
+
+  {{if .Ch.Ntfy}}
+  <label>Server <input name="ntfy_server" value="{{.Ch.Ntfy.Server}}" placeholder="https://ntfy.sh"></label>
+  <label>Topic <input name="ntfy_topic" value="{{.Ch.Ntfy.Topic}}" placeholder="a long, hard-to-guess name on ntfy.sh"></label>
+  <label>Access token (self-hosted ntfy with access control)
+    <input name="ntfy_token" type="password" autocomplete="new-password" placeholder="{{if .HasToken}}stored, leave empty to keep{{else}}none{{end}}"></label>
+  {{if .HasToken}}<label class="check"><input type="checkbox" name="ntfy_token_clear"> Remove the stored token</label>{{end}}
+  <p class="muted small">On the public ntfy.sh anyone who knows the topic can read it: pick a long random topic, or use your own server with a token.</p>
+  {{end}}
+
+  {{if .Ch.Email}}
+  <label>SMTP server <input name="email_host" value="{{.Ch.Email.Host}}" placeholder="smtp.example.com"></label>
+  <label>Port <input name="email_port" type="number" min="1" max="65535" value="{{.Ch.Email.Port}}"></label>
+  <label>Security
+    <select name="email_security">
+      <option value="starttls" {{if eq .Ch.Email.Security "starttls"}}selected{{end}}>STARTTLS (port 587)</option>
+      <option value="tls" {{if eq .Ch.Email.Security "tls"}}selected{{end}}>TLS from the start (port 465)</option>
+      <option value="none" {{if eq .Ch.Email.Security "none"}}selected{{end}}>None (a relay on this machine only)</option>
+    </select></label>
+  <label>Username <input name="email_username" value="{{.Ch.Email.Username}}" autocomplete="off"></label>
+  <label>Password <input name="email_password" type="password" autocomplete="new-password" placeholder="{{if .HasPass}}stored, leave empty to keep{{else}}none{{end}}"></label>
+  {{if .HasPass}}<label class="check"><input type="checkbox" name="email_password_clear"> Remove the stored password</label>{{end}}
+  <label>From <input name="email_from" value="{{.Ch.Email.From}}" placeholder="MiniRMM &lt;rmm@example.com&gt;"></label>
+  <label>To (comma-separated) <input name="email_to" value="{{.EmailTo}}" placeholder="ops@example.com"></label>
+  {{end}}
+
+  {{if .Ch.Webhook}}
+  <label>Format
+    <select name="webhook_format">
+      <option value="json" {{if eq .Ch.Webhook.Format "json"}}selected{{end}}>Generic JSON (MiniRMM format)</option>
+      <option value="discord" {{if eq .Ch.Webhook.Format "discord"}}selected{{end}}>Discord</option>
+    </select></label>
+  <label>URL <input name="webhook_url" type="password" autocomplete="off" placeholder="{{if .HasURL}}stored ({{.Ch.Webhook.Hint}}), leave empty to keep{{else}}https://…{{end}}"></label>
+  <p class="muted small">The URL is stored encrypted and never shown again, since services such as Discord put the credential in it. Redirects are not followed. Plain http is allowed for receivers on your LAN.</p>
+  <label>Signing secret (JSON format)
+    <input name="webhook_secret" type="password" autocomplete="new-password" placeholder="{{if .HasSecret}}stored, leave empty to keep{{else}}none{{end}}"></label>
+  {{if .HasSecret}}<label class="check"><input type="checkbox" name="webhook_secret_clear"> Remove the stored secret</label>{{end}}
+  <p class="muted small">With a secret, each JSON request carries <code>X-MiniRMM-Timestamp</code> (Unix seconds) and <code>X-MiniRMM-Signature: sha256=&lt;hex HMAC-SHA256 of "timestamp.body"&gt;</code>, so the receiver can check it came from MiniRMM.</p>
+  <label>Authorization header (optional)
+    <input name="webhook_auth" type="password" autocomplete="new-password" placeholder="{{if .HasAuth}}stored, leave empty to keep{{else}}e.g. Bearer abc123{{end}}"></label>
+  {{if .HasAuth}}<label class="check"><input type="checkbox" name="webhook_auth_clear"> Remove the stored header</label>{{end}}
+  <details class="small"><summary>JSON format</summary>
+<pre class="output">POST with Content-Type: application/json, X-MiniRMM-Event: &lt;type&gt;
+{
+  "version": 1,
+  "id": 123,
+  "type": "patch-failed",
+  "type_name": "Patch job failed",
+  "priority": "urgent",
+  "title": "Patch failed on web1",
+  "body": "…",
+  "url": "https://rmm.example.lan:8443/jobs/…",
+  "count": 1,
+  "host": {"id": "…", "name": "web1"},
+  "group": "Production",
+  "created_at": "2026-12-13T12:00:00Z",
+  "test": false
+}</pre>
+  <p class="muted small"><code>host</code> and <code>group</code> are left out when an alert is not about one. Host names are reported by agents: treat them as untrusted text.</p>
+  </details>
+  {{end}}
+</section>
+<button type="submit">{{if .New}}Add channel{{else}}Save{{end}}</button>
+</form>
+
+{{if not .New}}
+<section class="danger">
+  <h2>Delete</h2>
+  <p>Deleting removes this channel from every rule. Alerts still waiting to go to it are marked failed.</p>
+  <form method="post" action="/settings/alerts/channels/{{.Ch.ID}}/delete" data-confirm="Delete the channel {{.Ch.Name}}?">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button type="submit" class="danger">Delete channel</button>
+  </form>
+</section>
+{{end}}
+{{end}}

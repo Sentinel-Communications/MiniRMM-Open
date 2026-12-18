@@ -1,0 +1,60 @@
+# OPTIONAL example: install the MiniRMM agent on many hosts with Ansible.
+#
+# MiniRMM does not need Ansible. This playbook only runs the standard
+# install.sh on each host that is not enrolled yet, exactly as the Enroll
+# page's one-liner does. It is not tested in CI. Without Ansible, use the
+# SSH loop in docs/install.md.
+#
+#   ansible-playbook -i inventory.ini deploy/contrib/ansible/agent.yml \
+#     -e minirmm_base_url=https://192.168.1.10:8443/dl \
+#     -e "minirmm_pin=sha256//..." \
+#     -e minirmm_server=192.168.1.10:8444 \
+#     -e minirmm_ca_fp=<sha256> \
+#     -e minirmm_enroll_token=<bulk token>
+#
+# All five values are on the Enroll page after you create a token. Use a bulk
+# token (N uses, short expiry) and expire it afterwards.
+#
+# Hosts need curl. On Proxmox nodes, set pve_host_jobs: true in
+# /etc/minirmm/agent.yaml by hand afterwards, and only where wanted.
+- name: Install and enroll the MiniRMM agent with install.sh
+  hosts: minirmm_agents
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Check required variables
+      ansible.builtin.assert:
+        that:
+          - minirmm_base_url is defined
+          - minirmm_pin is defined
+          - minirmm_server is defined
+          - minirmm_ca_fp is defined
+          - minirmm_enroll_token is defined
+        fail_msg: "set minirmm_base_url, minirmm_pin, minirmm_server, minirmm_ca_fp and minirmm_enroll_token (see the Enroll page)"
+
+    - name: Skip hosts that are already enrolled
+      ansible.builtin.stat:
+        path: /var/lib/minirmm-agent/identity.json
+      register: minirmm_identity
+
+    - name: Download install.sh over the pinned connection
+      when: not minirmm_identity.stat.exists
+      ansible.builtin.command:
+        argv: [curl, -fsSk, --proto, "=https", --pinnedpubkey, "{{ minirmm_pin }}",
+               -o, /root/minirmm-install.sh, "{{ minirmm_base_url }}/install.sh"]
+      changed_when: false
+
+    - name: Run install.sh
+      when: not minirmm_identity.stat.exists
+      ansible.builtin.command:
+        argv: [sh, /root/minirmm-install.sh, --base-url, "{{ minirmm_base_url }}", --pin, "{{ minirmm_pin }}",
+               --server, "{{ minirmm_server }}", --ca-fp, "{{ minirmm_ca_fp }}"]
+      environment:
+        MINIRMM_ENROLL_TOKEN: "{{ minirmm_enroll_token }}"
+      no_log: true
+      changed_when: true
+
+    - name: Remove the downloaded installer
+      ansible.builtin.file:
+        path: /root/minirmm-install.sh
+        state: absent

@@ -1,0 +1,90 @@
+{{define "title"}}Alert settings · MiniRMM{{end}}
+{{define "content"}}
+<h1>Alert settings</h1>
+<p class="intro">Where alerts go and when. <a href="/alerts">Alert history</a></p>
+
+<section class="card">
+  <h2>Channels</h2>
+  <p class="muted small">Where alerts can go. A channel only receives alerts that a rule below sends to it.</p>
+  <div class="scroll">
+  <table class="small">
+  <thead><tr><th>Name</th><th>Kind</th><th>Sends to</th><th>State</th><th>Rules</th><th></th></tr></thead>
+  <tbody>
+  {{range .Channels}}
+  <tr>
+    <td><a href="/settings/alerts/channels/{{.ID}}">{{.Name}}</a></td>
+    <td>{{.Kind}}</td>
+    <td>{{.Target}}</td>
+    <td>{{if .Enabled}}on{{else}}<span class="muted">off</span>{{end}}</td>
+    <td>{{if .Used}}{{.Used}}{{else}}<span class="warn">none</span>{{end}}</td>
+    <td>
+      <form method="post" action="/settings/alerts/channels/{{.ID}}/test" class="inline">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="small ghost">Send test</button>
+      </form>
+    </td>
+  </tr>
+  {{else}}
+  <tr><td colspan="6" class="muted">No channels.</td></tr>
+  {{end}}
+  </tbody>
+  </table>
+  </div>
+  <p>Add a channel:
+    <a href="/settings/alerts/channels/new?kind=webhook">Webhook</a> ·
+    <a href="/settings/alerts/channels/new?kind=ntfy">ntfy</a> ·
+    <a href="/settings/alerts/channels/new?kind=email">Email</a></p>
+</section>
+
+<section class="card" id="rules">
+  <h2>Rules</h2>
+  <p class="muted small">Every enabled rule that matches an alert sends it to its channels; an alert goes to each channel once. An alert no rule matches is still kept in the alert history. Rules limited to groups or hosts match only alerts about those (a patch run's alerts belong to its group).</p>
+  <div class="scroll">
+  <table class="small">
+  <thead><tr><th>Rule</th><th>Alerts</th><th>About</th><th>Channels</th><th>State</th><th></th></tr></thead>
+  <tbody>
+  {{range .Rules}}
+  <tr class="{{if not .Enabled}}muted{{end}}">
+    <td><a href="/settings/alerts/rules/{{.ID}}">Rule {{.N}}</a></td>
+    <td class="wrap">{{.Types}}</td>
+    <td>{{.AppliesTo}}</td>
+    <td>{{.Channels}}</td>
+    <td>{{if .Enabled}}on{{else}}off{{end}}</td>
+    <td>
+      {{if gt .N 1}}<form method="post" action="/settings/alerts/rules/{{.ID}}/move" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="dir" value="up"><button type="submit" class="small" aria-label="Move up">↑</button></form>{{end}}
+      {{if not .Last}}<form method="post" action="/settings/alerts/rules/{{.ID}}/move" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="dir" value="down"><button type="submit" class="small" aria-label="Move down">↓</button></form>{{end}}
+    </td>
+  </tr>
+  {{else}}
+  <tr><td colspan="6" class="muted">No rules: alerts are only kept in the history.</td></tr>
+  {{end}}
+  </tbody>
+  </table>
+  </div>
+  <p><a href="/settings/alerts/rules/new">Add a rule</a></p>
+</section>
+
+<form method="post" action="/settings/alerts" class="policy">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<div class="cards">
+<section class="card">
+  <h2>Quiet hours</h2>
+  <label class="check"><input type="checkbox" name="quiet_enabled" {{if .C.QuietEnabled}}checked{{end}}> Hold alerts that are not urgent during quiet hours</label>
+  <label>From <input name="quiet_start" value="{{.C.QuietStart}}" placeholder="22:00"></label>
+  <label>Until <input name="quiet_end" value="{{.C.QuietEnd}}" placeholder="07:00"></label>
+  <label>Time zone <input name="time_zone" value="{{.C.TimeZone}}" placeholder="server: {{.ServerTZ}}"></label>
+  <p class="muted small">Held alerts are sent when quiet hours end, on every channel. Urgent alerts (failed patches, stopped runs, failed agent updates) are always sent at once.</p>
+</section>
+<section class="card">
+  <h2>Noise and reports</h2>
+  <label>Grouping window, minutes <input name="dedup_minutes" type="number" min="1" max="1440" value="{{.C.DedupMinutes}}"></label>
+  <p class="muted small">The first alert goes out at once; repeats of the same alert for the same host within the window are sent as one message when it ends.</p>
+  <label>Alert when a reboot has been pending for, days <input name="reboot_days" type="number" min="1" max="365" value="{{.C.RebootDays}}"></label>
+  <label class="check"><input type="checkbox" name="weekly_enabled" {{if .C.WeeklyEnabled}}checked{{end}}> Weekly report</label>
+  <label>On <select name="weekly_day">{{range $i, $d := .Days}}<option value="{{$i}}" {{if eq $i $.C.WeeklyDay}}selected{{end}}>{{$d}}</option>{{end}}</select></label>
+  <label>At hour (0-23, quiet-hours time zone) <input name="weekly_hour" type="number" min="0" max="23" value="{{.C.WeeklyHour}}"></label>
+  <label>Dashboard URL for links <input name="dashboard_url" value="{{.C.DashboardURL}}" placeholder="{{.DefaultURL}}"></label>
+</section>
+</div>
+<button type="submit">Save</button>
+</form>
+{{end}}

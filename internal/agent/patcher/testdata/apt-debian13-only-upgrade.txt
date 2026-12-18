@@ -1,0 +1,17 @@
+Reading package lists...
+Building dependency tree...
+Reading state information...
+Skipping linux-image-amd64, it is not installed and only upgrades are requested.
+The following additional packages will be installed:
+  libssl3t64 openssl-provider-legacy
+The following packages will be upgraded:
+  libssl3t64 openssl openssl-provider-legacy tzdata
+4 upgraded, 0 newly installed, 0 to remove and 93 not upgraded.
+Inst openssl-provider-legacy [3.5.1-1+deb13u1] (3.5.10-1~deb13u1 Debian-Security:13/stable-security [amd64])
+Conf openssl-provider-legacy (3.5.10-1~deb13u1 Debian-Security:13/stable-security [amd64])
+Inst libssl3t64 [3.5.1-1+deb13u1] (3.5.10-1~deb13u1 Debian-Security:13/stable-security [amd64])
+Conf libssl3t64 (3.5.10-1~deb13u1 Debian-Security:13/stable-security [amd64])
+Inst tzdata [2025b-4+deb13u1] (2026f-0+deb13u1 Debian:13.8/stable, Debian:13-updates/stable-updates [all])
+Inst openssl [3.5.1-1+deb13u1] (3.5.10-1~deb13u1 Debian-Security:13/stable-security [amd64])
+Conf tzdata (2026f-0+deb13u1 Debian:13.8/stable, Debian:13-updates/stable-updates [all])
+Conf openssl (3.5.10-1~deb13u1 Debian-Security:13/stable-security [amd64])

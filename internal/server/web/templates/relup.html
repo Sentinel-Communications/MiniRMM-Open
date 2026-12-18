@@ -1,0 +1,117 @@
+{{define "title"}}Release upgrade · {{.A.Hostname}} · MiniRMM{{end}}
+{{define "content"}}
+<div id="relup" {{if .Precheck}}{{if .Precheck.Open}}data-poll="/hosts/{{.A.ID}}/release" data-every="5"{{end}}{{end}}>
+<div class="head">
+  <h1>Release upgrade: <a href="/hosts/{{.A.ID}}">{{if .A.Hostname}}{{.A.Hostname}}{{else}}{{.A.ID}}{{end}}</a></h1>
+  <span class="muted">{{.A.OSPretty}}</span>
+</div>
+
+<section class="card">
+  {{if .Has}}
+  <p><strong>{{.From}}</strong> → <strong>{{.To}}</strong></p>
+  {{if not .Released}}<p class="warn">{{.To}} is not released yet, so there is nothing to upgrade to. A precheck will fail at "Target release" until the distribution publishes it as stable.</p>{{end}}
+  {{else}}
+  <p>MiniRMM has no upgrade path from {{.A.OSPretty}}. It upgrades Debian one release at a time and Ubuntu LTS to the next LTS.</p>
+  {{end}}
+  {{if .HostBlockers}}
+  <p class="warn">This host cannot be release-upgraded by MiniRMM right now:</p>
+  <ul>{{range .HostBlockers}}<li>{{.}}</li>{{end}}</ul>
+  {{end}}
+  <p class="muted small">How it works: run the precheck (read-only), review it, then start. The server takes a Proxmox snapshot (<code>minirmm-relup-…</code>) first and starts nothing if it fails. The upgrade then runs on the host in its own systemd unit, keeps your local config files, and reboots the host at the end. Rolling back means restoring the snapshot in Proxmox.</p>
+</section>
+
+{{if .Has}}
+<section class="card">
+  <div class="head"><h2>Precheck</h2>
+  {{if not (eq .A.Role "pve-node")}}
+  <form method="post" action="/hosts/{{.A.ID}}/release/precheck" class="inline">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button type="submit" {{if .Precheck}}{{if .Precheck.Open}}disabled{{end}}{{end}}>Run precheck</button>
+  </form>
+  {{end}}
+  </div>
+  {{with .Precheck}}
+  <p>{{template "jobstatus" .Status}} <a href="/jobs/{{.ID}}">job</a> · queued {{date .CreatedAt}} by {{.CreatedBy}}{{if not (isZero .FinishedAt)}} · finished {{ago .FinishedAt}}{{end}}
+    {{if .Open}}<span class="muted">refreshing, scanning and simulating; this page updates by itself</span>{{end}}</p>
+  {{else}}
+  <p class="muted">No precheck yet. It refreshes the package lists, scans, and simulates the upgrade in a temporary apt directory. Nothing on the host changes.</p>
+  {{end}}
+  {{with .Report}}
+  <div class="scroll">
+  <table class="small">
+    <thead><tr><th>Check</th><th>Result</th><th>Detail</th></tr></thead>
+    <tbody>
+    {{range .Checks}}<tr><td>{{.Name}}</td><td>{{if eq .Status "pass"}}<span class="tag js-done">pass</span>{{else if eq .Status "warn"}}<span class="tag warn">warn</span>{{else}}<span class="tag js-failed">fail</span>{{end}}</td><td>{{.Detail}}</td></tr>{{end}}
+    </tbody>
+  </table>
+  </div>
+  {{with .DryRun}}
+  <h3>Dry run</h3>
+  {{if .Note}}<p class="muted">{{.Note}}</p>{{else}}
+  <p>{{.Upgrade}} upgraded, {{.New}} new, {{.Remove}} removed, {{bytes .DownloadBytes}} to download.</p>
+  {{if .Removed}}<p class="warn">Removed by the upgrade:</p><p class="mono small">{{join .Removed " "}}</p>{{end}}
+  {{end}}
+  {{end}}
+  {{if .Sources}}
+  <h3>Apt sources</h3>
+  <div class="scroll">
+  <table class="small">
+    <thead><tr><th>File</th><th>Source</th><th>Plan</th></tr></thead>
+    <tbody>
+    {{range .Sources}}<tr><td class="mono">{{.File}}</td><td class="mono">{{.URI}} {{.Suite}}{{if not .Official}} <span class="tag">third-party</span>{{end}}</td>
+      <td>{{if eq .Action "switch"}}→ <span class="mono">{{.NewSuite}}</span>{{else if eq .Action "disable"}}<span class="warn">disabled</span>{{else if eq .Action "upgrader"}}moved by do-release-upgrade{{else}}kept{{end}}{{if .Note}} <span class="muted">{{.Note}}</span>{{end}}</td></tr>{{end}}
+    </tbody>
+  </table>
+  </div>
+  {{if $.Disabled}}<p class="muted small">Disabled sources are commented out with a <code># minirmm-release-upgrade:</code> line. Re-enable them once the vendor publishes the new release.</p>{{end}}
+  {{end}}
+  {{end}}
+</section>
+
+{{if and .Report .Report.Pass}}
+<section class="danger">
+  <h2>Start the upgrade</h2>
+  {{if .StartBlockers}}
+  <p class="warn">Not now:</p>
+  <ul>{{range .StartBlockers}}<li>{{.}}</li>{{end}}</ul>
+  {{else}}
+  <form method="post" action="/hosts/{{.A.ID}}/release/upgrade">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="precheck" value="{{.PrecheckID}}">
+    <p>Upgrades <strong>{{.A.Hostname}}</strong> from {{.From}} to {{.To}}. Its services go down during the upgrade and the reboot after it. The precheck is valid for an hour after it finished.</p>
+    {{if .Removals}}
+    <label class="check"><input type="checkbox" name="ack_removals" value="1"> I reviewed the {{len .Report.DryRun.Removed}} packages the upgrade removes</label>
+    {{end}}
+    <label>Type the host name to confirm <input name="confirm" autocomplete="off" placeholder="{{.A.Hostname}}"></label>
+    <button type="submit" class="danger">Take snapshot and upgrade</button>
+  </form>
+  {{end}}
+</section>
+{{end}}
+{{end}}
+
+{{if .Rows}}
+<section class="card">
+  <h2>Upgrades</h2>
+  <div class="scroll">
+  <table class="small">
+    <thead><tr><th>Started</th><th>Upgrade</th><th>State</th><th>Snapshot</th><th></th></tr></thead>
+    <tbody>
+    {{range .Rows}}
+    <tr><td>{{date .CreatedAt}}<br><span class="muted">by {{.CreatedBy}}</span></td>
+      <td>{{.From}} → {{.To}}{{if .JobID}} · <a href="/jobs/{{.JobID}}">job</a>{{end}}</td>
+      <td><span class="tag {{if or (eq .State "done") (eq .State "done with warnings")}}js-done{{else if eq .State "failed"}}js-failed{{else if eq .State "needs recheck"}}js-queued{{else}}js-running{{end}}">{{.State}}</span><br><span class="small">{{.Detail}}</span></td>
+      <td>{{with .Snap}}<span class="mono">{{.Name}}</span> ({{.State}}){{end}}{{if and (eq .State "failed") (isZero .RecoveredAt)}}<br><span class="muted">kept until cleared</span>{{end}}</td>
+      <td>{{if .CanClear}}
+        <form method="post" action="/hosts/{{$.A.ID}}/release/{{.ID}}/clear" class="inline" data-confirm="Mark this failed upgrade as dealt with? Its snapshot is then deleted after {{$.Retention}} days.">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="small">Clear</button>
+        </form>{{end}}</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+  <p class="muted small">Snapshots are kept {{.Retention}} days after a successful upgrade (Settings → Proxmox), and after a failed one until you clear it.{{if .PVELink}} <a href="{{.PVELink}}" rel="noopener" target="_blank">Open the guest in Proxmox</a> to roll back.{{end}}</p>
+</section>
+{{end}}
+</div>
+{{end}}

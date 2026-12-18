@@ -1,0 +1,25 @@
+{{define "title"}}Settings · MiniRMM{{end}}
+{{define "content"}}
+<h1>Cloudflare tunnel for agents</h1>
+<section class="card">
+  <p>Agents in <code>tunnel</code> or <code>auto</code> mode reach the server through Cloudflare. The URL and Access service token below are sent to every agent on its next check-in over its authenticated connection, so a rotated token needs no visit to each host.</p>
+  <dl>
+    <dt>Tunnel listener</dt>
+    <dd>{{if .ListenerOn}}on, <code>{{.ListenAddr}}</code>{{else}}<span class="warn">off</span>: set <code>tunnel_listen</code> in server.yaml and restart{{end}}</dd>
+    <dt>Access token check</dt>
+    <dd>{{if .AccessChecked}}on ({{.AccessTeam}}){{else if .ListenerOn}}<span class="warn">off</span> (tunnel_require_access_jwt: false){{else}}–{{end}}</dd>
+    <dt>Agents on the tunnel</dt><dd>{{.TunnelAgents}} at their last check-in</dd>
+    <dt>Settings version</dt><dd>{{.Tunnel.Version}}</dd>
+  </dl>
+  <form method="post" action="/settings/tunnel">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label class="check"><input type="checkbox" name="enabled" {{if .Tunnel.Enabled}}checked{{end}}> Send tunnel settings to agents</label>
+    <label>Public URL <input name="url" value="{{.Tunnel.URL}}" placeholder="https://rmm.example.com"></label>
+    <label>Access service token client ID <input name="client_id" value="{{.Tunnel.ClientID}}" placeholder="xxxx.access" autocomplete="off"></label>
+    <label>Access service token client secret
+      <input name="client_secret" type="password" autocomplete="new-password" placeholder="{{if .HasSecret}}stored, leave empty to keep{{else}}not set{{end}}"></label>
+    <button type="submit">Save</button>
+  </form>
+  <p class="muted small">After rotating the token in Cloudflare, keep the old one valid until every tunnel agent has checked in (see Hosts), then revoke it.</p>
+</section>
+{{end}}

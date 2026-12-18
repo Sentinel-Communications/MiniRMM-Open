@@ -1,0 +1,45 @@
+[Unit]
+Description=MiniRMM server
+Documentation=https://github.com/Sentinel-Communications/MiniRMM-Open
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=minirmm
+Group=minirmm
+ExecStart=/usr/local/bin/minirmm-server serve -config /etc/minirmm/server.yaml
+Restart=on-failure
+RestartSec=5
+UMask=0027
+
+# /var/lib/minirmm (database, PKI, secret.key, downloads) is the only
+# writable path; /etc/minirmm stays read-only to the service.
+StateDirectory=minirmm
+StateDirectoryMode=0750
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

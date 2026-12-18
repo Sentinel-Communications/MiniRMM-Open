@@ -1,0 +1,29 @@
+{{define "title"}}Scripts · MiniRMM{{end}}
+{{define "content"}}
+<div class="pagehead">
+  <div><h1>Scripts</h1><span class="sub">Shell and PowerShell scripts to run on many hosts at once</span></div>
+  <div class="pageactions"><a class="button small ghost" href="/settings/scripts">Script settings</a> <a class="button small" href="/scripts/new">New script</a></div>
+</div>
+{{if .Picked}}<p class="notice">Choose a script to run on the {{.Picked}} host{{if ne .Picked 1}}s{{end}} you selected.</p>{{end}}
+{{if not .C.Enabled}}<p class="notice">Scripts are turned off on the server: you can write them, but not run them. <a href="/settings/scripts">Script settings</a></p>{{end}}
+<section class="card">
+  {{if .Scripts}}
+  <div class="scroll">
+  <table class="small">
+  <thead><tr><th>Name</th><th>Language</th><th>Description</th><th>Changed</th></tr></thead>
+  <tbody>{{range .Scripts}}<tr><td><a href="/scripts/{{.ID}}{{$.Query}}">{{.Name}}</a></td><td>{{if eq .Lang "powershell"}}PowerShell{{else}}shell{{end}}</td><td>{{.Description}}</td><td>{{date .UpdatedAt}} <span class="muted">by {{.UpdatedBy}}</span></td></tr>{{end}}</tbody>
+  </table></div>
+  {{else}}<p class="muted">No scripts yet.</p>{{end}}
+</section>
+<section class="card">
+  <h2>Recent runs</h2>
+  {{if .Runs}}
+  <div class="scroll">
+  <table class="small">
+  <thead><tr><th>Started</th><th>Script</th><th>By</th><th class="num">Hosts</th></tr></thead>
+  <tbody>{{range .Runs}}<tr><td><a href="/scripts/runs/{{.ID}}">{{date .CreatedAt}}</a></td><td>{{.Name}}</td><td>{{.CreatedBy}}</td><td class="num">{{.Hosts}}</td></tr>{{end}}</tbody>
+  </table></div>
+  {{else}}<p class="muted">None yet.</p>{{end}}
+</section>
+<p class="muted small">Run a script from its page, or select hosts on the Hosts page and choose Run script.</p>
+{{end}}

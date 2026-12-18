@@ -1,0 +1,27 @@
+{{define "title"}}Script settings · MiniRMM{{end}}
+{{define "content"}}
+<h1>Saved scripts</h1>
+<p class="intro">Who may run the <a href="/scripts">saved scripts</a>, and where.</p>
+{{if and .C.Enabled .C.Alert .NoRule}}<p class="flash error">No alert rule sends "Script run started", so nobody is told. Add it to a rule in <a href="/settings/alerts">Alert settings</a>.</p>{{end}}
+<section class="card">
+  <p>A script runs with full control of the host: <strong>root</strong> on Linux, <strong>SYSTEM</strong> on Windows.</p>
+  <form method="post" action="/settings/scripts">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label class="check"><input type="checkbox" name="enabled" {{if .C.Enabled}}checked{{end}}> Allow saved scripts to run</label>
+    <label class="check"><input type="checkbox" name="all_hosts" {{if .C.AllHosts}}checked{{end}}> Allow on all hosts, Proxmox nodes and hosts added later included</label>
+    <p class="warn small">With this on, whoever controls this server can run anything on every host. Without it, only on hosts that turned scripts on themselves.</p>
+    <label class="check"><input type="checkbox" name="alert" {{if .C.Alert}}checked{{end}}> Alert when a script runs</label>
+    <label>Authenticator code <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required></label>
+    <button type="submit">Save</button>
+  </form>
+  <p class="muted small">Every run takes a fresh authenticator code. Every change here is in the audit log and raises an alert.</p>
+</section>
+<section class="card">
+  <h2>Hosts that allow scripts</h2>
+  {{if .Hosts}}<p>{{if not .C.Enabled}}Once scripts are allowed above: {{end}}{{range $i, $h := .Hosts}}{{if $i}}, {{end}}<a href="/hosts/{{$h.ID}}">{{$h.Hostname}}</a>{{end}}</p>
+  {{else}}<p class="muted">None yet.</p>{{end}}
+  {{if .Refused}}<p>Refused by the host itself: {{range $i, $h := .Refused}}{{if $i}}, {{end}}<a href="/hosts/{{$h.ID}}">{{$h.Hostname}}</a>{{end}}</p>{{end}}
+  {{if .Old}}<p>{{.Old}} more need{{if eq .Old 1}}s{{end}} an <a href="/updates">agent update</a> first (0.16 or later).</p>{{end}}
+  <p class="muted small">On a host, <code>minirmm-agent scripts on</code> allows scripts there whatever "all hosts" says, <code>scripts off</code> refuses them, and <code>scripts auto</code> goes back to following the server. Run it as root, or in an elevated PowerShell on Windows, then restart the agent.</p>
+</section>
+{{end}}
