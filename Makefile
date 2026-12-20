@@ -33,6 +33,7 @@ all: server agents
 
 server:
 	GOOS=linux GOARCH=amd64 go build $(GOFLAGS) -ldflags '$(LDFLAGS)' -o $(DIST)/minirmm-server-linux-amd64 ./cmd/minirmm-server
+	GOOS=linux GOARCH=arm64 go build $(GOFLAGS) -ldflags '$(LDFLAGS)' -o $(DIST)/minirmm-server-linux-arm64 ./cmd/minirmm-server
 
 agents:
 	GOOS=linux GOARCH=amd64 go build $(GOFLAGS) -ldflags '$(LDFLAGS)' -o $(DIST)/minirmm-agent-linux-amd64 ./cmd/minirmm-agent
@@ -48,25 +49,31 @@ ifneq ($(SIGNED),)
 	grep -q '^RELEASE_PUB="..*"$$' $(DIST)/install.sh
 	sed "s|^\$$ReleasePub = ''$$|\$$ReleasePub = '$(PUBKEY)'|" deploy/install.ps1 > $(DIST)/install.ps1
 	grep -q "^\$$ReleasePub = '..*'$$" $(DIST)/install.ps1
+	for f in install-server.sh proxmox-lxc.sh; do \
+		sed 's|^RELEASE_PUB=""$$|RELEASE_PUB="$(PUBKEY)"|' deploy/$$f > $(DIST)/$$f && grep -q '^RELEASE_PUB="..*"$$' $(DIST)/$$f || exit 1; \
+	done
 else
 	cp deploy/install.sh $(DIST)/install.sh
 	cp deploy/install.ps1 $(DIST)/install.ps1
+	cp deploy/install-server.sh deploy/proxmox-lxc.sh $(DIST)/
 endif
 	rm -f $(DIST)/*.manifest.json $(DIST)/*.sig
 	cp LICENSE THIRD_PARTY_LICENSES $(DIST)/
-	cd $(DIST) && sha256sum minirmm-server-linux-amd64 minirmm-agent-linux-amd64 minirmm-agent-linux-arm64 minirmm-agent-windows-amd64.exe install.sh install.ps1 > SHA256SUMS
+	cd $(DIST) && sha256sum minirmm-server-linux-amd64 minirmm-server-linux-arm64 minirmm-agent-linux-amd64 minirmm-agent-linux-arm64 minirmm-agent-windows-amd64.exe install.sh install.ps1 install-server.sh proxmox-lxc.sh > SHA256SUMS
 ifneq ($(RELEASE_KEY),)
 	$(MAKE) --no-print-directory sign
 endif
 
-# sign signs the agents already in DIST (manifest + signature). Signing
-# doesn't change any file SHA256SUMS lists.
+# sign signs the agents already in DIST (manifest + signature) and
+# SHA256SUMS itself (SHA256SUMS.sig, checked by the server installers).
+# Signing doesn't change any file SHA256SUMS lists.
 sign:
 	@test -n "$(RELEASE_KEY)" || { echo "sign: set RELEASE_KEY" >&2; exit 1; }
 	cd $(DIST) && sha256sum -c --quiet SHA256SUMS
 	go run ./cmd/minirmm-release sign -key $(RELEASE_KEY) -version $(VERSION) -platform linux/amd64 $(DIST)/minirmm-agent-linux-amd64
 	go run ./cmd/minirmm-release sign -key $(RELEASE_KEY) -version $(VERSION) -platform linux/arm64 $(DIST)/minirmm-agent-linux-arm64
 	go run ./cmd/minirmm-release sign -key $(RELEASE_KEY) -version $(VERSION) -platform windows/amd64 $(DIST)/minirmm-agent-windows-amd64.exe
+	go run ./cmd/minirmm-release sign-sums -key $(RELEASE_KEY) $(DIST)/SHA256SUMS
 
 # export-public writes the tree for the public repo to EXPORT_DIR, which
 # must not exist yet (nothing is ever deleted here). Files marked

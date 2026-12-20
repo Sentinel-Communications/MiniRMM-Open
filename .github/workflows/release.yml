@@ -79,11 +79,14 @@ jobs:
         with:
           subject-path: |
             dist/minirmm-server-linux-amd64
+            dist/minirmm-server-linux-arm64
             dist/minirmm-agent-linux-amd64
             dist/minirmm-agent-linux-arm64
             dist/minirmm-agent-windows-amd64.exe
             dist/install.sh
             dist/install.ps1
+            dist/install-server.sh
+            dist/proxmox-lxc.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned
@@ -130,6 +133,7 @@ jobs:
           for f in minirmm-agent-linux-amd64 minirmm-agent-linux-arm64 minirmm-agent-windows-amd64.exe; do
             go run ./cmd/minirmm-release verify -pub deploy/release-public.pub "dist/$f"
           done
+          go run ./cmd/minirmm-release verify-sums -pub deploy/release-public.pub dist/SHA256SUMS
           (cd dist && sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -175,4 +179,4 @@ jobs:
           case "$VERSION" in *-*) pre="--prerelease" ;; esac
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "MiniRMM $VERSION" --notes-file notes.md $pre \
-            dist/minirmm-* dist/install.sh dist/install.ps1 dist/SHA256SUMS dist/LICENSE dist/THIRD_PARTY_LICENSES
+            dist/minirmm-* dist/install.sh dist/install.ps1 dist/install-server.sh dist/proxmox-lxc.sh dist/SHA256SUMS dist/SHA256SUMS.sig dist/LICENSE dist/THIRD_PARTY_LICENSES

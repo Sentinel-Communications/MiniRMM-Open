@@ -138,3 +138,30 @@ func TestSeveralKeys(t *testing.T) {
 		t.Errorf("single-key Verify: %v", err)
 	}
 }
+
+func TestSignedSums(t *testing.T) {
+	_, k1, _ := ed25519.GenerateKey(nil)
+	_, k2, _ := ed25519.GenerateKey(nil)
+	keys := Keys{k2.Public().(ed25519.PublicKey), k1.Public().(ed25519.PublicKey)}
+	sums := []byte("0123  minirmm-server-linux-amd64\n")
+	sig := SignSums(k1, sums)
+	if err := VerifySums(keys, sums, sig); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifySums(keys[:1], sums, sig); err == nil {
+		t.Error("accepted with the wrong key")
+	}
+	if err := VerifySums(keys, append(sums, 'x'), sig); err == nil {
+		t.Error("accepted a changed file")
+	}
+	// A manifest signature is no SHA256SUMS signature, and the other way round.
+	if err := VerifySums(keys, sums, Sign(k1, sums)); err == nil {
+		t.Error("a plain signature passed as a SHA256SUMS signature")
+	}
+	if _, err := VerifyAny(keys, append([]byte(SumsPrefix), sums...), sig); err == nil {
+		t.Error("a SHA256SUMS signature passed as a manifest signature")
+	}
+	if err := VerifySums(nil, sums, sig); err == nil {
+		t.Error("accepted with no keys")
+	}
+}

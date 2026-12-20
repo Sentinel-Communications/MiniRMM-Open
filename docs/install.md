@@ -1,3 +1,26 @@
+# Installing MiniRMM
+
+## Installing the server
+
+The server runs on Debian 12 or 13, or Ubuntu 24.04 or 26.04, on amd64 or arm64, with systemd. Two scripts come with every release, and both check the release's signed `SHA256SUMS` against keys built into them before they use anything they download:
+
+- **`proxmox-lxc.sh`** runs on a Proxmox VE node. It downloads Proxmox's Debian 13 template if needed, creates an unprivileged container (1 CPU, 512 MB, 8 GB disk, nesting on, started at boot), installs curl and openssl in it, and runs `install-server.sh` there. Options: `--vmid`, `--hostname`, `--storage`, `--bridge`, `--vlan`, `--ip 192.168.1.20/24 --gw 192.168.1.1` (default DHCP: give it a fixed lease), `--dns`, `--cores`, `--memory`, `--disk`, `--version`.
+- **`install-server.sh`** installs or upgrades the server on the machine it runs on.
+
+A first install:
+1. checks the system, downloads the release and checks the signature and checksums;
+2. asks once for the server's DNS names and IP addresses (the defaults are this machine's), which go into the certificate and limit the certificate authority. They can't be changed later without re-enrolling every agent;
+3. writes `/etc/minirmm/server.yaml`, creates the `minirmm` user, installs the binary to `/usr/local/bin` and the systemd units, and allows pings for device monitoring;
+4. starts the server, imports the agents for the download page, and prints the dashboard address, the CA fingerprint and a one-time setup link for the first admin.
+
+Run it again to **upgrade**: it shows the installed and new versions, takes an encrypted backup (or refuses without one, unless you pass `--no-backup`), replaces the binary, restarts the server, checks the dashboard answers, and imports the new agents. The config is never changed by an upgrade.
+
+Options: `--version X.Y.Z` (default: the latest release), `--yes` (no questions), `--dns`, `--ip`, `--admin-port`, `--agent-port`, `--backup-recipient age1...` (turns the nightly backup on), `--no-start`, `--base-url` (a mirror), `--force` (another OS, or reinstall the same version).
+
+**From your own build:** `make dist`, then `sudo sh deploy/install-server.sh --dist dist`. A build without release keys (`make dist` without `SIGNED` or `RELEASE_KEY`) is checked against `SHA256SUMS` only, and the script says so. Builds with keys must be signed first (`make sign`).
+
+**Checking a download by hand:** `sha256sum -c SHA256SUMS`, and `minirmm-release verify-sums -pub release-public.pub SHA256SUMS` for its signature (`deploy/release-public.pub` and `deploy/release-backup.pub` in the repository are the official keys).
+
 # Installing MiniRMM agents
 
 `install.sh` is the one supported way to install the agent. It needs only `curl` and `sha256sum` on the host, and works on Debian, Ubuntu, RHEL-family and Alpine. Nothing in MiniRMM depends on Ansible or any other tool.

@@ -169,6 +169,36 @@ func Verify(pub ed25519.PublicKey, manifest, sig []byte) (*Manifest, error) {
 	return &m, nil
 }
 
+// SumsPrefix starts the message a SHA256SUMS signature covers, so that a
+// signature over a checksum list can never pass as one over a manifest, or
+// the other way round.
+const SumsPrefix = "MiniRMM SHA256SUMS v1\n"
+
+// SignSums signs a release's SHA256SUMS file. The installers check it
+// before trusting any checksum in it: it covers the server binaries and the
+// installers themselves, which have no manifests.
+func SignSums(key ed25519.PrivateKey, sums []byte) []byte {
+	return Sign(key, append([]byte(SumsPrefix), sums...))
+}
+
+// VerifySums checks a SHA256SUMS signature against a set of keys.
+func VerifySums(keys Keys, sums, sig []byte) error {
+	if len(keys) == 0 {
+		return errors.New("release: no release key to check against")
+	}
+	s, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(sig)))
+	if err != nil || len(s) != ed25519.SignatureSize {
+		return errors.New("release: malformed signature")
+	}
+	msg := append([]byte(SumsPrefix), sums...)
+	for _, k := range keys {
+		if ed25519.Verify(k, msg, s) {
+			return nil
+		}
+	}
+	return fmt.Errorf("release: SHA256SUMS is not signed by any of this installation's %d release key(s)", len(keys))
+}
+
 // CheckBinary compares a binary with its manifest.
 func (m *Manifest) CheckBinary(r io.Reader) error {
 	h := sha256.New()

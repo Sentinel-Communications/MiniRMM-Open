@@ -73,27 +73,33 @@ The dashboard works on phones and tablets.
 
 ## Quick start
 
-You need a Debian 13 machine or LXC container for the server, Go 1.26 and `make` to build, and root on the hosts you want to manage.
+The server runs on Debian 12 or 13, or Ubuntu 24.04 or 26.04, on amd64 or arm64. A small container is enough: 1 CPU, 512 MB of memory.
 
-1. **Get the code and build it** (no network access is needed once Go has its modules):
-   ```bash
-   git clone https://github.com/Sentinel-Communications/MiniRMM-Open.git
-   cd MiniRMM-Open
-   make test
-   make dist
-   ```
-2. **Make your own release key** before installing any agents. Agents only accept updates signed with a key built into them: see [The release key](docs/install.md#the-release-key).
-3. **Install the server:** `sudo deploy/install-server.sh`.
-4. **Review `/etc/minirmm/server.yaml` before the first start.** Check `dns_names`, `ips` and the CA name constraints (`ca_permitted_dns`, `ca_permitted_nets`): they are fixed when the certificate authority is created.
-5. **Start it** and note the CA fingerprint it logs:
-   ```bash
-   systemctl enable --now minirmm-server && journalctl -u minirmm-server
-   ```
-6. **Create the first admin:** the log shows a one-time setup link (`journalctl -u minirmm-server | grep setup`). Open it, check the certificate fingerprint, and choose a username, password and authenticator.
-7. **Enroll hosts:** open **Hosts › Enroll**, create a token and run the one-liner it shows on each host, as root (or the PowerShell one on Windows).
-8. **Set up backups:** see [Backups](docs/install.md#backups).
+**On Proxmox VE:** run this on a node, as root. It creates an unprivileged Debian 13 container and installs the server in it:
 
-Signed release downloads from GitHub, a one-line server installer and a Proxmox LXC script are planned.
+```bash
+curl -fsSLO https://github.com/Sentinel-Communications/MiniRMM-Open/releases/latest/download/proxmox-lxc.sh
+less proxmox-lxc.sh
+sh proxmox-lxc.sh
+```
+
+**On any Debian or Ubuntu machine:**
+
+```bash
+curl -fsSLO https://github.com/Sentinel-Communications/MiniRMM-Open/releases/latest/download/install-server.sh
+less install-server.sh
+sudo sh install-server.sh
+```
+
+Both check the release's signature with keys built into the script before they use anything they download. The installer asks once for the server's DNS name and addresses, then starts the server and prints the dashboard address, the certificate fingerprint and a one-time setup link. Then:
+
+1. **Open the setup link,** check that the browser shows the same fingerprint, and choose your username, password and authenticator.
+2. **Enroll hosts:** open **Hosts › Enroll**, create a token and run the one-liner it shows on each host, as root (or the PowerShell one on Windows).
+3. **Set up backups:** see [Backups](docs/install.md#backups).
+
+**Upgrading:** run the newest `install-server.sh` again. It takes a backup, replaces the server, restarts it and checks it answers. Then roll the new agents out from **Updates › Agent updates**.
+
+More options (`--help`), building it yourself and installing by hand: [Installing the server](docs/install.md#installing-the-server).
 
 ## Documentation
 
@@ -107,7 +113,7 @@ Signed release downloads from GitHub, a one-line server installer and a Proxmox 
 
 ```bash
 make test
-make dist        # dist/: server (amd64), Linux agents (amd64, arm64), Windows agent (amd64), install.sh, install.ps1, SHA256SUMS
+make dist        # dist/: servers and Linux agents (amd64, arm64), Windows agent (amd64), the installers, SHA256SUMS
 make dist RELEASE_KEY=~/minirmm-release.key   # also signs the agents for self-update
 make dist SIGNED=1 && make sign RELEASE_KEY=…   # the same in two steps (how CI signs releases)
 make licenses    # regenerate THIRD_PARTY_LICENSES

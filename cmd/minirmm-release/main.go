@@ -30,6 +30,10 @@ func main() {
 		err = sign(os.Args[2:])
 	case "verify":
 		err = verify(os.Args[2:])
+	case "sign-sums":
+		err = signSums(os.Args[2:])
+	case "verify-sums":
+		err = verifySums(os.Args[2:])
 	default:
 		usage()
 		os.Exit(2)
@@ -50,6 +54,10 @@ func usage() {
          write BINARY.manifest.json and BINARY.sig
   verify -pub FILE BINARY
          check BINARY against BINARY.manifest.json and BINARY.sig
+  sign-sums -key FILE SHA256SUMS
+         write SHA256SUMS.sig, which the server installers check
+  verify-sums -pub FILE SHA256SUMS
+         check SHA256SUMS against SHA256SUMS.sig
 `)
 }
 
@@ -157,5 +165,61 @@ func verify(args []string) error {
 		return err
 	}
 	fmt.Printf("ok: %s %s, protocol %d\n", m.Version, m.Platform, m.Protocol)
+	return nil
+}
+
+func signSums(args []string) error {
+	fs := flag.NewFlagSet("sign-sums", flag.ExitOnError)
+	keyPath := fs.String("key", "", "private key file")
+	_ = fs.Parse(args)
+	if *keyPath == "" || fs.NArg() != 1 {
+		return errors.New("usage: sign-sums -key FILE SHA256SUMS")
+	}
+	kb, err := os.ReadFile(*keyPath)
+	if err != nil {
+		return err
+	}
+	key, err := release.ParsePrivateKey(string(kb))
+	if err != nil {
+		return err
+	}
+	sums, err := os.ReadFile(fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(fs.Arg(0)+".sig", release.SignSums(key, sums), 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("signed %s\n", fs.Arg(0))
+	return nil
+}
+
+func verifySums(args []string) error {
+	fs := flag.NewFlagSet("verify-sums", flag.ExitOnError)
+	pubPath := fs.String("pub", "", "public key file (one or more keys, one per line or comma-separated)")
+	_ = fs.Parse(args)
+	if *pubPath == "" || fs.NArg() != 1 {
+		return errors.New("usage: verify-sums -pub FILE SHA256SUMS")
+	}
+	pb, err := os.ReadFile(*pubPath)
+	if err != nil {
+		return err
+	}
+	keys, err := release.ParsePublicKeys(string(pb))
+	if err != nil {
+		return err
+	}
+	sums, err := os.ReadFile(fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	sig, err := os.ReadFile(fs.Arg(0) + ".sig")
+	if err != nil {
+		return err
+	}
+	if err := release.VerifySums(keys, sums, sig); err != nil {
+		return err
+	}
+	fmt.Printf("ok: %s\n", fs.Arg(0))
 	return nil
 }

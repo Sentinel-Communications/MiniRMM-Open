@@ -2,6 +2,14 @@
 
 Each version's section is also its release notes on GitHub. MiniRMM is alpha software: any version may change settings, the database or the agent protocol. The server upgrades its own database, and agents too old for the server are told to update.
 
+## 0.17.0-alpha.2 (unreleased)
+
+- **One-line server installer:** `install-server.sh` downloads a release, checks its signature, asks once for the server's names and addresses, and starts the server with a setup link for the first admin. Run again, it upgrades with a backup first.
+- **Proxmox container script:** `proxmox-lxc.sh` creates an unprivileged Debian 13 container on a Proxmox node and installs the server in it.
+- The server is also built for arm64.
+- Releases sign `SHA256SUMS` itself (`SHA256SUMS.sig`), which covers the server binaries and the installers.
+- `minirmm-release sign-sums` and `verify-sums`.
+
 ## 0.17.0-alpha.1 (2026-12-20)
 
 The first version published as open source, under the AGPL-3.0.
