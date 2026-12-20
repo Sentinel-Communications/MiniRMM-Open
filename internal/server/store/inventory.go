@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,6 +38,7 @@ func (s *Store) SaveInventory(ctx context.Context, agentID, hash string, inv *ap
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
+	clipHardware(&inv.Hardware)
 	if old == hash {
 		_, err = tx.ExecContext(ctx, `UPDATE inventory SET collected_at = ? WHERE agent_id = ?`, inv.CollectedAt.Unix(), agentID)
 		if err != nil {
@@ -147,4 +149,15 @@ func (s *Store) Software(ctx context.Context, agentID, q string, limit int) ([]S
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// clipHardware keeps what the agent says about its hardware short.
+func clipHardware(h *api.Hardware) {
+	h.Vendor, h.Model, h.Serial = clipTo(h.Vendor, maxName), clipTo(h.Model, maxName), clipTo(h.Serial, maxName)
+	h.BIOS, h.CPU = clipTo(h.BIOS, maxName), clipTo(h.CPU, maxName)
+	h.Disks = slices.Clone(h.Disks[:min(len(h.Disks), 64)])
+	for i := range h.Disks {
+		d := &h.Disks[i]
+		d.Name, d.Model, d.Serial = clipTo(d.Name, maxName), clipTo(d.Model, maxName), clipTo(d.Serial, maxName)
+	}
 }

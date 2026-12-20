@@ -1,7 +1,92 @@
 # MiniRMM security audits
 
-1. [Milestone 12 audit (2026-12-13)](#milestone-12-audit-2026-12-13): everything since the milestone 10 audit, plus every trust boundary checked again.
-2. [Milestone 10 audit (2026-12-12)](#minirmm-security-audit-milestone-10): the whole code base, read package by package.
+1. [Audit 3: before the public release (2026-12-20)](#audit-3-before-the-public-release-2026-12-20): everything since the milestone 12 audit, 0.13 to 0.17.
+2. [Milestone 12 audit (2026-12-13)](#milestone-12-audit-2026-12-13): everything since the milestone 10 audit, plus every trust boundary checked again.
+3. [Milestone 10 audit (2026-12-12)](#minirmm-security-audit-milestone-10): the whole code base, read package by package.
+
+## Audit 3: before the public release (2026-12-20)
+
+Audit of commit `f9f2f2d` (0.17.0-alpha.1) plus the fix below, done 2026-12-20 before the code goes public.
+- **Changes since the milestone 12 audit:** the Windows agent and installer (0.13), device monitoring with ping and SNMP (0.14), the remote console (0.15), host health, inventory and saved scripts (0.16), the reworked dashboard, several trusted release keys, and the GitHub workflows that build and sign releases (0.17). About 15,000 lines in 188 files.
+- **Method:** the new trust boundaries were read closely: browser → console and scripts, agent → server (health, inventory, console), server → agent (console, scripts, Windows updates), release source → agents (several keys, CI signing), installer → Windows host. The rest was checked for routes, escaping and SQL. Small tests were written where behaviour needed proving. No external scanners or network services were used.
+
+### Summary
+
+| # | Severity | Finding | State |
+|---|---|---|---|
+| H1 | Low | Names in an agent's health and hardware reports (disk mounts, file systems, SMART and hardware fields) had no length limit. Each mount also becomes a stored graph, so a misbehaving agent could grow the database by about a megabyte a minute | Fixed |
+| H2 | Info (deployment) | Until the repository is public, GitHub Free gives the `release` environment no required reviewer: pushing any `v*` tag would sign and publish a release without approval | Open: set Required reviewers right after going public |
+| H3 | Info (deployment) | Private keys on the server: the backup encryption key (G3, still open) and copies of the public-release and backup release keys, kept on the admin's request | Open: the admin's to move |
+| H4 | Info (design) | Trusting the GitHub signing key means a release from GitHub can run on every host. The controls are the maintainer's 2FA, the approval step (H2), tag rules and build provenance | Accepted |
+
+No High or Medium findings.
+
+### H1 (Low, fixed): no length limit on names in agent reports
+
+**What:** the server kept at most 32 disks and 50 failed services, and cut service names to 200 bytes, but disk mounts, file system names, the SMART report's fields and the inventory's hardware fields were kept at whatever length the agent sent. Every mount also becomes the name of a stored graph (`disk:<mount>`), one row per 15-minute slot.
+
+**Impact:** an agent (or someone with its key and token) could send 32 mounts of ~30 KB each on every check-in, and change them each time, adding roughly a megabyte a minute to the database and long strings to pages. Text is always escaped, so this was size only.
+
+**Fix:** `store.saveHealthTx` drops disks whose mount is empty or longer than 200 bytes, cuts file system names to 32 bytes and every SMART field to 200 (notes and errors to 500), on a character boundary; `SaveInventory` cuts the hardware fields to 200 bytes and keeps at most 64 disks. The agent's own message isn't changed. Test: `TestAgentReportsClipped` (fails without the fix).
+
+### H2 (Info, deployment): no approval step while the repository is private
+
+GitHub Free offers required reviewers on environments only for public repositories. Until MiniRMM-Open is public, the `release` environment limits signing to `v*` tags but doesn't wait for approval. Only the maintainer and the repository's deploy key can push tags, and nothing pushes tags automatically. **Do:** right after making the repository public, set Required reviewers on the `release` environment and turn on the tag ruleset (both in `docs/public-release.md`).
+
+### Checked, no change needed
+
+- **Remote console, server:**
+  - Opening one needs the session, the CSRF token and a fresh authenticator code (one use, with the login's rate limit).
+  - The terminal page carries a one-time ticket for that login session only, valid for a minute. The WebSocket needs the session cookie (SameSite=Strict), an `https` Origin equal to the host, and the ticket.
+  - The agent connects with a single-use 256-bit token, only for its own session. Comparisons are constant-time.
+  - At most 10 sessions at once; idle and total time limits; messages limited to 64 KiB; panics end only that session.
+  - Recordings are 0600 in a 0700 folder, named by the session ID from the database, and each download is audited.
+- **Remote console, agent:**
+  - Runs only if the host's config says `on`, or `auto` while the server allows all hosts. `off` stops it even when the server is compromised.
+  - The session ID is checked against `[A-Za-z0-9_-]{8,64}`. The size is clamped. The server's time limit can only shorten the host's own. Admin names are stripped of control characters before they reach the terminal or the log.
+  - The connection goes only to the server the agent is enrolled with, and redirects are refused.
+- **Saved scripts:**
+  - Each run needs a fresh authenticator code. The body run is the one saved at that moment, and its SHA-256 is audited.
+  - The agent checks its own switch, the language and the size again.
+  - Scripts are written to the state folder, 0700 on Linux. On Windows that folder has a protected ACL (SYSTEM and Administrators only), and a folder planted there by another user is refused. So no local user can swap a script between writing and running it.
+- **Windows agent:**
+  - Update IDs are checked as GUIDs and handed to PowerShell in a file, with the scripts run by `-File` from the private folder: no server text becomes PowerShell code.
+  - The service binary lives in Program Files. Self-update moves the running binary aside and restores it on failure.
+  - `install.ps1` pins the server's key with `curl.exe`, checks SHA256SUMS, tests its ed25519 code against RFC 8032 vectors, then checks the manifest against any trusted key. Size, hash and platform must all match. The enrollment token goes in an environment variable, not on the command line.
+- **Devices:**
+  - SNMP communities and v3 passwords are sealed per device and field and never sent back to the browser.
+  - The server never sends SNMP SET (a test checks this).
+  - Ping uses ICMP sockets, not a command line.
+  - Each check runs with panic recovery, and the number of checks running at once is limited.
+- **Health and inventory:**
+  - Request bodies are capped (1 MiB; inventory 4 MiB).
+  - Software lists are capped and validated.
+  - The software search uses bound parameters with LIKE escaping.
+- **Several release keys:**
+  - At most 8 keys, and every key must parse.
+  - A malformed manifest stops the check at once rather than trying the next key. An agent's own `Verify` for one key is unchanged, so older agents keep working.
+  - The installers loop over the same list.
+- **GitHub workflows:**
+  - Every action is pinned to a full commit.
+  - No `${{ }}` inside `run:` scripts, and checkout doesn't keep credentials.
+  - Only the sign job, in the `release` environment, sees `RELEASE_KEY`. It is written to a 0600 temporary file and removed on exit. Tests run in the build job without it.
+  - Only the publish job can write to the repository, and every job is limited to the real repository.
+  - `internal/citest` enforces all of this.
+- **Admin web:**
+  - Every new route is behind the session and CSRF check, and every new GET route only reads.
+  - The hosts list's refresh inserts only same-origin HTML that the server rendered.
+  - No inline scripts or styles (a test checks this). The terminal pages allow inline styles only for xterm.js.
+  - The footer's source link is used only if it starts with `https://`.
+- **Live install:**
+  - `server.yaml` 0640 root:minirmm; `secret.key` 0600; database 0640.
+  - `pki/`, `backups/` and `recordings/` 0700; `releases/` 0750.
+  - The release keys are 0600 root, in a 0700 folder outside the repository.
+
+### Not covered
+
+- **Dependency scanning:** `govulncheck` needs network access. This build uses go1.26.0; build releases with the newest Go 1.26 patch release, and consider adding `govulncheck` to the test workflow.
+- **Windows:** `install.ps1` with several keys hasn't been run on Windows yet (planned on a throwaway clone).
+- **Live testing:** no attacks were tried against a running server; this was a code review with tests.
 
 ## Milestone 12 audit (2026-12-13)
 

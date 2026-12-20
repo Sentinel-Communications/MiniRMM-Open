@@ -67,7 +67,7 @@ MiniRMM is a self-hosted tool for monitoring and patching the machines in a smal
 **Security**
 - TOTP for every admin, with recovery codes. One-time setup links, CSRF protection, a strict content security policy and an audit log with CSV export.
 - Secrets encrypted at rest. Encrypted backups (age format) on a nightly timer.
-- Two full security audits so far: [docs/security-audit.md](docs/security-audit.md).
+- Three security audits so far, the latest before the public release: [docs/security-audit.md](docs/security-audit.md).
 
 The dashboard works on phones and tablets.
 

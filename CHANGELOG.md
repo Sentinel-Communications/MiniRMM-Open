@@ -11,6 +11,7 @@ The first version published as open source, under the AGPL-3.0.
 - The dashboard footer links to the source code of the running version (AGPL section 13). `make SOURCE_URL=…` points it at a fork.
 - The Go module path is now `github.com/sentinel-communications/minirmm-open`.
 - `make export-public` exports a tree with a check for private details; `make licenses` writes `THIRD_PARTY_LICENSES`.
+- Security audit 3 (see docs/security-audit.md): the server now limits the length of names in agents' health and hardware reports.
 - Fixed: tests depended on the operating system of the machine running them, and one failed when it ran across a quarter hour.
 
 **Upgrading from 0.16:** agents on 0.16 trust only the key their release was signed with. Update them to this version, signed with that key, before installing any release signed with another key.

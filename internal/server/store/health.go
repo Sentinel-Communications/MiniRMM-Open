@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sentinel-communications/minirmm-open/internal/api"
 )
@@ -32,33 +34,61 @@ func pct(total, avail int64) float64 {
 
 const maxFailed = 50
 
+// maxName is the longest name (a mount, disk model, service) kept from an
+// agent's report.
+const maxName = 200
+
+// clipTo cuts s to at most n bytes, on a character boundary.
+func clipTo(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	s = s[:n]
+	for len(s) > 0 && !utf8.ValidString(s) {
+		s = s[:len(s)-1]
+	}
+	return s
+}
+
 // saveHealthTx keeps the health facts of agents that report them (0.16 and
 // later) and adds load, memory and disks to the history.
 func saveHealthTx(ctx context.Context, tx *sql.Tx, agentID string, f api.Facts, now time.Time) error {
 	if f.CPUs == 0 && f.Disks == nil {
 		return nil // an older agent
 	}
-	disks := f.Disks
-	if len(disks) > 32 {
-		disks = disks[:32]
+	// Every name here becomes stored text, and each mount a graph of its
+	// own: keep them short, so a misbehaving agent can't fill the database.
+	var disks []api.DiskUse
+	for _, d := range f.Disks {
+		if len(disks) == 32 {
+			break
+		}
+		if d.Mount == "" || len(d.Mount) > maxName {
+			continue
+		}
+		d.FS = clipTo(d.FS, 32)
+		disks = append(disks, d)
 	}
 	failed := f.FailedServices
 	if len(failed) > maxFailed {
 		failed = failed[:maxFailed]
 	}
+	failed = slices.Clone(failed)
 	for i := range failed {
-		if len(failed[i]) > 200 {
-			failed[i] = failed[i][:200]
-		}
+		failed[i] = clipTo(failed[i], maxName)
 	}
 	db, _ := json.Marshal(nonNilDisks(disks))
 	fb, _ := json.Marshal(nonNil(failed))
 	smart := ""
 	if f.SMART != nil {
-		if len(f.SMART.Disks) > 32 {
-			f.SMART.Disks = f.SMART.Disks[:32]
+		sm := *f.SMART
+		sm.Disks = slices.Clone(sm.Disks[:min(len(sm.Disks), 32)])
+		sm.Error = clipTo(sm.Error, 500)
+		for i := range sm.Disks {
+			d := &sm.Disks[i]
+			d.Device, d.Model, d.Serial, d.Note = clipTo(d.Device, maxName), clipTo(d.Model, maxName), clipTo(d.Serial, maxName), clipTo(d.Note, 500)
 		}
-		b, _ := json.Marshal(f.SMART)
+		b, _ := json.Marshal(sm)
 		smart = string(b)
 	}
 	known := 0
