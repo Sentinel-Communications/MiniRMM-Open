@@ -15,8 +15,8 @@ Audit of commit `f9f2f2d` (0.17.0-alpha.1) plus the fix below, done 2026-12-20 b
 | # | Severity | Finding | State |
 |---|---|---|---|
 | H1 | Low | Names in an agent's health and hardware reports (disk mounts, file systems, SMART and hardware fields) had no length limit. Each mount also becomes a stored graph, so a misbehaving agent could grow the database by about a megabyte a minute | Fixed |
-| H2 | Info (deployment) | Until the repository is public, GitHub Free gives the `release` environment no required reviewer: pushing any `v*` tag would sign and publish a release without approval | Open: set Required reviewers right after going public |
-| H3 | Info (deployment) | Private keys on the server: the backup encryption key (G3, still open) and copies of the public-release and backup release keys, kept on the admin's request | Open: the admin's to move |
+| H2 | Info (deployment) | Signing a release should wait for a maintainer's approval. GitHub offers required reviewers on environments only for public repositories, so the `release` environment had none while the repository was private | Maintainer's setting: Required reviewers on `release` |
+| H3 | Info (deployment) | Private keys belong off the MiniRMM server: the backup encryption key (G3) and any release signing key | Advice for every install |
 | H4 | Info (design) | Trusting the GitHub signing key means a release from GitHub can run on every host. The controls are the maintainer's 2FA, the approval step (H2), tag rules and build provenance | Accepted |
 
 No High or Medium findings.
@@ -29,9 +29,9 @@ No High or Medium findings.
 
 **Fix:** `store.saveHealthTx` drops disks whose mount is empty or longer than 200 bytes, cuts file system names to 32 bytes and every SMART field to 200 (notes and errors to 500), on a character boundary; `SaveInventory` cuts the hardware fields to 200 bytes and keeps at most 64 disks. The agent's own message isn't changed. Test: `TestAgentReportsClipped` (fails without the fix).
 
-### H2 (Info, deployment): no approval step while the repository is private
+### H2 (Info, deployment): approval before signing
 
-GitHub Free offers required reviewers on environments only for public repositories. Until MiniRMM-Open is public, the `release` environment limits signing to `v*` tags but doesn't wait for approval. Only the maintainer and the repository's deploy key can push tags, and nothing pushes tags automatically. **Do:** right after making the repository public, set Required reviewers on the `release` environment and turn on the tag ruleset (both in `docs/public-release.md`).
+Releases are signed in the `release` environment, which holds the signing key, and only for `v*` tags. It should also wait for a maintainer's approval: set Required reviewers on it. GitHub offers that on environments only for public repositories, so it couldn't be set while MiniRMM-Open was private. Keep the tag ruleset on too, so that only maintainers can create `v*` tags.
 
 ### Checked, no change needed
 
@@ -102,7 +102,7 @@ Severity as before. **High:** an attacker gains control or secrets they should n
 |---|---|---|---|
 | G1 | Low | The release precheck downloaded and parsed repository data as root, outside apt's `_apt` sandbox | Fixed |
 | G2 | Low | Text in a release upgrade's log could turn a failed upgrade into "needs recheck", which drops the failure alert and lets the snapshot be deleted after 7 days | Fixed |
-| G3 | Info (deployment) | The backup secret key is still on the server (`/root/minirmm-backup-key.txt`) | Open: the admin's to move |
+| G3 | Info (deployment) | The backup secret key belongs off the server | Advice for every install |
 
 No High or Medium findings. Everything else checked is listed under "Checked, no change needed".
 
@@ -129,9 +129,9 @@ No High or Medium findings. Everything else checked is listed under "Checked, no
 - **Fix:** only the agent's own summary, the last line before the report line, can mark a recheck.
 - **Test:** in `TestReleaseUpgradeFailure` the failing step prints a `needs recheck:` line. The test expects "failed", and it fails on the old code (checked).
 
-### G3 (Info, deployment): the backup secret key is on the server
+### G3 (Info, deployment): the backup secret key belongs off the server
 
-`/root/minirmm-backup-key.txt` (0600 root) is the private half of the backup recipient. Backups are encrypted so that someone who takes this server cannot read them, which only holds once this key lives somewhere else. Move it off the machine (a password manager or offline storage), check that a backup still decrypts with it there, then delete it here.
+The secret half of the backup recipient (from `minirmm-server backup keygen`) must not stay on the server. Backups are encrypted so that someone who takes the server cannot read them, which only holds once this key lives somewhere else. Keep it in a password manager or offline storage, check that a backup decrypts with it there, and delete every copy on the server. The same goes for release signing keys: they belong in the build system's secret store and offline storage, never on a MiniRMM server.
 
 ### Checked, no change needed
 
@@ -177,7 +177,7 @@ No High or Medium findings. Everything else checked is listed under "Checked, no
 ### Not covered
 
 - **Dependency scanning:** `govulncheck` and a vulnerability database need network access, which this audit did not use. Run `govulncheck ./...` where it is allowed, and build with the newest Go 1.26 patch release (this build is go1.26.0).
-- **Real hosts:** real Debian and Ubuntu upgrades on hosts (planned on testdeb12 and testubnt22), real Discord and other webhook receivers, and real Proxmox clusters.
+- **Real hosts:** real Debian and Ubuntu upgrades on hosts (planned on throwaway test machines), real Discord and other webhook receivers, and real Proxmox clusters.
 - **Load:** denial of service beyond the earlier cases.
 
 ---
