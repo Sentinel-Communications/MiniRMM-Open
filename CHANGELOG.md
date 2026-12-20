@@ -2,7 +2,15 @@
 
 Each version's section is also its release notes on GitHub. MiniRMM is alpha software: any version may change settings, the database or the agent protocol. The server upgrades its own database, and agents too old for the server are told to update.
 
-## 0.17.0-alpha.2 (unreleased)
+## 0.18.0 (2026-12-20)
+
+The first release built, signed and published on GitHub. MiniRMM is still young software with one main user: take backups, and read [SECURITY.md](https://github.com/Sentinel-Communications/MiniRMM-Open/blob/main/SECURITY.md) and the [security audits](https://github.com/Sentinel-Communications/MiniRMM-Open/blob/main/docs/security-audit.md).
+
+**Install:** download `install-server.sh` (any Debian 12/13 or Ubuntu 24.04/26.04 machine) or `proxmox-lxc.sh` (on a Proxmox VE node) below, read it, and run it as root. Both check this release's signature before using anything from it.
+
+**Upgrading from 0.17:** import the new agents (the server's GitHub fetch, or `release import`) and roll them out. Agents on 0.16 or older must update to 0.17.0-alpha.1 first: they don't trust this release's key yet.
+
+New since 0.17.0-alpha.1:
 
 - **One-line server installer:** `install-server.sh` downloads a release, checks its signature, asks once for the server's names and addresses, and starts the server with a setup link for the first admin. Run again, it upgrades with a backup first.
 - **Proxmox container script:** `proxmox-lxc.sh` creates an unprivileged Debian 13 container on a Proxmox node and installs the server in it.
@@ -12,7 +20,7 @@ Each version's section is also its release notes on GitHub. MiniRMM is alpha sof
 
 ## 0.17.0-alpha.1 (2026-12-20)
 
-The first version published as open source, under the AGPL-3.0.
+The first version whose source was published, under the AGPL-3.0. It was not released on GitHub.
 
 - **Several trusted release keys.** Agents, the server and both installers accept a release signed by any of up to 8 keys. That makes room for releases signed on GitHub and a backup key, next to your own. `release_pubkey` in `server.yaml` takes a list.
 - **Signed releases from GitHub Actions:** each release is built and tested on GitHub, waits for the maintainer's approval, is signed and published with SHA256SUMS and build provenance.

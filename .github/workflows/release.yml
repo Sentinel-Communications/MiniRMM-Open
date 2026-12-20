@@ -75,6 +75,10 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: make dist VERSION="$VERSION" RELEASE_PUB="$RELEASE_PUB" SIGNED=1
       - name: Build attestations
+        # GitHub makes attestations for private repositories only on
+        # Enterprise plans: a release made while the repository is private
+        # has none.
+        if: ${{ !github.event.repository.private }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
@@ -159,6 +163,7 @@ jobs:
       - name: Release notes
         env:
           VERSION: ${{ needs.build.outputs.version }}
+          PRIVATE: ${{ github.event.repository.private }}
         run: |
           # The CHANGELOG.md section headed "## <version>" or "## [<version>]".
           awk -v v="$VERSION" '
@@ -168,7 +173,11 @@ jobs:
           if [ ! -s notes.md ]; then
             echo "MiniRMM $VERSION. See CHANGELOG.md." > notes.md
           fi
-          printf '\n---\nVerify a download: `sha256sum -c SHA256SUMS`, and `gh attestation verify FILE --repo %s` for its build provenance. Agents also check the release signature themselves before installing.\n' "$GITHUB_REPOSITORY" >> notes.md
+          printf '\n---\nVerify a download: `sha256sum -c SHA256SUMS`, and `minirmm-release verify-sums -pub release-public.pub SHA256SUMS` for its signature (the key is `deploy/release-public.pub` in the repository).' >> notes.md
+          if [ "$PRIVATE" != true ]; then
+            printf ' Build provenance: `gh attestation verify FILE --repo %s`.' "$GITHUB_REPOSITORY" >> notes.md
+          fi
+          printf ' Agents also check the release signature themselves before installing.\n' >> notes.md
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
