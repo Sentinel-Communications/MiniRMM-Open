@@ -2,6 +2,12 @@
 
 Each version's section is also its release notes on GitHub. MiniRMM is alpha software: any version may change settings, the database or the agent protocol. The server upgrades its own database, and agents too old for the server are told to update.
 
+## 0.18.2 (2026-12-20)
+
+**Upgrading:** run this release's `install-server.sh` on the server once (it takes a backup first); that also sets up upgrades from the dashboard for the releases after it. Then roll the new agents out.
+
+- **Upgrade the server from the dashboard.** The daily GitHub check now also notes new server releases, and Updates › Agent updates offers to upgrade, with an authenticator code. The server only asks: a root-side service (`minirmm-upgrade.path` and `.service`, set up by `install-server.sh`) checks the release's signature, refuses anything not newer, takes a backup and upgrades. See docs/install.md, Installing the server. To set it up, upgrade to this release with `install-server.sh` once.
+
 ## 0.18.1 (2026-12-20)
 
 **Upgrading from 0.18.0:** run the new `install-server.sh` on the server (it keeps your settings and takes a backup first), then roll the new agents out. The server-side block works as soon as the server is upgraded; the agent on the server's machine adds its own once it's updated.

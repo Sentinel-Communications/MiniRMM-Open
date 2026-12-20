@@ -225,7 +225,8 @@ func (s *Server) handleUpdates(w http.ResponseWriter, r *http.Request) {
 		Active   *store.Run
 		Next     time.Time
 		GitHub   githubSettings
-	}{pg, rows, versions, outdated, s.cfg.ReleasePubKey != "", pol, days, groups, active, next, gh})
+		Server   serverUpgrade
+	}{pg, rows, versions, outdated, s.cfg.ReleasePubKey != "", pol, days, groups, active, next, gh, s.serverUpgrade(ctx)})
 }
 
 // handleUploadRelease: POST /updates/upload (multipart: binary, manifest,

@@ -44,7 +44,8 @@ func arch(t *testing.T) string {
 
 // fakeRelease writes a release to a new folder: a pretend server that
 // prints its version, agents, installers and a SHA256SUMS signed with key.
-func fakeRelease(t *testing.T, version string, key ed25519.PrivateKey) string {
+// extra files (such as install-server.sh) are added and listed in SHA256SUMS.
+func fakeRelease(t *testing.T, version string, key ed25519.PrivateKey, extra ...map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
 	files := map[string]string{
@@ -58,9 +59,16 @@ func fakeRelease(t *testing.T, version string, key ed25519.PrivateKey) string {
 		files[a+".manifest.json"] = string(man)
 		files[a+".sig"] = string(release.Sign(key, man))
 	}
+	listed := []string{"minirmm-server-linux-" + arch(t), "install.sh", "install.ps1",
+		"minirmm-agent-linux-amd64", "minirmm-agent-linux-arm64", "minirmm-agent-windows-amd64.exe"}
+	for _, x := range extra {
+		for name, body := range x {
+			files[name] = body
+			listed = append(listed, name)
+		}
+	}
 	var sums strings.Builder
-	for _, name := range []string{"minirmm-server-linux-" + arch(t), "install.sh", "install.ps1",
-		"minirmm-agent-linux-amd64", "minirmm-agent-linux-arm64", "minirmm-agent-windows-amd64.exe"} {
+	for _, name := range listed {
 		sum := sha256.Sum256([]byte(files[name]))
 		fmt.Fprintf(&sums, "%s  %s\n", hex.EncodeToString(sum[:]), name)
 	}
@@ -155,6 +163,10 @@ func TestServerInstaller(t *testing.T) {
 			t.Errorf("commands lack %q:\n%s", w, cmds)
 		}
 	}
+	// A release without its install-server.sh: no upgrades from the dashboard.
+	if !strings.Contains(out, "upgrades from the dashboard need") || strings.Contains(string(cmds), "minirmm-upgrade") {
+		t.Errorf("dashboard upgrades set up without a helper:\n%s", out)
+	}
 	if strings.Contains(string(cmds), "minirmm-backup.timer") {
 		t.Error("backup timer enabled without a backup key")
 	}
@@ -240,4 +252,111 @@ func TestServerInstallerRefuses(t *testing.T) {
 func sha(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
+}
+
+func readFile(t *testing.T, p string) string {
+	t.Helper()
+	b, _ := os.ReadFile(p)
+	return string(b)
+}
+
+// An upgrade asked for in the dashboard: the root-owned copy of the
+// installer reads the version the server wrote, and only upgrades to a
+// newer, signed release.
+func TestUpgradeFromDashboard(t *testing.T) {
+	needOpenSSL(t)
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	sh := script(t, "install-server.sh", pub)
+	shBody := readFile(t, sh)
+	rel := fakeRelease(t, "1.2.3", priv, map[string]string{"install-server.sh": shBody})
+	root := t.TempDir()
+	if out, err := runInstaller(t, sh, root, "--yes", "--force", "--base-url", "file://"+rel, "--ip", "192.0.2.10"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	helper := filepath.Join(root, "usr/local/lib/minirmm/install-server.sh")
+	if readFile(t, helper) != shBody {
+		t.Fatal("the release's install-server.sh was not kept for dashboard upgrades")
+	}
+	for _, u := range []string{"minirmm-upgrade.path", "minirmm-upgrade.service"} {
+		if readFile(t, filepath.Join(root, "etc/systemd/system", u)) != readFile(t, "../../deploy/systemd/"+u) {
+			t.Errorf("%s differs from deploy/systemd/%s", u, u)
+		}
+	}
+	if !strings.Contains(readFile(t, filepath.Join(root, "commands.log")), "systemctl enable --now minirmm-upgrade.path") {
+		t.Error("the upgrade path unit was not enabled")
+	}
+	req := filepath.Join(root, "var/lib/minirmm/upgrade-request")
+	statusFile := filepath.Join(root, "var/lib/minirmm-upgrade/status")
+	conf := filepath.Join(root, "etc/minirmm/server.yaml")
+	rel2 := fakeRelease(t, "1.2.4", priv, map[string]string{"install-server.sh": shBody + "# 1.2.4\n"})
+	ask := func(what string) (string, string) {
+		t.Helper()
+		if what != "" {
+			if err := os.WriteFile(req, []byte(what), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out, _ := runInstaller(t, helper, root, "--from-dashboard", "--base-url", "file://"+rel2)
+		if _, err := os.Lstat(req); err == nil {
+			t.Errorf("%q: the request was left behind", what)
+		}
+		return readFile(t, statusFile), out
+	}
+	server := func() string { return readFile(t, filepath.Join(root, "usr/local/bin/minirmm-server")) }
+
+	// Nothing asked: nothing done.
+	if st, out := ask(""); st != "" || out != "" {
+		t.Errorf("no request: %q %q", st, out)
+	}
+	for _, c := range []struct{ req, want string }{
+		{"1.2.3\n", "1.2.3 is not newer than the installed 1.2.3"},
+		{"1.2.2", "not newer"},
+		{"1.2.4; rm -rf /", "not a version number"},
+		{"../../x", "not a version number"},
+		{"1.2.4\n", "no encrypted backup is configured"}, // never --no-backup from the dashboard
+	} {
+		if st, out := ask(c.req); !strings.Contains(st, "state=failed") || !strings.Contains(st, c.want) {
+			t.Errorf("%q: status %q\n%s", c.req, st, out)
+		}
+		if !strings.Contains(server(), "1.2.3") {
+			t.Fatalf("%q changed the server", c.req)
+		}
+	}
+	// A request that is a link (to a file root can read) is refused unread.
+	secret := filepath.Join(t.TempDir(), "secret")
+	os.WriteFile(secret, []byte("1.2.4"), 0o600)
+	if err := os.Symlink(secret, req); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := ask(""); !strings.Contains(st, "not a plain file") {
+		t.Errorf("symlink: %q", st)
+	}
+	if readFile(t, secret) != "1.2.4" {
+		t.Error("the link's target was touched")
+	}
+	// With backups set up, it upgrades.
+	if err := os.WriteFile(conf, []byte(readFile(t, conf)+"backup_recipient: age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	st, out := ask("1.2.4\n")
+	if !strings.Contains(st, "state=ok") || !strings.Contains(st, "version=1.2.4") || !strings.Contains(st, "upgraded from 1.2.3 to 1.2.4") {
+		t.Errorf("upgrade: status %q\n%s", st, out)
+	}
+	if !strings.Contains(server(), "1.2.4") {
+		t.Error("server not upgraded")
+	}
+	if !strings.HasSuffix(readFile(t, helper), "# 1.2.4\n") {
+		t.Error("the helper was not replaced by the new release's")
+	}
+	cmds := readFile(t, filepath.Join(root, "commands.log"))
+	if !strings.Contains(cmds, "backup -config") || !strings.Contains(cmds, "systemctl restart minirmm-server") {
+		t.Errorf("commands:\n%s", cmds)
+	}
+	// A release whose server isn't the version asked for is refused.
+	rel3 := fakeRelease(t, "1.2.4", priv)
+	os.WriteFile(req, []byte("1.2.9"), 0o600)
+	runInstaller(t, helper, root, "--from-dashboard", "--base-url", "file://"+rel3)
+	if st := readFile(t, statusFile); !strings.Contains(st, "holds server 1.2.4") {
+		t.Errorf("mismatched release: %q", st)
+	}
 }

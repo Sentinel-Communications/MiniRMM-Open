@@ -32,6 +32,10 @@ type githubSettings struct {
 	CheckedAt time.Time `json:"checked_at"`
 	Result    string    `json:"result"`
 	Failed    bool      `json:"failed"`
+	// ServerLatest is the newest server release seen on the last check
+	// that can be installed from the dashboard (it has a signed
+	// SHA256SUMS and its install-server.sh).
+	ServerLatest string `json:"server_latest,omitempty"`
 }
 
 var (
@@ -124,7 +128,7 @@ func (s *Server) FetchGitHub(ctx context.Context) (string, error) {
 	if !repoRE.MatchString(g.Repo) {
 		return "", errors.New("set the GitHub repository (owner/name) first")
 	}
-	msg, ferr := s.fetchGitHub(ctx, g)
+	msg, ferr := s.fetchGitHub(ctx, &g)
 	g.CheckedAt, g.Result, g.Failed = time.Now(), msg, ferr != nil
 	if ferr != nil {
 		g.Result = ferr.Error()
@@ -138,7 +142,7 @@ func (s *Server) FetchGitHub(ctx context.Context) (string, error) {
 	return g.Result, ferr
 }
 
-func (s *Server) fetchGitHub(ctx context.Context, g githubSettings) (string, error) {
+func (s *Server) fetchGitHub(ctx context.Context, g *githubSettings) (string, error) {
 	if s.cfg.ReleasePubKey == "" {
 		return "", errors.New("no release key: set release_pubkey in server.yaml")
 	}
@@ -148,6 +152,7 @@ func (s *Server) fetchGitHub(ctx context.Context, g githubSettings) (string, err
 		return "", err
 	}
 	var added, already []string
+	g.ServerLatest = ""
 	for _, rel := range rels {
 		if rel.Draft || rel.Prerelease {
 			continue
@@ -155,6 +160,9 @@ func (s *Server) fetchGitHub(ctx context.Context, g githubSettings) (string, err
 		assets := map[string]ghAsset{}
 		for _, a := range rel.Assets {
 			assets[a.Name] = a
+		}
+		if v := strings.TrimPrefix(rel.TagName, "v"); serverInstallable(v, assets) && release.Compare(v, g.ServerLatest) > 0 {
+			g.ServerLatest = v
 		}
 		for _, pl := range release.Platforms {
 			base := release.BinaryName(pl)
@@ -192,10 +200,30 @@ func (s *Server) fetchGitHub(ctx context.Context, g githubSettings) (string, err
 			_ = s.st.Audit(ctx, "system", "release.import", "", fmt.Sprintf("version=%s platform=%s source=github repo=%s", r.Version, r.Platform, g.Repo), "")
 		}
 	}
-	if len(added) == 0 {
-		return fmt.Sprintf("nothing new (%d release%s checked)", len(rels), plural(len(rels))), nil
+	server := ""
+	if g.ServerLatest != "" && release.Compare(g.ServerLatest, Version) > 0 {
+		server = "; server " + g.ServerLatest + " is available"
 	}
-	return "imported " + strings.Join(added, ", "), nil
+	if len(added) == 0 {
+		return fmt.Sprintf("nothing new (%d release%s checked)", len(rels), plural(len(rels))) + server, nil
+	}
+	return "imported " + strings.Join(added, ", ") + server, nil
+}
+
+// serverInstallable: a plain release version with what an upgrade from the
+// dashboard downloads.
+func serverInstallable(v string, assets map[string]ghAsset) bool {
+	if !releaseVersion.MatchString(v) || strings.Contains(v, "-") {
+		return false
+	}
+	for _, n := range []string{"SHA256SUMS", "SHA256SUMS.sig", "install-server.sh"} {
+		if _, ok := assets[n]; !ok {
+			return false
+		}
+	}
+	_, a := assets["minirmm-server-linux-amd64"]
+	_, b := assets["minirmm-server-linux-arm64"]
+	return a || b
 }
 
 func (s *Server) ghBytes(ctx context.Context, u string, limit int64) ([]byte, error) {

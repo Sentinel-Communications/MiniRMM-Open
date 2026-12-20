@@ -4,6 +4,28 @@
 <p class="intro">Agents update themselves through signed <code>update-agent</code> jobs. Each agent checks the release signature with the key built into it, refuses older versions, and keeps its previous binary: if the new one does not check in within 5 minutes, the previous one is restored. Per host (host page, or select hosts on Hosts and pick "Update agent"), all at once, or as a rollout under the update policy below: a canary first, a soak, the other guests in batches, then the Proxmox node agents one at a time. The MiniRMM server's own agent is never part of a rollout: update it by hand.</p>
 {{if not .KeySet}}<p class="warn">No release key: this server was built without one and <code>release_pubkey</code> is not set in server.yaml, so no release can be imported.</p>{{end}}
 
+<section class="card" id="server">
+  <h2>MiniRMM server</h2>
+  {{with .Server}}
+  <p>This server runs {{.Current}}.{{if .Newer}} <strong>MiniRMM {{.Latest}} is available on GitHub.</strong>{{else if .Latest}} It is up to date with GitHub.{{end}}</p>
+  {{if .Pending}}<p class="small">Upgrade to {{.Pending}} asked for: waiting for the server's upgrade service to start it.</p>{{end}}
+  {{with .Status}}<p class="small">Last upgrade from the dashboard{{if .Version}} ({{.Version}}){{end}}, {{date .Time}}: <span class="{{if eq .State "failed"}}warn{{end}}">{{if eq .State "ok"}}done{{else if eq .State "running"}}running{{else}}failed{{end}}: {{.Message}}</span></p>{{end}}
+  {{if and .Newer .Available (not .Pending)}}
+  <p class="muted small">The upgrade runs on the server as root, apart from the dashboard: it downloads {{.Latest}} from GitHub, checks its signature against the release keys installed with this server, takes an encrypted backup (it stops if backups aren't set up), replaces the server and restarts it, then imports the new agents. The dashboard is away for a minute. Agents are not updated: roll them out below afterwards.</p>
+  <form method="post" action="/updates/server" data-confirm="Upgrade the MiniRMM server from {{.Current}} to {{.Latest}}? It restarts.">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <input type="hidden" name="version" value="{{.Latest}}">
+    <label>Authenticator code <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required></label>
+    <button type="submit">Upgrade the server to {{.Latest}}</button>
+  </form>
+  {{else if and .Newer (not .Available)}}
+  <p class="muted small">Upgrades from the dashboard aren't set up here. Run the release's <code>install-server.sh</code> on the server once (0.18.2 or later sets them up), or upgrade by hand with it.</p>
+  {{else if not .Latest}}
+  <p class="muted small">Turn on the GitHub check below to hear of new server versions.</p>
+  {{end}}
+  {{end}}
+</section>
+
 <section class="card">
   <div class="head">
     <h2>Agents by version</h2>
@@ -88,7 +110,7 @@
 </section>
 <section class="card">
   <h2>Fetch releases from GitHub</h2>
-  <p class="muted small">Off by default. When on, the server checks the repository's latest releases once a day and imports agent builds it does not have. Each build's signature is checked against the release key before it is stored, exactly as for an upload. Importing a release does not update any agent.</p>
+  <p class="muted small">Off by default. When on, the server checks the repository's latest releases once a day, imports agent builds it does not have, and notes new server versions (above). Each build's signature is checked against the release key before it is stored, exactly as for an upload. Importing a release does not update any agent.</p>
   {{with .GitHub}}{{if not .CheckedAt.IsZero}}<p class="small">Last check {{date .CheckedAt}}: <span class="{{if .Failed}}warn{{end}}">{{.Result}}</span></p>{{end}}{{end}}
   <form method="post" action="/updates/github">
     <input type="hidden" name="csrf" value="{{.CSRF}}">

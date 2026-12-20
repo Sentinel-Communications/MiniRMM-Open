@@ -105,3 +105,10 @@ func SetOwnMachineID(id string) func() {
 	ownMachineID = func() string { return id }
 	return func() { ownMachineID = old }
 }
+
+// SetUpgradeStatusDir moves the root side's status folder for a test.
+func SetUpgradeStatusDir(d string) func() {
+	old := UpgradeStatusDir
+	UpgradeStatusDir = d
+	return func() { UpgradeStatusDir = old }
+}

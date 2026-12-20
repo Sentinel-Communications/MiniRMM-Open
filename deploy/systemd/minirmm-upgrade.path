@@ -1,0 +1,11 @@
+[Unit]
+Description=MiniRMM server upgrades asked for in the dashboard
+Documentation=https://github.com/Sentinel-Communications/MiniRMM-Open
+
+# The server (user minirmm) writes the version an admin chose here; it can't
+# replace itself. minirmm-upgrade.service, run as root, does the upgrade.
+[Path]
+PathExists=/var/lib/minirmm/upgrade-request
+
+[Install]
+WantedBy=multi-user.target

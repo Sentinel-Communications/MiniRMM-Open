@@ -1,0 +1,15 @@
+[Unit]
+Description=MiniRMM server upgrade asked for in the dashboard
+Documentation=https://github.com/Sentinel-Communications/MiniRMM-Open
+
+# Runs the root-owned copy of install-server.sh that the last install left.
+# It takes only a version number from the request, downloads that release
+# from GitHub, checks its signature against the keys built into the script,
+# refuses anything not newer than the installed server, takes a backup and
+# upgrades. Progress goes to /var/lib/minirmm-upgrade/status (root's, which
+# the server can only read).
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /usr/local/lib/minirmm/install-server.sh --from-dashboard
+TimeoutStartSec=30min
+PrivateTmp=yes

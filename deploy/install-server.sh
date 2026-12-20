@@ -33,6 +33,8 @@
 #   --no-backup            upgrade without a backup when none is configured
 #   --no-start             install but don't start (first install only)
 #   --force                allow another OS, or reinstall the same version
+#   --from-dashboard       (used by minirmm-upgrade.service) upgrade to the
+#                          version an admin chose in the dashboard
 set -eu
 
 # The trusted release keys (base64 ed25519, comma-separated). Filled in by
@@ -47,14 +49,30 @@ CONF="$R/etc/minirmm/server.yaml"
 BIN="$R/usr/local/bin/minirmm-server"
 DATA="$R/var/lib/minirmm"
 UNITS="$R/etc/systemd/system"
+# Upgrades from the dashboard: the root-owned copy of this script that
+# minirmm-upgrade.service runs, the request the server writes, and the
+# status only root writes (the server reads it).
+HELPER="$R/usr/local/lib/minirmm/install-server.sh"
+REQUEST="$DATA/upgrade-request"
+STATUS_DIR="$R/var/lib/minirmm-upgrade"
 
 VERSION="" DIST="${DIST:-}" BASE_URL="" YES="" DNS="" IPS="" ADMIN_PORT=8443 AGENT_PORT=8444
-RECIPIENT="" NO_BACKUP="" NO_START="" FORCE=""
+RECIPIENT="" NO_BACKUP="" NO_START="" FORCE="" DASH="" DONE=""
 
 say() { printf '%s\n' "$*"; }
 die() {
 	printf 'install-server.sh: %s\n' "$*" >&2
+	if [ -n "$DASH" ] && [ -z "$DONE" ]; then
+		DONE=1
+		status failed "$*"
+	fi
 	exit 1
+}
+# status STATE MESSAGE: what the dashboard shows of an upgrade it asked for.
+status() {
+	[ -d "$STATUS_DIR" ] || return 0
+	printf 'state=%s\nversion=%s\ntime=%s\nmessage=%s\n' "$1" "$VERSION" "$(date +%s)" "$(printf '%s' "$2" | tr '\n' ' ')" >"$STATUS_DIR/status.new" &&
+		mv -f "$STATUS_DIR/status.new" "$STATUS_DIR/status"
 }
 usage() {
 	sed -n '2,/^set -eu/p' "$0" 2>/dev/null | sed '$d; s/^# \{0,1\}//' >&2 || true
@@ -75,11 +93,39 @@ while [ $# -gt 0 ]; do
 	--no-backup) NO_BACKUP=1 ;;
 	--no-start) NO_START=1 ;;
 	--force) FORCE=1 ;;
+	--from-dashboard) DASH=1 ;;
 	-h | --help) usage ;;
 	*) die "unknown option $1 (--help lists them)" ;;
 	esac
 	shift
 done
+
+# --- an upgrade asked for in the dashboard ---
+
+# The request is written by the server's (unprivileged) user, so it is read
+# as untrusted: a plain file, a version number and nothing else, newer than
+# the installed server. The release itself is checked like any other.
+if [ -n "$DASH" ]; then
+	[ -n "$R" ] || [ "$(id -u)" -eq 0 ] || die "run this as root"
+	if [ -L "$REQUEST" ]; then
+		rm -f "$REQUEST"
+		die "the upgrade request is not a plain file; ignored"
+	fi
+	[ -f "$REQUEST" ] || exit 0
+	VERSION=$(head -c 64 "$REQUEST" | tr -d ' \r\n')
+	rm -f "$REQUEST"
+	printf '%s' "$VERSION" | grep -Eq '^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$' || {
+		VERSION=""
+		die "the upgrade request is not a version number"
+	}
+	YES=1 NO_BACKUP="" NO_START="" FORCE=""
+	trap '[ -n "$DONE" ] || status failed "the upgrade stopped before it finished: see journalctl -u minirmm-upgrade"' EXIT
+	status running "upgrading to $VERSION"
+	[ -f "$CONF" ] && [ -x "$BIN" ] || die "no MiniRMM server is installed here"
+	CUR=$("$BIN" version 2>/dev/null | sed 's/^minirmm-server //')
+	[ "$CUR" != "$VERSION" ] && [ "$(printf '%s\n%s\n' "$CUR" "$VERSION" | sort -V | tail -n 1)" = "$VERSION" ] ||
+		die "$VERSION is not newer than the installed $CUR"
+fi
 
 # --- checks ---
 
@@ -122,7 +168,8 @@ if [ -n "$missing" ]; then
 fi
 
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT INT TERM
+trap 'rm -rf "$TMP"; [ -z "$DASH" ] || [ -n "$DONE" ] || status failed "the upgrade stopped before it finished: see journalctl -u minirmm-upgrade"' EXIT
+trap 'exit 1' INT TERM
 
 # ask QUESTION DEFAULT: the answer, or the default with --yes or no terminal.
 ask() {
@@ -191,6 +238,8 @@ else
 	for f in SHA256SUMS SHA256SUMS.sig $FILES; do
 		curl -fsSL --proto '=https,file' --retry 3 -o "$SRC/$f" "$BASE_URL/$f" || die "could not download $f"
 	done
+	# This script, for upgrades from the dashboard (releases since 0.18.0).
+	curl -fsSL --proto '=https,file' --retry 3 -o "$SRC/install-server.sh" "$BASE_URL/install-server.sh" 2>/dev/null || rm -f "$SRC/install-server.sh"
 fi
 
 # ed_pem KEY FILE writes a base64 ed25519 key as a PEM public key.
@@ -226,13 +275,16 @@ else
 	[ -n "$ok" ] || die "SIGNATURE CHECK FAILED: SHA256SUMS is not signed by any of this script's $n release key(s). Nothing was installed."
 	say "Release signature OK"
 fi
-for f in $SERVER install.sh install.ps1 $AGENTS; do
+CHECK="$SERVER install.sh install.ps1 $AGENTS"
+[ ! -f "$SRC/install-server.sh" ] || CHECK="$CHECK install-server.sh"
+for f in $CHECK; do
 	want=$(awk -v n="$f" '$2 == n || $2 == "*"n {print $1}' "$SRC/SHA256SUMS")
 	[ -n "$want" ] || die "$f is not listed in SHA256SUMS"
 	[ "$(sha256sum "$SRC/$f" | cut -d' ' -f1)" = "$want" ] || die "checksum mismatch for $f"
 done
 chmod 0755 "$SRC/$SERVER"
 NEW=$("$SRC/$SERVER" version | sed 's/^minirmm-server //')
+[ -z "$DASH" ] || [ "$NEW" = "$VERSION" ] || die "the release for $VERSION holds server $NEW"
 OLD=""
 [ -x "$BIN" ] && OLD=$("$BIN" version 2>/dev/null | sed 's/^minirmm-server //') || true
 
@@ -353,11 +405,57 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 UNIT
+	install_helper
 	sys systemctl daemon-reload
+	[ ! -f "$HELPER" ] || sys systemctl enable --now minirmm-upgrade.path
 	# The agent downloads, with their signatures and manifests (agents
 	# check those) and the checksums install.sh checks.
 	for f in $DOWNLOADS SHA256SUMS; do put 0644 "$SRC/$f" "$DATA/dl/$f"; done
 	[ ! -f "$SRC/SHA256SUMS.sig" ] || put 0644 "$SRC/SHA256SUMS.sig" "$DATA/dl/SHA256SUMS.sig"
+}
+
+# install_helper keeps a root-owned copy of this release's install-server.sh
+# for upgrades from the dashboard, if it has release keys to check with.
+install_helper() {
+	h="$SRC/install-server.sh"
+	if [ ! -f "$h" ] || ! grep -q '^RELEASE_PUB="[A-Za-z0-9+/=]' "$h"; then
+		say "Note: upgrades from the dashboard need a signed release's install-server.sh; this install has none"
+		return 0
+	fi
+	mkdir -p "$(dirname "$HELPER")"
+	install -d -m 0755 "$STATUS_DIR"
+	install -m 0755 "$h" "$HELPER.new"
+	mv -f "$HELPER.new" "$HELPER"
+	unit minirmm-upgrade.path <<'UNIT'
+[Unit]
+Description=MiniRMM server upgrades asked for in the dashboard
+Documentation=https://github.com/Sentinel-Communications/MiniRMM-Open
+
+# The server (user minirmm) writes the version an admin chose here; it can't
+# replace itself. minirmm-upgrade.service, run as root, does the upgrade.
+[Path]
+PathExists=/var/lib/minirmm/upgrade-request
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+	unit minirmm-upgrade.service <<'UNIT'
+[Unit]
+Description=MiniRMM server upgrade asked for in the dashboard
+Documentation=https://github.com/Sentinel-Communications/MiniRMM-Open
+
+# Runs the root-owned copy of install-server.sh that the last install left.
+# It takes only a version number from the request, downloads that release
+# from GitHub, checks its signature against the keys built into the script,
+# refuses anything not newer than the installed server, takes a backup and
+# upgrades. Progress goes to /var/lib/minirmm-upgrade/status (root's, which
+# the server can only read).
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /usr/local/lib/minirmm/install-server.sh --from-dashboard
+TimeoutStartSec=30min
+PrivateTmp=yes
+UNIT
 }
 
 # allow_ping lets the minirmm user send pings for device monitoring
@@ -425,11 +523,16 @@ if [ -f "$CONF" ] && [ -n "$OLD" ]; then
 	import_agents
 	say ""
 	say "Upgraded to MiniRMM server $NEW. Roll the new agents out from the dashboard: Updates > Agent updates."
+	if [ -n "$DASH" ]; then
+		DONE=1
+		status ok "upgraded from $OLD to $NEW"
+	fi
 	exit 0
 fi
 
 # --- first install ---
 
+[ -z "$DASH" ] || die "no MiniRMM server is installed here"
 [ ! -f "$CONF" ] || die "$CONF exists but no server binary does: install by hand (README), or move the config away"
 
 FQDN=$(hostname -f 2>/dev/null || hostname)

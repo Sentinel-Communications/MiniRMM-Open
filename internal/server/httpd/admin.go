@@ -145,6 +145,7 @@ func (s *Server) AdminHandler() http.Handler {
 	mux.Handle("POST /updates/rollout", s.requireSession(s.handleStartRollout))
 	mux.Handle("POST /updates/policy", s.requireSession(s.handleSaveUpdatePolicy))
 	mux.Handle("POST /updates/github", s.requireSession(s.handleSaveGitHub))
+	mux.Handle("POST /updates/server", s.requireSession(s.handleUpgradeServer))
 	mux.Handle("POST /updates/{version}/withdraw", s.requireSession(s.handleWithdrawRelease))
 	mux.Handle("GET /jobs", s.requireSession(s.handleJobs))
 	mux.Handle("GET /jobs/{id}", s.requireSession(s.handleJob))
