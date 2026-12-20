@@ -202,7 +202,7 @@ func TestDeviceUPSAlert(t *testing.T) {
 // clearOfQuarterHour waits past the next quarter hour when one is near.
 // Readings are kept in 15-minute slots, so checks either side of a slot's
 // edge would add a short line to every graph and change what the test
-// counts.
+// counts. The test's checks all run within a few seconds of each other.
 func clearOfQuarterHour(t *testing.T) {
 	t.Helper()
 	if d := time.Until(time.Now().Truncate(15 * time.Minute).Add(15 * time.Minute)); d < 30*time.Second {
@@ -214,6 +214,11 @@ func clearOfQuarterHour(t *testing.T) {
 func TestDevicePages(t *testing.T) {
 	clearOfQuarterHour(t)
 	e := setupM14(t, monitor.KindServer)
+	// The check below runs at e.now plus a minute: make that now, in the
+	// same 15-minute slot as the check made when the device was added.
+	// A minute later could be the next slot, which draws a short extra
+	// line on every graph.
+	e.now = time.Now().Add(-time.Minute)
 	ctx := context.Background()
 	// The community is sealed and never shown.
 	d, err := e.ts.st.GetDevice(ctx, e.id)
