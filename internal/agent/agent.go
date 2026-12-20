@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
+	"os"
 	"runtime"
 	"sync/atomic"
 	"time"
@@ -26,6 +27,24 @@ import (
 	"github.com/sentinel-communications/minirmm-open/internal/agent/wuctl"
 	"github.com/sentinel-communications/minirmm-open/internal/api"
 )
+
+// ServerMarkers are files that only a MiniRMM server installation has.
+// Tests point them elsewhere.
+var ServerMarkers = []string{"/etc/minirmm/server.yaml", "/usr/local/bin/minirmm-server"}
+
+// ServerInstalled reports whether the MiniRMM server is installed on this
+// machine.
+func ServerInstalled() bool {
+	if runtime.GOOS == "windows" {
+		return false
+	}
+	for _, p := range ServerMarkers {
+		if _, err := os.Stat(p); err == nil {
+			return true
+		}
+	}
+	return false
+}
 
 // Agent ties the pieces together.
 type Agent struct {
@@ -131,8 +150,19 @@ func New(cfg *config.Config, log *slog.Logger, version string, opts ...Option) (
 	for _, o := range opts {
 		o(a)
 	}
+	if ServerInstalled() {
+		// Root here is root over MiniRMM itself: its CA and secret keys,
+		// every admin account and the audit log. Whatever agent.yaml or
+		// the server says, no console or script reaches this machine
+		// through the dashboard.
+		c := *a.cfg
+		off := false
+		c.RemoteConsole.Enabled, c.Scripts.Enabled = &off, &off
+		a.cfg = &c
+		log.Info("the MiniRMM server is installed here: remote consoles and saved scripts are refused on this machine")
+	}
 	a.scanner.SetBoot(a.bootTime)
-	a.console = console.New(cfg.RemoteConsole, c, log)
+	a.console = console.New(a.cfg.RemoteConsole, c, log)
 	r := jobs.NewRunner(j, log, cfg.PVEHostJobs, a.isPVE, version)
 	a.runner = r
 	a.registerPVE(r)

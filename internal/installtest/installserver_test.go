@@ -137,6 +137,10 @@ func TestServerInstaller(t *testing.T) {
 			t.Errorf("download %s: %v", f, err)
 		}
 	}
+	// The download folder holds what agents need, not the server.
+	if _, err := os.Stat(filepath.Join(root, "var/lib/minirmm/dl/minirmm-server-linux-"+arch(t))); err == nil {
+		t.Error("the server binary was copied to the download folder")
+	}
 	// The units it writes are the ones in deploy/systemd.
 	for _, u := range []string{"minirmm-server.service", "minirmm-backup.service", "minirmm-backup.timer"} {
 		want, _ := os.ReadFile("../../deploy/systemd/" + u)

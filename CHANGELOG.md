@@ -2,6 +2,13 @@
 
 Each version's section is also its release notes on GitHub. MiniRMM is alpha software: any version may change settings, the database or the agent protocol. The server upgrades its own database, and agents too old for the server are told to update.
 
+## 0.18.1 (2026-12-20)
+
+**Upgrading from 0.18.0:** run the new `install-server.sh` on the server (it keeps your settings and takes a backup first), then roll the new agents out. The server-side block works as soon as the server is upgraded; the agent on the server's machine adds its own once it's updated.
+
+- The dashboard never opens a remote console or runs a saved script on the machine running the MiniRMM server, whatever the settings say. Root there is root over MiniRMM itself: its certificate authority, secret key, admin accounts and audit log. The server recognises its own machine by its machine ID, and the agent there refuses consoles and scripts on its own when it finds the server installed (`/etc/minirmm/server.yaml` or `/usr/local/bin/minirmm-server`).
+- `install-server.sh` no longer copies the server binary into the agent download folder.
+
 ## 0.18.0 (2026-12-20)
 
 The first release built, signed and published on GitHub. MiniRMM is still young software with one main user: take backups, and read [SECURITY.md](https://github.com/Sentinel-Communications/MiniRMM-Open/blob/main/SECURITY.md) and the [security audits](https://github.com/Sentinel-Communications/MiniRMM-Open/blob/main/docs/security-audit.md).

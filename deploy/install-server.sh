@@ -166,8 +166,11 @@ put() {
 
 SERVER="minirmm-server-linux-$ARCH"
 AGENTS="minirmm-agent-linux-amd64 minirmm-agent-linux-arm64 minirmm-agent-windows-amd64.exe"
-FILES="$SERVER install.sh install.ps1"
-for a in $AGENTS; do FILES="$FILES $a $a.manifest.json $a.sig"; done
+# DOWNLOADS is what the server offers agents (its download folder); FILES
+# is everything this script needs.
+DOWNLOADS="install.sh install.ps1"
+for a in $AGENTS; do DOWNLOADS="$DOWNLOADS $a $a.manifest.json $a.sig"; done
+FILES="$SERVER $DOWNLOADS"
 
 if [ -n "$DIST" ]; then
 	[ -f "$DIST/$SERVER" ] || die "$DIST/$SERVER missing: run 'make dist' first"
@@ -353,7 +356,7 @@ UNIT
 	sys systemctl daemon-reload
 	# The agent downloads, with their signatures and manifests (agents
 	# check those) and the checksums install.sh checks.
-	for f in $FILES SHA256SUMS; do put 0644 "$SRC/$f" "$DATA/dl/$f"; done
+	for f in $DOWNLOADS SHA256SUMS; do put 0644 "$SRC/$f" "$DATA/dl/$f"; done
 	[ ! -f "$SRC/SHA256SUMS.sig" ] || put 0644 "$SRC/SHA256SUMS.sig" "$DATA/dl/SHA256SUMS.sig"
 }
 

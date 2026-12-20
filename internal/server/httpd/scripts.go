@@ -49,6 +49,8 @@ func (c scriptConfig) refusal(a *store.Agent, lang string) string {
 	switch {
 	case a.Revoked():
 		return "revoked"
+	case isServerHost(a):
+		return "it runs the MiniRMM server"
 	case a.ScriptsMode == "":
 		return "agent too old: 0.16 or later needed"
 	case a.ScriptsMode == api.ScriptsOff:

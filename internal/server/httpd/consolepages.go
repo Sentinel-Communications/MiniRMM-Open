@@ -84,6 +84,9 @@ func (s *Server) handleOpenConsole(w http.ResponseWriter, r *http.Request) {
 	case !cfg.Enabled:
 		redirectFlash(w, r, back, "Remote consoles are turned off on the server (Settings).")
 		return
+	case isServerHost(a):
+		redirectFlash(w, r, back, "This host runs the MiniRMM server: the dashboard never opens a console on it.")
+		return
 	case !cfg.allows(a):
 		redirectFlash(w, r, back, "This host doesn't allow remote consoles.")
 		return

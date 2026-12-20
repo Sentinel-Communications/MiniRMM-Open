@@ -94,3 +94,14 @@ func SetServiceAfter(d time.Duration) (restore func()) {
 	serviceAfter = d
 	return func() { serviceAfter = o }
 }
+
+// The tests' agents report the machine they run on, which is also the
+// test server's: give the server another machine ID unless a test says.
+func init() { ownMachineID = func() string { return "minirmm-test-server" } }
+
+// SetOwnMachineID sets the server's own machine ID for a test.
+func SetOwnMachineID(id string) func() {
+	old := ownMachineID
+	ownMachineID = func() string { return id }
+	return func() { ownMachineID = old }
+}

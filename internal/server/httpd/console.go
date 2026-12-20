@@ -61,9 +61,25 @@ type consoleConfig struct {
 	MaxMin     int  `json:"max_min"`
 }
 
+// ownMachineID is the systemd machine ID of the machine the server runs
+// on ("" if unknown). Tests replace it.
+var ownMachineID = sync.OnceValue(func() string {
+	b, _ := os.ReadFile("/etc/machine-id")
+	return strings.TrimSpace(string(b))
+})
+
+// isServerHost reports whether a is the agent on the server's own machine.
+// Root there is root over MiniRMM itself (its CA, secret key, admins and
+// audit log), so the dashboard never opens a console or runs a script
+// there, whatever the settings say. The agent refuses them too.
+func isServerHost(a *store.Agent) bool {
+	id := ownMachineID()
+	return id != "" && strings.EqualFold(strings.TrimSpace(a.MachineID), id)
+}
+
 // allows reports whether a console may open on a.
 func (c consoleConfig) allows(a *store.Agent) bool {
-	return c.Enabled && !a.Revoked() && a.Console != "" && (a.ConsoleMode != api.ConsoleAuto || c.AllHosts)
+	return c.Enabled && !a.Revoked() && !isServerHost(a) && a.Console != "" && (a.ConsoleMode != api.ConsoleAuto || c.AllHosts)
 }
 
 func defaultConsoleConfig() consoleConfig {
