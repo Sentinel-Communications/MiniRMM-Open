@@ -213,13 +213,14 @@ type page struct {
 	Flash   string
 	Error   string
 	Version string
+	Source  string // link to this version's source code (AGPL section 13)
 	Menu    []navItem
 	Tabs    []navItem // the section's tabs, on a tab's own page
 	Back    *navItem  // the way back, on a page inside a tab
 }
 
 func (s *Server) basePage(r *http.Request, nav string) page {
-	p := page{Nav: nav, Version: Version}
+	p := page{Nav: nav, Version: Version, Source: sourceLink()}
 	p.Menu, p.Tabs, p.Back = pageNav(r.URL.Path)
 	if v := r.Context().Value(sessCtxKey{}); v != nil {
 		si := v.(sessInfo)

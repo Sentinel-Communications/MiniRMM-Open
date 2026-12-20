@@ -16,12 +16,18 @@ PUBKEY  := $(shell cat $(RELEASE_PUB) 2>/dev/null | tr -d ' \r\t' | grep -v '^$$
 RELEASE_KEY ?=
 SIGNED ?= $(RELEASE_KEY)
 LDFLAGS := -s -w -X main.version=$(VERSION) -X github.com/sentinel-communications/minirmm-open/internal/release.PublicKey=$(PUBKEY)
+# SOURCE_URL points the dashboard's "source code" link at a fork's own
+# repository (the AGPL asks you to offer users the source of what you run).
+SOURCE_URL ?=
+ifneq ($(SOURCE_URL),)
+LDFLAGS += -X github.com/sentinel-communications/minirmm-open/internal/server/httpd.SourceURL=$(SOURCE_URL)
+endif
 GOFLAGS := -trimpath
 DIST    := dist
 
 export CGO_ENABLED=0
 
-.PHONY: all server agents test vet vet-windows dist sign clean export-public
+.PHONY: all server agents test vet vet-windows dist sign clean export-public licenses
 
 all: server agents
 
@@ -47,6 +53,7 @@ else
 	cp deploy/install.ps1 $(DIST)/install.ps1
 endif
 	rm -f $(DIST)/*.manifest.json $(DIST)/*.sig
+	cp LICENSE THIRD_PARTY_LICENSES $(DIST)/
 	cd $(DIST) && sha256sum minirmm-server-linux-amd64 minirmm-agent-linux-amd64 minirmm-agent-linux-arm64 minirmm-agent-windows-amd64.exe install.sh install.ps1 > SHA256SUMS
 ifneq ($(RELEASE_KEY),)
 	$(MAKE) --no-print-directory sign
@@ -80,6 +87,11 @@ export-public:
 	@echo "public tree in $(EXPORT_DIR) ($$(find "$(EXPORT_DIR)" -type f | wc -l) files); no private details found"
 
 # The Windows agent code can't run here: it is at least compiled and vetted.
+# licenses rewrites THIRD_PARTY_LICENSES from the modules the binaries link.
+licenses:
+	sh tools/licenses.sh > THIRD_PARTY_LICENSES.new
+	mv -f THIRD_PARTY_LICENSES.new THIRD_PARTY_LICENSES
+
 test: vet-windows
 	go test ./...
 

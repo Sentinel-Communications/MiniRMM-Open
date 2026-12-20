@@ -16,7 +16,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"regexp"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"time"
 
@@ -31,6 +33,27 @@ import (
 
 // Version is set by the server's main package.
 var Version = "dev"
+
+// SourceURL is where the source code of this program can be found. The
+// AGPL asks anyone who runs a changed version for others to offer them its
+// source, so a fork sets this to its own repository at build time:
+// make SOURCE_URL=https://example.org/my-fork
+var SourceURL = "https://github.com/Sentinel-Communications/MiniRMM-Open"
+
+// sourceLink is the footer's link to the source of the running version: its
+// release tag for a release version, the repository itself otherwise.
+func sourceLink() string {
+	base := strings.TrimRight(SourceURL, "/")
+	if !strings.HasPrefix(base, "https://") {
+		return ""
+	}
+	if releaseVersion.MatchString(Version) && strings.Contains(base, "github.com/") {
+		return base + "/tree/v" + Version
+	}
+	return base
+}
+
+var releaseVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`)
 
 // Server holds everything the handlers need.
 type Server struct {

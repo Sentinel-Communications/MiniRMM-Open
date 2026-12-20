@@ -175,4 +175,4 @@ jobs:
           case "$VERSION" in *-*) pre="--prerelease" ;; esac
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "MiniRMM $VERSION" --notes-file notes.md $pre \
-            dist/minirmm-* dist/install.sh dist/install.ps1 dist/SHA256SUMS
+            dist/minirmm-* dist/install.sh dist/install.ps1 dist/SHA256SUMS dist/LICENSE dist/THIRD_PARTY_LICENSES

@@ -1,0 +1,67 @@
+# Changelog
+
+Each version's section is also its release notes on GitHub. MiniRMM is alpha software: any version may change settings, the database or the agent protocol. The server upgrades its own database, and agents too old for the server are told to update.
+
+## 0.17.0-alpha.1 (2026-12-20)
+
+The first version published as open source, under the AGPL-3.0.
+
+- **Several trusted release keys.** Agents, the server and both installers accept a release signed by any of up to 8 keys. That makes room for releases signed on GitHub and a backup key, next to your own. `release_pubkey` in `server.yaml` takes a list.
+- **Signed releases from GitHub Actions:** each release is built and tested on GitHub, waits for the maintainer's approval, is signed and published with SHA256SUMS and build provenance.
+- The dashboard footer links to the source code of the running version (AGPL section 13). `make SOURCE_URL=…` points it at a fork.
+- The Go module path is now `github.com/sentinel-communications/minirmm-open`.
+- `make export-public` exports a tree with a check for private details; `make licenses` writes `THIRD_PARTY_LICENSES`.
+- Fixed: tests depended on the operating system of the machine running them, and one failed when it ran across a quarter hour.
+
+**Upgrading from 0.16:** agents on 0.16 trust only the key their release was signed with. Update them to this version, signed with that key, before installing any release signed with another key.
+
+## 0.16.0-alpha.2 (2026-12-18)
+
+- Every page reworked in the style of the hosts list and host page: clearer menus with tabs, and setup cards where something isn't configured yet.
+- No inline styles or scripts anywhere, so the content security policy stays strict (with a test).
+
+## 0.16.0-alpha.1 (2026-12-18)
+
+- **Host health:** limits and alerts for every disk, memory, load, failed services and disk health (SMART), with 30-day graphs, per host or for all hosts.
+- **Inventory:** hardware, serial numbers and installed software of every host, searchable across hosts.
+- **Saved scripts:** shell and PowerShell scripts run on many hosts at once, with their own on/off switch and an authenticator code per run.
+
+## 0.15.0 alphas (2026-12-16)
+
+- **Remote console:** a terminal in the browser on Linux (root or another account) and Windows (PowerShell) hosts, over the LAN or the tunnel. Off by default and allowed per host or on all hosts; any host can refuse locally. Each session needs a fresh authenticator code, is recorded, raises an alert and has a time limit.
+- A new hosts list with search, filters and a "needs attention" view, and a new host page layout.
+- Standalone Proxmox machines are shown apart from the cluster.
+
+## 0.14.0-alpha.1 (2026-12-16)
+
+- **Devices without an agent:** ping and SNMP (v2c and v3) checks of switches, UPS units, NAS boxes, printers and custom OIDs, with graphs and alerts. The server never sends SNMP SET.
+
+## 0.13.0 alphas (2026-12-14 to 2026-12-15)
+
+- **Windows agent:** runs as a service on Windows 10 1803+, Windows 11 and Windows Server 2019+; self-updates from signed releases; installs with `install.ps1`.
+- Scans Windows Update by channel (security, other, optional, Defender definitions), installs approved updates through the Windows Update API, and restarts only when MiniRMM says so.
+- Sets Windows Update to "download, don't install" and restores the original settings on uninstall. Notices updates that Windows rolled back after a restart.
+- Proxmox nodes can be patched in place, with nothing moved or restarted, when node reboots are set to "never".
+- The dashboard works on phones and tablets.
+
+## 0.12 (2026-12-13)
+
+- **Release upgrades:** Debian to its next release and Ubuntu LTS to the next LTS, one host at a time, after a read-only precheck and a Proxmox snapshot, confirmed by typing the hostname.
+- A second full security audit, with fixes.
+- "Upgrade available" shows only once the next release is out.
+
+## Before 0.12 (2026-12-12 to 2026-12-13)
+
+Built as eleven milestones:
+
+1. Server and agent, internal certificate authority with name constraints, enrollment and mutual TLS check-in, `install.sh` with tokens for many hosts.
+2. Admin login with TOTP and recovery codes, setup links, the Cloudflare tunnel transport, revocation and the audit log.
+3. Package scanning with apt, dnf and apk.
+4. Scan, patch and reboot jobs for one host or many.
+5. Groups, patch policies, schedules, approvals and patch runs.
+6. Alerts by ntfy and email.
+7. Proxmox snapshots before patching.
+8. Proxmox node agents, the Cluster page and rolling node updates.
+9. Signed agent self-update with rollback, staged rollouts, protocol checks, encrypted backups.
+10. The first full security audit, with fixes.
+11. The notification manager: named channels, webhooks and rules.
