@@ -2,6 +2,29 @@
 
 Each version's section is also its release notes on GitHub. MiniRMM is alpha software: any version may change settings, the database or the agent protocol. The server upgrades its own database, and agents too old for the server are told to update.
 
+## 0.18.3 (2026-12-22)
+
+A security release: fixes from a fourth audit of the whole code (docs/security-audit.md). **Upgrade the server soon**; that alone closes the first two points for agents of any version. Then roll the new agents out.
+
+**Upgrading:** if you can, run this release's `install-server.sh` yourself instead of upgrading from the dashboard: a dashboard upgrade still uses the old installer this once.
+
+**What changes for you:**
+
+- Making a setup or reset link, deleting an admin, changing the tunnel settings and changing a host's transport now need an authenticator code and raise an alert ("Admin account, tunnel or transport changed").
+- Agents on the Cloudflare tunnel no longer follow "Allow on all hosts" for consoles and scripts. Run `minirmm-agent console on` or `minirmm-agent scripts on` on those hosts to keep them.
+- `transport: lan` in `agent.yaml` now wins over the dashboard.
+- Changing the address of the Proxmox API, a mail, ntfy or webhook channel or an SNMP device asks for its secret again.
+- `install-server.sh` refuses to go back to an older version without `--force`.
+
+**Fixed:**
+
+- A stolen or unattended admin session could make a new admin, or point agents at another server that could run scripts on them as root.
+- `install-server.sh` could be made to hand a system folder to the server's own account, if that account was already taken over.
+- Releases are built with Go 1.26.12, for its fixes in TLS, certificate checks and HTTP. They were built with 1.26.0.
+- Anyone who could reach the login page could write very large entries to the audit log.
+- Setup links now end when the admin who made them is deleted or reset.
+- The agent follows no redirects, which could have carried its Cloudflare Access secret to another host.
+
 ## 0.18.2 (2026-12-20)
 
 **Upgrading:** run this release's `install-server.sh` on the server once (it takes a backup first); that also sets up upgrades from the dashboard for the releases after it. Then roll the new agents out.

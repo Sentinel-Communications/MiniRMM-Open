@@ -102,6 +102,13 @@ func (s *Server) handleSaveTunnel(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/settings?flash="+url.QueryEscape("No changes."), http.StatusSeeOther)
 		return
 	}
+	if next.URL != tc.URL && secret == "" && tc.ClientSecret != "" {
+		s.settingsPage(w, r, http.StatusBadRequest, "The URL changed: enter the client secret again, so the stored one can't be sent to another address.")
+		return
+	}
+	if !s.needCode(w, r, "settings.tunnel", "", "/settings") {
+		return
+	}
 	next.Version = tc.Version + 1
 	if err := s.saveTunnelSettings(ctx, &next); err != nil {
 		s.pageError(w, r, err)
@@ -113,6 +120,7 @@ func (s *Server) handleSaveTunnel(w http.ResponseWriter, r *http.Request) {
 	}
 	s.log.Info("tunnel settings changed", "by", si.Username, "version", next.Version, "enabled", enabled)
 	_ = s.st.Audit(ctx, si.Username, "settings.tunnel", "", detail, remoteIP(r))
+	s.adminChanged(r, "/settings", "Tunnel settings changed by "+si.Username, "Agents are now sent these tunnel settings: "+detail+".")
 	http.Redirect(w, r, "/settings?flash="+url.QueryEscape("Saved. Agents pick up the change on their next check-in."), http.StatusSeeOther)
 }
 
@@ -127,6 +135,9 @@ func (s *Server) handleSetTransport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown transport", http.StatusBadRequest)
 		return
 	}
+	if !s.needCode(w, r, "agent.transport", id, "/hosts/"+url.PathEscape(id)+"?tab=agent") {
+		return
+	}
 	if err := s.st.SetTransportOverride(r.Context(), id, t); errors.Is(err, store.ErrNotFound) {
 		s.notFound(w, r)
 		return
@@ -139,6 +150,11 @@ func (s *Server) handleSetTransport(w http.ResponseWriter, r *http.Request) {
 		shown = "agent config"
 	}
 	_ = s.st.Audit(r.Context(), si.Username, "agent.transport", id, "transport="+shown, remoteIP(r))
+	name := id
+	if a, err := s.st.GetAgent(r.Context(), id); err == nil {
+		name = hostLabel(a)
+	}
+	s.adminChanged(r, "/hosts/"+id+"?tab=agent", name+": transport changed by "+si.Username, si.Username+" set how the agent on "+name+" reaches the server to: "+shown+".")
 	http.Redirect(w, r, "/hosts/"+id+"?tab=agent&flash="+url.QueryEscape("Transport set to "+shown+"; the agent applies it on its next check-in."), http.StatusSeeOther)
 }
 

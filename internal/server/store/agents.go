@@ -211,6 +211,10 @@ func (s *Store) RecordCheckin(ctx context.Context, agentID string, f api.Facts, 
 }
 
 func updateFactsTx(ctx context.Context, tx *sql.Tx, agentID string, f api.Facts, remoteIP, transport string, seen bool) error {
+	for _, v := range []*string{&f.Hostname, &f.Role, &f.OSID, &f.OSVersion, &f.OSPretty, &f.Kernel, &f.Arch, &f.Virt, &f.MachineID, &f.SMBIOSUUID, &f.AgentVersion} {
+		*v = clipTo(*v, maxFact)
+	}
+	f.IPs, f.MACs = clipList(f.IPs, 256), clipList(f.MACs, 256)
 	ips, _ := json.Marshal(nonNil(f.IPs))
 	macs, _ := json.Marshal(nonNil(f.MACs))
 	now := time.Now()
@@ -270,6 +274,9 @@ func updateFactsTx(ctx context.Context, tx *sql.Tx, agentID string, f api.Facts,
 	}
 	return saveHealthTx(ctx, tx, agentID, f, now)
 }
+
+// maxFact is the longest text kept of one fact an agent reports.
+const maxFact = 256
 
 func nonNil(s []string) []string {
 	if s == nil {

@@ -4,6 +4,7 @@ package agent
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"log/slog"
 	"math/rand/v2"
@@ -88,6 +89,11 @@ type Agent struct {
 
 // WithSMART replaces smartctl (tests).
 func WithSMART(r health.Runner) Option { return func(a *Agent) { a.smartRun = r } }
+
+// WithTunnelRootCAs replaces the public CAs the tunnel is checked with (tests).
+func WithTunnelRootCAs(p *x509.CertPool) Option {
+	return func(a *Agent) { a.client.SetTunnelRootCAs(p) }
+}
 
 // WithFacts adjusts the facts the agent sends (tests).
 func WithFacts(f func(*api.Facts)) Option { return func(a *Agent) { a.factsHook = f } }
@@ -326,8 +332,13 @@ func (a *Agent) step(ctx context.Context) (time.Duration, error) {
 		}
 		return 0, err
 	}
-	a.console.SetAllHosts(resp.ConsoleAllHosts)
-	a.scriptsAllHosts.Store(resp.ScriptsAllHosts)
+	// Over the tunnel the agent can't check that the answer comes from its
+	// server (Cloudflare ends the TLS connection), so the server's "all
+	// hosts" settings count only over the LAN: consoles and scripts through
+	// the tunnel need this host's own config.
+	lan := a.client.LastPath() == api.TransportLAN
+	a.console.SetAllHosts(resp.ConsoleAllHosts && lan)
+	a.scriptsAllHosts.Store(resp.ScriptsAllHosts && lan)
 	if a.confirmJob != "" {
 		a.confirmUpdate(ctx)
 	}

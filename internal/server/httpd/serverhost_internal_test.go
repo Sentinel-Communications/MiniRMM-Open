@@ -24,3 +24,19 @@ func TestServerHostNoScripts(t *testing.T) {
 		t.Errorf("unknown machine IDs: %q", why)
 	}
 }
+
+// On the tunnel only the host's own config allows consoles and scripts.
+func TestTunnelHostNeedsOwnConfig(t *testing.T) {
+	for _, c := range []struct {
+		transport, mode string
+		want            bool
+	}{{"lan", "auto", true}, {"tunnel", "auto", false}, {"tunnel", "on", true}} {
+		a := &store.Agent{MachineID: "x", OSID: "debian", Console: "root", ConsoleMode: c.mode, ScriptsMode: c.mode, LastTransport: c.transport}
+		if got := (consoleConfig{Enabled: true, AllHosts: true}).allows(a); got != c.want {
+			t.Errorf("%s/%s: console %t", c.transport, c.mode, got)
+		}
+		if why := (scriptConfig{Enabled: true, AllHosts: true}).refusal(a, "sh"); (why == "") != c.want {
+			t.Errorf("%s/%s: script %q", c.transport, c.mode, why)
+		}
+	}
+}

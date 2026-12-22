@@ -230,6 +230,12 @@ function setupConfirmIn(root) {
       if (!confirm(f.dataset.confirm)) e.preventDefault();
     });
   });
+  // Or a single button of a form that has several.
+  root.querySelectorAll("button[data-ask]").forEach(function (b) {
+    b.form.addEventListener("submit", function (e) {
+      if (e.submitter === b && !confirm(b.dataset.ask)) e.preventDefault();
+    });
+  });
 }
 
 // Click a pre.copy to copy its text.

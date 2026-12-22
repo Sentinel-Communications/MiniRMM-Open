@@ -1,7 +1,7 @@
 {{define "title"}}Users · MiniRMM{{end}}
 {{define "content"}}
 <h1>Admin users</h1>
-<p class="intro">Everyone here has full control. Each signs in with a password and an authenticator.</p>
+<p class="intro">Everyone here has full control. Each signs in with a password and an authenticator. Changes here need your authenticator code and raise an alert.</p>
 {{if .NewLink}}
 <section class="card">
   <h2>{{if eq .LinkKind "reset"}}Reset link{{else}}Setup link{{end}} for {{.LinkFor}}</h2>
@@ -20,15 +20,13 @@
   <td>{{date .CreatedAt}}</td>
   <td><div class="rowactions">
     {{if ne .Username $.User}}
-    <form method="post" action="/users/links" data-confirm="Make a reset link for {{.Username}}? Using it removes their password and authenticator.">
+    <form method="post" action="/users/links" class="inline">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <input type="hidden" name="kind" value="reset">
       <input type="hidden" name="username" value="{{.Username}}">
-      <button type="submit" class="small ghost">Reset link</button>
-    </form>
-    <form method="post" action="/users/{{.Username}}/delete" data-confirm="Delete admin {{.Username}}?">
-      <input type="hidden" name="csrf" value="{{$.CSRF}}">
-      <button type="submit" class="small bad">Delete</button>
+      <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" size="6" pattern="[0-9]{6}" placeholder="code" aria-label="Authenticator code" title="Your authenticator code" required>
+      <button type="submit" class="small ghost" data-ask="Make a reset link for {{.Username}}? Using it removes their password and authenticator.">Reset link</button>
+      <button type="submit" class="small bad" formaction="/users/{{.Username}}/delete" data-ask="Delete admin {{.Username}}?">Delete</button>
     </form>
     {{end}}
   </div></td>
@@ -45,6 +43,7 @@
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <input type="hidden" name="kind" value="new-user">
     <label>Username <input name="username" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,31}" required></label>
+    <label>Authenticator code <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required></label>
     <button type="submit">Make setup link</button>
   </form>
 </section>

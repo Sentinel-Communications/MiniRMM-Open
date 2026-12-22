@@ -14,9 +14,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/sentinel-communications/minirmm-open/internal/release"
@@ -193,6 +196,74 @@ func TestServerInstaller(t *testing.T) {
 	cmds, _ = os.ReadFile(filepath.Join(root, "commands.log"))
 	if !strings.Contains(string(cmds), "systemctl restart minirmm-server") {
 		t.Errorf("no restart:\n%s", cmds)
+	}
+}
+
+// An older release, though genuinely signed, is not installed in place of a
+// newer one, nor one other than the version asked for.
+func TestServerInstallerNoDowngrade(t *testing.T) {
+	needOpenSSL(t)
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	sh := script(t, "install-server.sh", pub)
+	root := t.TempDir()
+	newer, older := fakeRelease(t, "1.2.10", priv), fakeRelease(t, "1.2.9", priv)
+	if out, err := runInstaller(t, sh, root, "--yes", "--force", "--version", "1.2.10", "--base-url", "file://"+older, "--ip", "192.0.2.10"); err == nil || !strings.Contains(out, "holds server 1.2.9") {
+		t.Errorf("another version than asked for: %v\n%s", err, out)
+	}
+	if out, err := runInstaller(t, sh, root, "--yes", "--force", "--base-url", "file://"+newer, "--ip", "192.0.2.10"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if out, err := runInstaller(t, sh, root, "--yes", "--no-backup", "--base-url", "file://"+older); err == nil || !strings.Contains(out, "older than the installed 1.2.10") {
+		t.Errorf("older release: %v\n%s", err, out)
+	}
+	if out, err := runInstaller(t, sh, root, "--yes", "--no-backup", "--force", "--base-url", "file://"+older); err != nil {
+		t.Errorf("older release with --force: %v\n%s", err, out)
+	}
+}
+
+// The server's account owns the data folder: a link it puts in place of the
+// download folder must not make root hand it, or write to, another folder.
+func TestServerInstallerDataLinks(t *testing.T) {
+	needOpenSSL(t)
+	nobody, err := user.Lookup("nobody")
+	if _, rerr := exec.LookPath("runuser"); os.Geteuid() != 0 || err != nil || rerr != nil {
+		t.Skip("needs root, runuser and the nobody account")
+	}
+	uid, _ := strconv.Atoi(nobody.Uid)
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	sh, rel := script(t, "install-server.sh", pub), fakeRelease(t, "1.2.3", priv)
+	root, err := os.MkdirTemp("/var/tmp", "minirmm-installtest-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+	data, victim := filepath.Join(root, "var/lib/minirmm"), filepath.Join(root, "victim")
+	for _, err := range []error{os.Chmod(root, 0o755), os.MkdirAll(data, 0o755), os.Chown(data, uid, -1), os.Mkdir(victim, 0o700)} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("MINIRMM_INSTALL_USER", "nobody")
+	args := []string{"--yes", "--force", "--base-url", "file://" + rel, "--ip", "192.0.2.10"}
+	link := filepath.Join(data, "dl")
+	if err := os.Symlink(victim, link); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runInstaller(t, sh, root, args...); err == nil || !strings.Contains(out, "could not create") {
+		t.Errorf("a linked download folder: %v\n%s", err, out)
+	}
+	fi, _ := os.Stat(victim)
+	if left, _ := os.ReadDir(victim); fi.Sys().(*syscall.Stat_t).Uid != 0 || fi.Mode().Perm() != 0o700 || len(left) != 0 {
+		t.Errorf("root followed the link: mode %v, %d files", fi.Mode(), len(left))
+	}
+	// Without the link it installs, and the files belong to the account.
+	_ = os.Remove(link)
+	if out, err := runInstaller(t, sh, root, args...); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	fi, err = os.Stat(filepath.Join(link, "install.sh"))
+	if err != nil || int(fi.Sys().(*syscall.Stat_t).Uid) != uid || fi.Mode().Perm() != 0o644 {
+		t.Errorf("download: %v %v", fi, err)
 	}
 }
 

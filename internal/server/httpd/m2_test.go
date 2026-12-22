@@ -130,6 +130,13 @@ func (b *browser) login(user, pass, code string) (*http.Response, string) {
 	return b.post("/login/totp?next=/hosts", url.Values{"code": {code}})
 }
 
+// code returns an authenticator code that has not been used.
+func (b *browser) code() string {
+	_, _ = b.ts.st.DB().Exec(`UPDATE users SET totp_last_step = 0`)
+	c, _ := auth.TOTPCode(b.secret, auth.TOTPStep(time.Now()))
+	return c
+}
+
 func (b *browser) logout() {
 	b.post("/logout", url.Values{})
 }
@@ -322,7 +329,7 @@ func TestSetupLinks(t *testing.T) {
 	b.loginFirst("carol", "correct horse battery")
 
 	// Carol invites dave from the Users page.
-	r, body := b.post("/users/links", url.Values{"kind": {"new-user"}, "username": {"dave"}})
+	r, body := b.post("/users/links", url.Values{"kind": {"new-user"}, "username": {"dave"}, "code": {b.code()}})
 	link := html.UnescapeString(between(body, `<pre class="copy">`, `</pre>`))
 	if r.StatusCode != http.StatusOK || !strings.Contains(link, "/setup/mrs_") {
 		t.Fatalf("invite: %d %q", r.StatusCode, link)
@@ -340,7 +347,7 @@ func TestSetupLinks(t *testing.T) {
 	d.loginFirst("dave", "dave's long password")
 
 	// Carol makes a reset link for dave: using it clears dave's TOTP.
-	_, body = b.post("/users/links", url.Values{"kind": {"reset"}, "username": {"dave"}})
+	_, body = b.post("/users/links", url.Values{"kind": {"reset"}, "username": {"dave"}, "code": {b.code()}})
 	link = html.UnescapeString(between(body, `<pre class="copy">`, `</pre>`))
 	path = link[strings.Index(link, "/setup/"):]
 	d2 := newBrowser(t, ts)
@@ -358,7 +365,7 @@ func TestSetupLinks(t *testing.T) {
 	if r, _ := b.post("/users/carol/delete", url.Values{}); r.StatusCode != http.StatusBadRequest {
 		t.Fatalf("self delete: %d", r.StatusCode)
 	}
-	if r, _ := b.post("/users/dave/delete", url.Values{}); r.Request.URL.Path != "/users" {
+	if r, _ := b.post("/users/dave/delete", url.Values{"code": {b.code()}}); r.Request.URL.Path != "/users" {
 		t.Fatalf("delete dave: %d", r.StatusCode)
 	}
 	if r, _ := d2.get("/hosts"); r.Request.URL.Path != "/login" {
@@ -427,7 +434,7 @@ func adminWithTunnel(t *testing.T, ts *testServer, clientID, secret string) *bro
 	_ = ts.st.CreateUser(context.Background(), "admin", hash)
 	b := newBrowser(t, ts)
 	b.loginFirst("admin", "correct horse battery")
-	r, body := b.post("/settings/tunnel", url.Values{"enabled": {"on"}, "url": {ts.tunnelURL}, "client_id": {clientID}, "client_secret": {secret}})
+	r, body := b.post("/settings/tunnel", url.Values{"enabled": {"on"}, "url": {ts.tunnelURL}, "client_id": {clientID}, "client_secret": {secret}, "code": {b.code()}})
 	if r.StatusCode != http.StatusOK || !strings.Contains(body, "Saved.") {
 		t.Fatalf("save tunnel: %d", r.StatusCode)
 	}
@@ -506,7 +513,7 @@ func TestTunnelTransport(t *testing.T) {
 	// check-in; Cloudflare accepts both during the switch, then the old
 	// one is revoked and the agent keeps working.
 	ts.cf.AllowToken("svc2.access", "secret-two")
-	b.post("/settings/tunnel", url.Values{"enabled": {"on"}, "url": {ts.tunnelURL}, "client_id": {"svc2.access"}, "client_secret": {"secret-two"}})
+	b.post("/settings/tunnel", url.Values{"enabled": {"on"}, "url": {ts.tunnelURL}, "client_id": {"svc2.access"}, "client_secret": {"secret-two"}, "code": {b.code()}})
 	if _, err := c.Checkin(ctx, testFacts("test")); err != nil {
 		t.Fatal(err)
 	}
@@ -528,7 +535,7 @@ func TestTunnelTransport(t *testing.T) {
 	ts.cf.AllowToken("svc2.access", "secret-two")
 
 	// The admin pins this agent to tunnel mode from the dashboard.
-	b.post("/hosts/"+id+"/transport", url.Values{"transport": {"tunnel"}})
+	b.post("/hosts/"+id+"/transport", url.Values{"transport": {"tunnel"}, "code": {b.code()}})
 	if _, err := c.Checkin(ctx, testFacts("test")); err != nil {
 		t.Fatal(err)
 	}
@@ -537,12 +544,12 @@ func TestTunnelTransport(t *testing.T) {
 	}
 	// Turning the tunnel off clears the pushed settings on the next LAN
 	// check-in.
-	b.post("/hosts/"+id+"/transport", url.Values{"transport": {"lan"}})
+	b.post("/hosts/"+id+"/transport", url.Values{"transport": {"lan"}, "code": {b.code()}})
 	_, _ = c.Checkin(ctx, testFacts("test")) // over the tunnel: gets override lan
 	if c.Mode() != api.TransportLAN {
 		t.Fatalf("override lan not applied: %s", c.Mode())
 	}
-	b.post("/settings/tunnel", url.Values{"url": {ts.tunnelURL}, "client_id": {"svc2.access"}})
+	b.post("/settings/tunnel", url.Values{"url": {ts.tunnelURL}, "client_id": {"svc2.access"}, "code": {b.code()}})
 	fixLAN(c, ts)
 	if _, err := c.Checkin(ctx, testFacts("test")); err != nil {
 		t.Fatal(err)

@@ -9,6 +9,7 @@
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <label class="check"><input type="checkbox" name="enabled" {{if .C.Enabled}}checked{{end}}> Allow remote consoles (turning this off ends open ones)</label>
     <label class="check"><input type="checkbox" name="all_hosts" {{if .C.AllHosts}}checked{{end}}> Allow on all hosts, Proxmox nodes and hosts added later included</label>
+    <p class="muted small">Hosts on the tunnel need their own config to allow it. If this server runs on one of your Proxmox nodes, root on that node (or on another node of its cluster) can reach the server itself: run <code>minirmm-agent console off</code> on those nodes to close that way in.</p>
     <p class="warn small">With this on, whoever controls this server controls every host. Without it, only hosts that turned consoles on themselves.</p>
     <fieldset><legend>Safeguards</legend>
       <p class="muted small">Opening a console always takes a fresh authenticator code. These can be changed:</p>

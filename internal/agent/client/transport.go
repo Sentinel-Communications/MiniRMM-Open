@@ -58,6 +58,13 @@ type routeState struct {
 
 func (c *Client) transportPath() string { return filepath.Join(c.cfg.StateDir, "transport.json") }
 
+// noRedirects: the server never redirects an agent. Following one would
+// carry the Cloudflare Access secret to another host. It counts as a path
+// that doesn't work.
+func noRedirects(*http.Request, []*http.Request) error {
+	return errors.New("refused a redirect: check the tunnel URL and its Cloudflare Access policy")
+}
+
 func (c *Client) initTunnel() {
 	c.tunTr = &http.Transport{
 		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
@@ -67,7 +74,7 @@ func (c *Client) initTunnel() {
 		IdleConnTimeout:     90 * time.Second,
 		MaxIdleConns:        2,
 	}
-	c.tun = &http.Client{Transport: c.tunTr, Timeout: 60 * time.Second}
+	c.tun = &http.Client{Transport: c.tunTr, Timeout: 60 * time.Second, CheckRedirect: noRedirects}
 	c.route.lastOK = time.Now() // grace for a server-set mode starts at startup
 }
 
@@ -138,6 +145,9 @@ func (c *Client) pushedTunnelVersion() int {
 
 // Mode is the transport mode in effect: lan, tunnel or auto.
 func (c *Client) Mode() string {
+	if c.cfg.Transport == api.TransportLAN {
+		return api.TransportLAN // the host's own choice: the server can't move it to the tunnel
+	}
 	c.tmu.Lock()
 	o := c.ts.Override
 	c.tmu.Unlock()

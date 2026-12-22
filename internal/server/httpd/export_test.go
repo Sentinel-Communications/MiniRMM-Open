@@ -112,3 +112,12 @@ func SetUpgradeStatusDir(d string) func() {
 	UpgradeStatusDir = d
 	return func() { UpgradeStatusDir = old }
 }
+
+// ResetLimits forgets failed codes, so a test can go on after wrong ones.
+func (s *Server) ResetLimits() {
+	for _, l := range []*rateLimiter{s.mfaUserMin, s.mfaUserHour, s.mfaIP} {
+		l.mu.Lock()
+		clear(l.hits)
+		l.mu.Unlock()
+	}
+}

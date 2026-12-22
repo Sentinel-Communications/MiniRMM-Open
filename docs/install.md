@@ -335,7 +335,7 @@ For guests that cannot reach the server's LAN address (or as a fallback for thos
    tunnel_access_aud: <AUD tag>
    ```
    Restart: `systemctl restart minirmm-server`. The log line `tunnel listener enabled` shows the settings.
-4. In the dashboard, **Settings › Tunnel**: tick *Send tunnel settings to agents*, enter the public URL, the client ID and the client secret, and save. The secret is stored encrypted with `secret.key` and never shown again.
+4. In the dashboard, **Settings › Tunnel**: tick *Send tunnel settings to agents*, enter the public URL, the client ID, the client secret and your authenticator code, and save. The secret is stored encrypted with `secret.key` and never shown again.
 5. Agents get the settings on their next check-in. Agents installed since milestone 2 default to `auto`: LAN first, the tunnel when the LAN path fails at the network level, back to the LAN within 15 minutes of it working again. Each host page shows the path of the last check-in. To force a path for one host, use **Transport** on its host page.
 
 **Hosts that can only reach the tunnel** (for example a VPS) enroll through it. Create an enrollment token, then on the host:
@@ -347,6 +347,13 @@ minirmm-agent enroll --transport tunnel --tunnel-url https://rmm.example.com \
 ```
 
 The CA fingerprint is still checked: the server's root certificate in the enrollment answer must match it.
+
+**What agents trust over the tunnel.** On the LAN an agent checks the server's own certificate. Over the tunnel Cloudflare ends the encrypted connection, so the agent can only check a public certificate: whoever controls the hostname could answer in the server's place. So:
+
+- "Allow on all hosts" for consoles and scripts doesn't count for an agent that is on the tunnel. To allow them there, run `minirmm-agent console on` or `minirmm-agent scripts on` on the host and restart the agent.
+- `transport: lan` in a host's `agent.yaml` keeps it off the tunnel, whatever the dashboard says.
+- Changing the tunnel settings or a host's transport needs an authenticator code and raises an alert.
+- Patch, reboot and agent update jobs still work over the tunnel, within the limits each agent sets: signed agent updates only, and no new software through patches.
 
 **Rotating the service token:** create a new token in Cloudflare and add it to the Access policy, enter it under Settings, wait until every tunnel agent has checked in (Settings shows how many use the tunnel), then remove the old token. An agent that has a stale token gets a 403 from Cloudflare and keeps retrying on the LAN in `auto` mode.
 
@@ -536,6 +543,8 @@ Agents need 0.15.0-alpha.2 or later. In **Settings › Remote console**:
 | `minirmm-agent console off` | Refused here, whatever the server says |
 | `minirmm-agent console auto` | Follow the server (the default) |
 | `minirmm-agent console status` | Show which |
+
+**If the MiniRMM server runs on one of your Proxmox nodes,** root on that node, or on another node of its cluster, can get into the server's container or VM. The dashboard refuses consoles and scripts on the server's own machine, but not on its node. To close that way in, run `minirmm-agent console off` and `minirmm-agent scripts off` on those nodes.
 
 **For a host nobody should reach this way, use `console off`.** A hacked server could tick "all hosts" by itself; it can't override `off`.
 

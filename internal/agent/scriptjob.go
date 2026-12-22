@@ -30,7 +30,7 @@ func (a *Agent) scriptsAllowed() (bool, string) {
 	if a.scriptsAllHosts.Load() {
 		return true, ""
 	}
-	return false, "refused: this host's config leaves saved scripts to the server, and the server doesn't allow them on all hosts"
+	return false, "refused: this host's config leaves saved scripts to the server, and the server doesn't allow them on all hosts (over the tunnel, this host's own config must: minirmm-agent scripts on)"
 }
 
 // scriptJob runs a saved script: /bin/sh on Linux, PowerShell on Windows,

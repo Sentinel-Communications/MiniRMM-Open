@@ -32,7 +32,8 @@
 #   --backup-recipient KEY age public key for encrypted nightly backups
 #   --no-backup            upgrade without a backup when none is configured
 #   --no-start             install but don't start (first install only)
-#   --force                allow another OS, or reinstall the same version
+#   --force                allow another OS, reinstall the same version, or
+#                          go back to an older one
 #   --from-dashboard       (used by minirmm-upgrade.service) upgrade to the
 #                          version an admin chose in the dashboard
 set -eu
@@ -200,13 +201,22 @@ sys() {
 	"$@"
 }
 
-# put MODE SRC DST: install a file owned by minirmm.
-put() {
-	if [ -n "$R" ]; then
-		install -m "$1" "$2" "$3"
+# in_data COMMAND...: change something in $DATA as its owner. The server's
+# account can put a symlink anywhere in there: root must not follow one
+# (its chown or copy would land wherever the link points).
+in_data() {
+	if [ -n "$R" ] && [ -z "${MINIRMM_INSTALL_USER:-}" ]; then
+		"$@"
 	else
-		install -m "$1" -o minirmm -g minirmm "$2" "$3"
+		(cd / && runuser -u "${MINIRMM_INSTALL_USER:-minirmm}" -- "$@")
 	fi
+}
+
+# put SRC DST: copy a file into $DATA, owned by minirmm, readable by all.
+# The source comes on stdin: only root can read the download folder.
+put() {
+	in_data sh -c 'umask 022 && rm -f "$1.new" && cat >"$1.new" && mv -f "$1.new" "$1"' put "$2" <"$1" ||
+		die "could not write $2"
 }
 
 # --- the release files ---
@@ -284,9 +294,15 @@ for f in $CHECK; do
 done
 chmod 0755 "$SRC/$SERVER"
 NEW=$("$SRC/$SERVER" version | sed 's/^minirmm-server //')
-[ -z "$DASH" ] || [ "$NEW" = "$VERSION" ] || die "the release for $VERSION holds server $NEW"
+# A signed release is genuine, but it may be an old one that a mirror or
+# someone in between passes off as the one asked for.
+[ -z "$VERSION" ] || [ "$NEW" = "$VERSION" ] || die "the release for $VERSION holds server $NEW"
 OLD=""
 [ -x "$BIN" ] && OLD=$("$BIN" version 2>/dev/null | sed 's/^minirmm-server //') || true
+if [ -n "$OLD" ] && [ "$OLD" != "$NEW" ] && [ -z "$DIST" ] && [ -z "$FORCE" ] &&
+	[ "$(printf '%s\n%s\n' "$OLD" "$NEW" | sed 's/-/~/' | sort -V | tail -n 1)" = "$OLD" ]; then
+	die "$NEW is older than the installed $OLD: going back can break the database (--force to do it anyway)"
+fi
 
 # --- shared steps ---
 
@@ -298,9 +314,12 @@ install_files() {
 		say "Created the minirmm user"
 	fi
 	mkdir -p "$R/etc/minirmm" "$R/usr/local/bin" "$UNITS"
+	# $DATA's parent is root's, so $DATA itself can't be swapped for a link.
 	install -d -m 0750 "$DATA"
-	install -d -m 0755 "$DATA/dl"
-	[ -n "$R" ] || chown minirmm:minirmm "$DATA" "$DATA/dl"
+	[ -n "$R" ] || chown -h minirmm:minirmm "$DATA"
+	# -h: were dl a link, only the link itself would change hands.
+	[ -n "$R" ] || [ ! -d "$DATA/dl" ] || chown -h minirmm:minirmm "$DATA/dl"
+	in_data mkdir -p "$DATA/dl" && in_data chmod 0755 "$DATA/dl" || die "could not create $DATA/dl"
 	install -m 0755 "$SRC/$SERVER" "$BIN.new"
 	mv -f "$BIN.new" "$BIN"
 	unit minirmm-server.service <<'UNIT'
@@ -410,8 +429,8 @@ UNIT
 	[ ! -f "$HELPER" ] || sys systemctl enable --now minirmm-upgrade.path
 	# The agent downloads, with their signatures and manifests (agents
 	# check those) and the checksums install.sh checks.
-	for f in $DOWNLOADS SHA256SUMS; do put 0644 "$SRC/$f" "$DATA/dl/$f"; done
-	[ ! -f "$SRC/SHA256SUMS.sig" ] || put 0644 "$SRC/SHA256SUMS.sig" "$DATA/dl/SHA256SUMS.sig"
+	for f in $DOWNLOADS SHA256SUMS; do put "$SRC/$f" "$DATA/dl/$f"; done
+	[ ! -f "$SRC/SHA256SUMS.sig" ] || put "$SRC/SHA256SUMS.sig" "$DATA/dl/SHA256SUMS.sig"
 }
 
 # install_helper keeps a root-owned copy of this release's install-server.sh

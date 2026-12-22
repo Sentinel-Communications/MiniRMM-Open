@@ -493,6 +493,7 @@ func (s *Server) deviceFromForm(r *http.Request, d *store.Device) error {
 		}
 		return n
 	}
+	oldAddress, oldPort := d.Address, c.Port
 	d.Name, d.Address, d.Kind = v("name"), v("address"), v("kind")
 	if d.Name == "" || utf8.RuneCountInString(d.Name) > 100 {
 		fail("Give the device a name of up to 100 characters.")
@@ -527,12 +528,18 @@ func (s *Server) deviceFromForm(r *http.Request, d *store.Device) error {
 	if _, ok := monitor.PrivProtos[c.PrivProto]; !ok {
 		c.PrivProto = ""
 	}
+	// Stored passwords go only to the address they were entered for.
+	moved := oldAddress != "" && (d.Address != oldAddress || c.Port != oldPort)
+	dropped := false
 	for _, x := range []struct {
 		field string
 		to    *string
 	}{{"community", &c.Community}, {"auth", &c.AuthPass}, {"priv", &c.PrivPass}} {
 		sec := r.PostFormValue(x.field) // spaces may be part of it
 		if sec == "" {
+			if moved && *x.to != "" {
+				*x.to, dropped = "", true
+			}
 			continue // empty keeps the stored one
 		}
 		if len(sec) > 255 || x.field != "community" && len(sec) < 8 {
@@ -559,6 +566,8 @@ func (s *Server) deviceFromForm(r *http.Request, d *store.Device) error {
 	}
 	if c.SNMP {
 		switch {
+		case dropped && (c.Version == "2c" && c.Community == "" || c.AuthProto != "" && c.AuthPass == "" || c.PrivProto != "" && c.PrivPass == ""):
+			fail("The address or port changed: enter the SNMP community or passwords again, so the stored ones can't be sent to another device.")
 		case c.Version == "2c" && c.Community == "":
 			fail("Enter the SNMP community.")
 		case c.Version == "3" && (c.User == "" || len(c.User) > 32):

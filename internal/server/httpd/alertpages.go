@@ -488,6 +488,7 @@ func (s *Server) parseChannel(r *http.Request, c *alertSettings, ch *channel) ([
 	switch ch.Kind {
 	case kindNtfy:
 		n := *ch.Ntfy
+		oldServer, oldToken := n.Server, n.Token
 		n.Server, n.Topic = v("ntfy_server"), v("ntfy_topic")
 		if err := secret("token", "ntfy_token", &n.Token, false); err != nil {
 			return nil, err
@@ -498,10 +499,15 @@ func (s *Server) parseChannel(r *http.Request, c *alertSettings, ch *channel) ([
 			return nil, errForm{err.Error()}
 		}
 		n.Server = srv
+		if srv != oldServer && oldToken != "" && n.Token == oldToken {
+			ch.Ntfy = &n
+			return nil, reenter("access token")
+		}
 		n.Enabled = ch.Enabled
 		ch.Ntfy = &n
 	case kindEmail:
 		e := *ch.Email
+		old := e
 		e.Host, e.Security, e.Username, e.From = v("email_host"), v("email_security"), v("email_username"), v("email_from")
 		e.Port, _ = strconv.Atoi(v("email_port"))
 		to := v("email_to")
@@ -515,10 +521,15 @@ func (s *Server) parseChannel(r *http.Request, c *alertSettings, ch *channel) ([
 			return nil, errForm{err.Error()}
 		}
 		e.To = list
+		if (e.Host != old.Host || e.Port != old.Port || e.Security != old.Security) && old.Password != "" && e.Password == old.Password {
+			ch.Email = &e
+			return nil, reenter("password")
+		}
 		e.Enabled = ch.Enabled
 		ch.Email = &e
 	case kindWebhook:
 		wh := *ch.Webhook
+		old := wh
 		wh.Format = v("webhook_format")
 		if u := v("webhook_url"); u != "" {
 			if err := notify.CheckWebhook(u, wh.Format); err != nil {
@@ -546,9 +557,28 @@ func (s *Server) parseChannel(r *http.Request, c *alertSettings, ch *channel) ([
 			ch.Webhook = &wh
 			return nil, errForm{"the Authorization header value must be one line"}
 		}
+		if wh.URL != old.URL && old.Auth != "" && wh.Auth == old.Auth {
+			was, err := s.box.Open(old.URL, sealAAD(ch.ID, "url"))
+			if err != nil || !sameSite(was, v("webhook_url")) {
+				ch.Webhook = &wh
+				return nil, reenter("Authorization header")
+			}
+		}
 		ch.Webhook = &wh
 	}
 	return changed, nil
+}
+
+// reenter: a stored secret goes only to the address it was entered for.
+func reenter(what string) error {
+	return errForm{"the address changed: enter the " + what + " again (or clear it), so the stored one can't be sent to another address"}
+}
+
+// sameSite reports whether two URLs have the same scheme and host.
+func sameSite(a, b string) bool {
+	x, err1 := url.Parse(a)
+	y, err2 := url.Parse(b)
+	return err1 == nil && err2 == nil && x.Scheme == y.Scheme && strings.EqualFold(x.Host, y.Host)
 }
 
 // oneLineForm trims a single-line form value and drops control characters.

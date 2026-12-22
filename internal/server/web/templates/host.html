@@ -99,6 +99,8 @@
   <p class="muted">This host's agent can't do this yet. <a href="?tab=agent">Update it</a> to 0.15.0-alpha.2 or later.</p>
   {{else if not $.Console.Enabled}}
   <p class="muted">Consoles are turned off on the server: <a href="/settings/console">Console settings</a>.</p>
+  {{else if and (not $.Console.Allowed) $.Console.AllHosts (eq .A.LastTransport "tunnel")}}
+  <p class="muted">This host is on the tunnel, where the "all hosts" setting doesn't count. Run <code>minirmm-agent console on</code> on it and restart the agent.</p>
   {{else if not $.Console.Allowed}}
   <p class="muted">Not turned on for this host. Allow all hosts in <a href="/settings/console">Console settings</a>, or run <code>minirmm-agent console on</code> on it{{if eq .A.OSID "windows"}} in an elevated PowerShell{{else}} as root{{end}} and restart the agent.</p>
   {{else}}
@@ -372,6 +374,7 @@
           <option value="auto" {{if eq .A.TransportWant "auto"}}selected{{end}}>auto</option>
           <option value="tunnel" {{if eq .A.TransportWant "tunnel"}}selected{{end}}>tunnel</option>
         </select>
+        <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" size="6" pattern="[0-9]{6}" placeholder="code" aria-label="Authenticator code" title="Your authenticator code" required>
         <button type="submit" class="small">Set</button>
       </form>
     </dd>

@@ -155,7 +155,29 @@ func (s *Server) AdminHandler() http.Handler {
 	mux.Handle("POST /enroll/tokens/{id}/expire", s.requireSession(s.handleExpireToken))
 	mux.Handle("GET /audit", s.requireSession(s.handleAudit))
 
-	return securityHeaders(sameOrigin(mux))
+	return securityHeaders(sameOrigin(capBodies(mux)))
+}
+
+// Form size limits. Before login a form holds a name, a password and a
+// code; the largest one after it is a saved script or a long host list.
+const (
+	maxLoginForm = 64 << 10
+	maxAdminForm = 2 << 20
+)
+
+// capBodies limits what a request may send. Uploads have their own limit.
+func capBodies(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		if r.Method == http.MethodPost && p != "/updates/upload" {
+			n := int64(maxAdminForm)
+			if p == "/login" || strings.HasPrefix(p, "/login/") || strings.HasPrefix(p, "/setup/") {
+				n = maxLoginForm
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, n)
+		}
+		h.ServeHTTP(w, r)
+	})
 }
 
 func securityHeaders(h http.Handler) http.Handler {

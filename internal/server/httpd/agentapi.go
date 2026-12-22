@@ -20,6 +20,7 @@ import (
 
 const (
 	maxAgentBody = 1 << 20
+	maxHostname  = 253
 	maxScanBody  = 8 << 20 // a scan of a big host lists thousands of packages
 )
 
@@ -239,6 +240,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		agentError(w, http.StatusBadRequest, "bad request body", "")
 		return
 	}
+	req.Facts.Hostname = printable(req.Facts.Hostname, maxHostname)
 	ctx := r.Context()
 	groupID, err := s.st.ConsumeEnrollToken(ctx, req.Token)
 	if errors.Is(err, store.ErrTokenInvalid) {
@@ -303,6 +305,7 @@ func (s *Server) handleCheckin(w http.ResponseWriter, r *http.Request) {
 		agentError(w, http.StatusBadRequest, "bad request body", "")
 		return
 	}
+	req.Facts.Hostname = printable(req.Facts.Hostname, maxHostname)
 	ctx := r.Context()
 	if err := s.st.RecordCheckin(ctx, a.ID, req.Facts, agentIP(r), a.Transport); err != nil {
 		s.internalError(w, err)

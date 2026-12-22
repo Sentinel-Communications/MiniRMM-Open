@@ -79,8 +79,13 @@ func isServerHost(a *store.Agent) bool {
 
 // allows reports whether a console may open on a.
 func (c consoleConfig) allows(a *store.Agent) bool {
-	return c.Enabled && !a.Revoked() && !isServerHost(a) && a.Console != "" && (a.ConsoleMode != api.ConsoleAuto || c.AllHosts)
+	return c.Enabled && !a.Revoked() && !isServerHost(a) && a.Console != "" && (a.ConsoleMode != api.ConsoleAuto || c.AllHosts && !overTunnel(a))
 }
+
+// overTunnel: the agent last came in through Cloudflare. There it can't
+// check that it talks to this server, so it takes the "all hosts" settings
+// only over the LAN; the host's own config must allow consoles or scripts.
+func overTunnel(a *store.Agent) bool { return a.LastTransport == api.TransportTunnel }
 
 func defaultConsoleConfig() consoleConfig {
 	return consoleConfig{Record: true, RecordDays: 90, RecordMiB: 20, Alert: true, IdleMin: 15, MaxMin: 240}

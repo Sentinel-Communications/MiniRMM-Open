@@ -96,12 +96,12 @@ func TestPVESettingsAndMapping(t *testing.T) {
 		t.Fatalf("test connection: %q", f)
 	}
 	// A wrong fingerprint: the error offers the real one to compare.
-	e.b.post("/settings/proxmox", url.Values{"url": {e.pve.URL}, "token_id": {e.pve.TokenID}, "fingerprint": {strings.Repeat("ab", 32)}, "retention_days": {"7"}})
+	e.b.post("/settings/proxmox", url.Values{"url": {e.pve.URL}, "token_id": {e.pve.TokenID}, "secret": {e.pve.Secret}, "fingerprint": {strings.Repeat("ab", 32)}, "retention_days": {"7"}})
 	_, body := e.b.post("/settings/proxmox/test", url.Values{})
 	if !strings.Contains(body, "Connection failed") || !strings.Contains(body, pve.Fingerprint(e.pve.Cert)) {
 		t.Fatal("fingerprint mismatch not explained")
 	}
-	e.b.post("/settings/proxmox", url.Values{"url": {e.pve.URL}, "token_id": {e.pve.TokenID}, "fingerprint": {pve.Fingerprint(e.pve.Cert)}, "retention_days": {"7"}})
+	e.b.post("/settings/proxmox", url.Values{"url": {e.pve.URL}, "token_id": {e.pve.TokenID}, "secret": {e.pve.Secret}, "fingerprint": {pve.Fingerprint(e.pve.Cert)}, "retention_days": {"7"}})
 
 	// A token without VM.Audit (privilege separation with the role only on
 	// its user): Proxmox lists no guests and says nothing; Test connection

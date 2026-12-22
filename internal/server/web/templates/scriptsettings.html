@@ -9,6 +9,7 @@
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <label class="check"><input type="checkbox" name="enabled" {{if .C.Enabled}}checked{{end}}> Allow saved scripts to run</label>
     <label class="check"><input type="checkbox" name="all_hosts" {{if .C.AllHosts}}checked{{end}}> Allow on all hosts, Proxmox nodes and hosts added later included</label>
+    <p class="muted small">Hosts on the tunnel need their own config to allow it. If this server runs on one of your Proxmox nodes, root on that node (or on another node of its cluster) can reach the server itself: run <code>minirmm-agent scripts off</code> on those nodes to close that way in.</p>
     <p class="warn small">With this on, whoever controls this server can run anything on every host. Without it, only on hosts that turned scripts on themselves.</p>
     <label class="check"><input type="checkbox" name="alert" {{if .C.Alert}}checked{{end}}> Alert when a script runs</label>
     <label>Authenticator code <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required></label>

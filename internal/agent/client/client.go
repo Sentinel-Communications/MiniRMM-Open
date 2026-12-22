@@ -146,7 +146,7 @@ func New(cfg *config.Config, log *slog.Logger) (*Client, error) {
 		IdleConnTimeout:     90 * time.Second,
 		MaxIdleConns:        2,
 	}
-	c.http = &http.Client{Transport: c.tr, Timeout: 60 * time.Second}
+	c.http = &http.Client{Transport: c.tr, Timeout: 60 * time.Second, CheckRedirect: noRedirects}
 	c.initTunnel()
 	if err := c.loadTransportState(); err != nil {
 		log.Warn("ignoring unreadable transport state", "err", err)

@@ -7,6 +7,9 @@ import (
 	"time"
 )
 
+// maxAuditDetail has room for a script run on the most hosts allowed.
+const maxAuditDetail = 64 << 10
+
 // AuditEntry is one row of the audit log.
 type AuditEntry struct {
 	ID     int64
@@ -21,6 +24,9 @@ type AuditEntry struct {
 // Audit appends to the audit log. Failures are returned, but callers usually
 // log them rather than fail the action that was already taken.
 func (s *Store) Audit(ctx context.Context, actor, action, target, detail, ip string) error {
+	// Some of this comes from failed logins and agents: keep it bounded.
+	actor, action, target, ip = clipTo(actor, maxName), clipTo(action, maxName), clipTo(target, maxName), clipTo(ip, maxName)
+	detail = clipTo(detail, maxAuditDetail)
 	_, err := s.db.ExecContext(ctx, `INSERT INTO audit (at, actor, action, target, detail, ip) VALUES (?, ?, ?, ?, ?, ?)`,
 		time.Now().Unix(), actor, action, target, detail, ip)
 	return err

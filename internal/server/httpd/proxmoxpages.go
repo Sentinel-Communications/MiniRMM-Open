@@ -70,6 +70,14 @@ func (s *Server) handleSavePVESettings(w http.ResponseWriter, r *http.Request) {
 	if v("method") == pveMethodAgent {
 		c.Method = pveMethodAgent
 	}
+	// The stored secret goes only where it was entered for.
+	moved := c.URL != old.URL || c.TokenID != old.TokenID || c.Fingerprint != old.Fingerprint
+	if n, err := pve.Check(pve.Config{URL: c.URL, TokenID: c.TokenID, Fingerprint: c.Fingerprint}); err == nil {
+		moved = n.URL != old.URL || n.TokenID != old.TokenID || n.Fingerprint != old.Fingerprint
+	}
+	if moved && !secretChanged {
+		c.Secret = ""
+	}
 	if r.PostFormValue("remove") == "1" {
 		c = pveSettings{RetentionDays: 7, RelupRetentionDays: 7}
 	} else if c.agentMode() {
@@ -85,7 +93,11 @@ func (s *Server) handleSavePVESettings(w http.ResponseWriter, r *http.Request) {
 		}
 		c.URL, c.Fingerprint = checked.URL, checked.Fingerprint
 		if c.Secret == "" {
-			s.pveSettingsPage(w, r, http.StatusBadRequest, &c, "Enter the API token's secret.")
+			msg := "Enter the API token's secret."
+			if old.Secret != "" {
+				msg = "The URL, token ID or fingerprint changed: enter the API token's secret again, so the stored one can't be sent to another address."
+			}
+			s.pveSettingsPage(w, r, http.StatusBadRequest, &c, msg)
 			return
 		}
 		if c.RetentionDays < 1 || c.RetentionDays > 365 || c.RelupRetentionDays < 1 || c.RelupRetentionDays > 365 {

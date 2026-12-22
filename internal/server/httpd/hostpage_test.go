@@ -52,7 +52,7 @@ func TestHostPageTabs(t *testing.T) {
 	}
 	// A form returns to the tab it is on.
 	for path, f := range map[string]url.Values{
-		"/transport": {"transport": {"lan"}},
+		"/transport": {"transport": {"lan"}, "code": {b.code()}},
 		"/group":     {"group_id": {"1"}},
 		"/jobs":      {"action": {"update-agent"}},
 	} {

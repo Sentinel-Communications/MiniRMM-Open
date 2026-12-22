@@ -86,6 +86,9 @@ func (s *Store) ResetUser(ctx context.Context, username, passwordHash string) er
 			return err
 		}
 	}
+	if err := dropLinksByTx(ctx, tx, username); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -145,6 +148,13 @@ func (s *Store) CountUsers(ctx context.Context) (int, error) {
 	return n, err
 }
 
+// dropLinksByTx ends the unused setup links an admin made, when the account
+// is deleted or reset: they would let whoever made them back in.
+func dropLinksByTx(ctx context.Context, tx *sql.Tx, username string) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM setup_links WHERE created_by = ? COLLATE NOCASE AND used_at IS NULL`, username)
+	return err
+}
+
 // ErrLastUser stops deleting the only remaining admin.
 var ErrLastUser = errors.New("store: cannot delete the last admin account")
 
@@ -170,6 +180,9 @@ func (s *Store) DeleteUser(ctx context.Context, username string) error {
 		return ErrNotFound
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM setup_links WHERE username = ? AND used_at IS NULL`, username); err != nil {
+		return err
+	}
+	if err := dropLinksByTx(ctx, tx, username); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -435,6 +448,9 @@ func (s *Store) CompleteSetupLink(ctx context.Context, tok, username, passwordHa
 			if _, err := tx.ExecContext(ctx, q, passwordHash, id); err != nil {
 				return 0, err
 			}
+		}
+		if err := dropLinksByTx(ctx, tx, username); err != nil {
+			return 0, err
 		}
 	} else {
 		res, err := tx.ExecContext(ctx, `INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?)`, username, passwordHash, now)

@@ -156,7 +156,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		fail("Too many login attempts. Wait a minute and try again.")
 		return
 	}
-	username := strings.TrimSpace(r.PostFormValue("username"))
+	username := printable(strings.TrimSpace(r.PostFormValue("username")), 64) // it goes into the logs
 	password := r.PostFormValue("password")
 	u, err := s.st.GetUser(ctx, username)
 	if err != nil {
@@ -654,12 +654,20 @@ func (s *Server) handleCreateSetupLink(w http.ResponseWriter, r *http.Request) {
 		fail("Unknown link type.")
 		return
 	}
+	if !s.needCode(w, r, "user.setup-link", "", "/users") {
+		return
+	}
 	tok, err := s.st.CreateSetupLink(ctx, username, kind, si.Username, setupLinkTTL)
 	if err != nil {
 		s.pageError(w, r, err)
 		return
 	}
 	_ = s.st.Audit(ctx, si.Username, "user.setup-link", "", "kind="+kind+" user="+username, remoteIP(r))
+	verb := "a setup link for a new admin, "
+	if kind == store.SetupReset {
+		verb = "a reset link for the admin "
+	}
+	s.adminChanged(r, "/users", si.Username+" made "+verb+username, si.Username+" made "+verb+username+", from "+remoteIP(r)+".")
 	what := "Send this link to " + username + " over a channel you trust. It works once, for 24 hours."
 	if kind == store.SetupReset {
 		what += " Using it sets a new password and removes their authenticator and recovery codes; their current password keeps working until then."
@@ -678,6 +686,9 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		s.usersPage(w, r, http.StatusBadRequest, d)
 		return
 	}
+	if !s.needCode(w, r, "user.delete", "", "/users") {
+		return
+	}
 	err := s.st.DeleteUser(r.Context(), name)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -694,5 +705,6 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 	}
 	s.log.Info("admin user deleted", "user", name, "by", si.Username)
 	_ = s.st.Audit(r.Context(), si.Username, "user.delete", "", "user="+name, remoteIP(r))
+	s.adminChanged(r, "/users", "Admin "+name+" deleted by "+si.Username, si.Username+" deleted the admin "+name+", from "+remoteIP(r)+".")
 	http.Redirect(w, r, "/users?flash="+url.QueryEscape("Deleted "+name+"."), http.StatusSeeOther)
 }

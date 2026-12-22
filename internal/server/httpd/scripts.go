@@ -57,6 +57,8 @@ func (c scriptConfig) refusal(a *store.Agent, lang string) string {
 		return "turned off on the host"
 	case a.ScriptsMode == api.ScriptsAuto && !c.AllHosts:
 		return "the host leaves it to the server, which doesn't allow all hosts"
+	case a.ScriptsMode == api.ScriptsAuto && overTunnel(a):
+		return "it is on the tunnel, where its own config must allow scripts"
 	case lang == api.LangShell && a.OSID == "windows":
 		return "a shell script can't run on Windows"
 	case lang == api.LangPowerShell && a.OSID != "windows":

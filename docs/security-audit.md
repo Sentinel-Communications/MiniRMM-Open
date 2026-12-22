@@ -1,8 +1,30 @@
 # MiniRMM security audits
 
-1. [Audit 3: before the public release (2026-12-20)](#audit-3-before-the-public-release-2026-12-20): everything since the milestone 12 audit, 0.13 to 0.17.
-2. [Milestone 12 audit (2026-12-13)](#milestone-12-audit-2026-12-13): everything since the milestone 10 audit, plus every trust boundary checked again.
-3. [Milestone 10 audit (2026-12-12)](#minirmm-security-audit-milestone-10): the whole code base, read package by package.
+1. [Audit 4: the whole code base (2026-12-22)](#audit-4-the-whole-code-base-2026-12-22)
+2. [Audit 3: before the public release (2026-12-20)](#audit-3-before-the-public-release-2026-12-20): everything since the milestone 12 audit, 0.13 to 0.17.
+3. [Milestone 12 audit (2026-12-13)](#milestone-12-audit-2026-12-13): everything since the milestone 10 audit, plus every trust boundary checked again.
+4. [Milestone 10 audit (2026-12-12)](#minirmm-security-audit-milestone-10): the whole code base, read package by package.
+
+## Audit 4: the whole code base (2026-12-22)
+
+Audit of 0.18.2, fixed in 0.18.3. Login, sessions, the agent API, the agent, outgoing requests, installers and workflows were read again; every lead was tested where it could be. Rollout, rolling-update and policy code was only skimmed. Each fix has a test that fails without it, except J4 and J10.
+
+| # | Severity | Finding | State |
+|---|---|---|---|
+| J1 | High (needs an admin session) | The tunnel settings and a host's transport could be changed without an authenticator code or an alert. That could point agents at another HTTPS server, which they trusted enough to run its scripts as root, even with scripts turned off | Fixed: code and alert; the "all hosts" settings count only over the LAN; `transport: lan` on a host can't be overridden |
+| J2 | High (needs an admin session) | A session could make a new admin, or a reset link for another, without a code. The new admin's own authenticator then opened consoles and scripts | Fixed: code and alert |
+| J3 | Medium (needs the server's account) | `install-server.sh`, run as root, followed a symlink that the `minirmm` account could put in place of its download folder, and gave that account the folder it pointed to | Fixed: everything inside the data folder is written as `minirmm` |
+| J4 | Medium | Releases were built with Go 1.26.0, without later security fixes | Fixed: exact, current version in the workflows. Update it for each release |
+| J5 | Medium | The login page put usernames of up to 10 MB into the audit log, without logging in | Fixed: form limits (64 KiB before login), audit fields and host facts cut |
+| J6 | Low | A stored secret (Proxmox, email, ntfy, webhook, SNMP) was kept when its address changed, so a session could have it sent elsewhere | Fixed: enter it again |
+| J7 | Low | A setup link outlived the admin who made it | Fixed |
+| J8 | Low | The agent followed redirects, which carry the Cloudflare Access secret to other hosts | Fixed: none followed |
+| J9 | Low | `install-server.sh` accepted an older signed release than the one asked for or installed | Fixed |
+| J10 | Info (design) | Consoles and scripts are refused on the server's machine, but root on the Proxmox node that runs it can still get in | Documented: turn them off on those nodes |
+
+**What remains over the tunnel:** whoever controls the tunnel's hostname can still send patch, reboot and agent update jobs, within the limits the agent sets itself, and sees the agent's token. Use `transport: lan` on hosts that don't need the tunnel.
+
+**Not covered:** `govulncheck`, running the Windows code, a real Cloudflare tunnel and load tests.
 
 ## Audit 3: before the public release (2026-12-20)
 

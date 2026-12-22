@@ -63,6 +63,29 @@ func (s *Server) freshCode(r *http.Request) (problem string, err error) {
 	return "", nil
 }
 
+// needCode asks for a fresh authenticator code before a change that could
+// hand control to someone else: a session left open, or stolen, must not be
+// enough. Without one it audits the refusal, goes back and returns false.
+func (s *Server) needCode(w http.ResponseWriter, r *http.Request, what, target, back string) bool {
+	problem, err := s.freshCode(r)
+	if err != nil {
+		s.pageError(w, r, err)
+		return false
+	}
+	if problem != "" {
+		_ = s.st.Audit(r.Context(), sessionFrom(r).Username, what+".refused", target, "wrong code", remoteIP(r))
+		redirectFlash(w, r, back, "Not changed. "+problem)
+		return false
+	}
+	return true
+}
+
+// adminChanged alerts on a change to who or what controls MiniRMM.
+func (s *Server) adminChanged(r *http.Request, path, title, body string) {
+	s.raise(r.Context(), alertIn{Type: alertAdminChange, Key: fmt.Sprint(time.Now().UnixNano()), Path: path, Title: title,
+		Body: body + " If this wasn't expected, someone may be using an admin's session."})
+}
+
 // handleOpenConsole starts a session and goes to its terminal.
 func (s *Server) handleOpenConsole(w http.ResponseWriter, r *http.Request) {
 	ctx, si := r.Context(), sessionFrom(r)

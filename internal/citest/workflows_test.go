@@ -110,3 +110,28 @@ func TestWorkflows(t *testing.T) {
 		}
 	}
 }
+
+// Every job builds with one exact Go version: go.mod's names only the
+// language version, and its first release lacks later security fixes.
+func TestWorkflowGoVersion(t *testing.T) {
+	seen := ""
+	for _, f := range []string{"release.yml", "test.yml"} {
+		b, err := os.ReadFile("../../.github/workflows/" + f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		setups := strings.Count(string(b), "actions/setup-go@")
+		vs := regexp.MustCompile(`go-version: '(\d+\.\d+\.\d+)'`).FindAllStringSubmatch(string(b), -1)
+		if setups == 0 || len(vs) != setups {
+			t.Fatalf("%s: %d setup-go steps, %d exact versions", f, setups, len(vs))
+		}
+		for _, v := range vs {
+			if seen == "" {
+				seen = v[1]
+			}
+			if v[1] != seen || strings.HasSuffix(v[1], ".0") {
+				t.Errorf("%s builds with Go %s (others: %s)", f, v[1], seen)
+			}
+		}
+	}
+}
