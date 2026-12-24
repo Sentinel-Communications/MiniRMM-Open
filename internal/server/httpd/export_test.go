@@ -3,6 +3,9 @@ package httpd
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/sentinel-communications/minirmm-open/internal/server/monitor"
@@ -135,9 +138,29 @@ func SetUpgradeStatusDir(d string) func() {
 
 // ResetLimits forgets failed codes, so a test can go on after wrong ones.
 func (s *Server) ResetLimits() {
-	for _, l := range []*rateLimiter{s.mfaUserMin, s.mfaUserHour, s.mfaIP} {
+	for _, l := range []*rateLimiter{s.mfaUserMin, s.mfaUserHour, s.mfaIP, s.codeMin, s.codeHour} {
 		l.mu.Lock()
 		clear(l.hits)
 		l.mu.Unlock()
 	}
+}
+
+// SetImageLimit changes the image lookups a host gets.
+func SetImageLimit(s *Server, n int) (restore func()) {
+	old := s.imageLimit
+	s.imageLimit = newRateLimiter(n, 24*time.Hour)
+	return func() { s.imageLimit = old }
+}
+
+// HangUp posts with a session, cancels the request while it is handled and
+// returns what the handler sees.
+func HangUp(s *Server, c *http.Cookie, csrf string) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := httptest.NewRequest(http.MethodPost, "/x", strings.NewReader(url.Values{"csrf": {csrf}}.Encode())).WithContext(ctx)
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.AddCookie(c)
+	err := http.ErrAbortHandler
+	s.requireSession(func(_ http.ResponseWriter, r *http.Request) { cancel(); err = r.Context().Err() }).ServeHTTP(httptest.NewRecorder(), r)
+	return err
 }

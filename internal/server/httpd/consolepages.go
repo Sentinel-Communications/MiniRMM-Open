@@ -39,8 +39,10 @@ func (s *Server) consoleCardFor(r *http.Request, a *store.Agent) consoleCard {
 // text says what is wrong, for the user.
 func (s *Server) freshCode(r *http.Request) (problem string, err error) {
 	si, ctx := sessionFrom(r), r.Context()
-	if s.mfaBlocked(r, si.Username) {
-		return "Too many wrong codes. Wait and try again later.", nil
+	// Counted per session, apart from logins: whoever holds a stolen
+	// session can't lock the admin out by entering wrong codes.
+	if s.codeMin.Blocked(si.cookie) || s.codeHour.Blocked(si.cookie) {
+		return "Too many wrong codes in this session. Wait, or log out and in again.", nil
 	}
 	u, err := s.st.GetUserByID(ctx, si.UserID)
 	if err != nil {
@@ -57,7 +59,12 @@ func (s *Server) freshCode(r *http.Request) (problem string, err error) {
 		}
 	}
 	if !ok {
-		s.mfaFailed(r, si.Username)
+		s.codeMin.Fail(si.cookie)
+		s.codeHour.Fail(si.cookie)
+		if s.codeHour.Blocked(si.cookie) {
+			s.log.Warn("codes locked for an hour in one session after repeated failures: someone may be using an admin's session", "user", si.Username, "ip", remoteIP(r))
+			_ = s.st.Audit(ctx, si.Username, "session.codes-locked", "", "", remoteIP(r))
+		}
 		return "Wrong or already used authenticator code. A code works once: if you just logged in, wait for the next one.", nil
 	}
 	return "", nil

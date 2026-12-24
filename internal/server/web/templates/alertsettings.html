@@ -85,6 +85,7 @@
   <label>Dashboard URL for links <input name="dashboard_url" value="{{.C.DashboardURL}}" placeholder="{{.DefaultURL}}"></label>
 </section>
 </div>
+<label>Authenticator code <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required></label>
 <button type="submit">Save</button>
 </form>
 {{end}}

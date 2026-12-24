@@ -135,7 +135,7 @@ func (s *Server) queueAction(ctx context.Context, a *store.Agent, act jobAction,
 		return "", "a " + act.Type + " job is already queued or running", nil
 	}
 	if act.Type == typeUpdateAgent {
-		params, refusal, err := s.updateParams(ctx, a)
+		params, refusal, err := s.updateParams(ctx, a, "")
 		if err != nil || refusal != "" {
 			return "", refusal, err
 		}

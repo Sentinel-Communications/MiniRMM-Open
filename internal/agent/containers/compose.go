@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 // What Docker Compose writes on the containers it makes.
@@ -58,11 +60,24 @@ func projectOf(l map[string]string) (*project, error) {
 			p.env = append(p.env, f)
 		}
 	}
+	if len(p.env) == 0 {
+		// Compose reads .env by itself.
+		if f := filepath.Join(p.dir, ".env"); exists(f) {
+			if err := plainFile(f); err != nil {
+				return nil, err
+			}
+		}
+	}
 	return p, nil
 }
 
+func exists(f string) bool {
+	_, err := os.Lstat(f)
+	return !errors.Is(err, os.ErrNotExist)
+}
+
 // plainFile: the update runs as root, so a file any account may write to is
-// refused.
+// refused, and so is one in a folder where any account may replace it.
 func plainFile(f string) error {
 	fi, err := os.Stat(f)
 	switch {
@@ -71,7 +86,168 @@ func plainFile(f string) error {
 	case fi.Mode().Perm()&0o002 != 0:
 		return fmt.Errorf("any account may write to its file %s", cut(f, 120))
 	}
+	real, err := filepath.EvalSymlinks(f)
+	if err != nil {
+		return fmt.Errorf("its file %s can't be read", cut(f, 120))
+	}
+	for _, p := range []string{filepath.Clean(f), real} {
+		for d := filepath.Dir(p); ; d = filepath.Dir(d) {
+			fi, err := os.Stat(d)
+			if err != nil {
+				return fmt.Errorf("its folder %s can't be read", cut(d, 120))
+			}
+			// Sticky folders such as /tmp: others can't replace the file.
+			if fi.Mode().Perm()&0o002 != 0 && fi.Mode()&os.ModeSticky == 0 {
+				return fmt.Errorf("any account may write to its folder %s", cut(d, 120))
+			}
+			if d == filepath.Dir(d) {
+				break
+			}
+		}
+	}
 	return nil
+}
+
+// checkRefs checks the files that Compose files pull in: include, extends
+// and env_file. Paths with variables, and remote ones, can't be followed.
+func checkRefs(files []string, projectDir string) error {
+	type item struct{ file, dir string }
+	var todo []item
+	for _, f := range files {
+		todo = append(todo, item{f, projectDir})
+	}
+	seen := map[string]bool{}
+	for len(todo) > 0 {
+		it := todo[0]
+		todo = todo[1:]
+		if seen[it.file] {
+			continue
+		}
+		if len(seen) == 100 {
+			return errors.New("its Compose files include too many others")
+		}
+		seen[it.file] = true
+		if fi, err := os.Stat(it.file); err != nil || fi.Size() > 4<<20 {
+			return fmt.Errorf("its file %s can't be read", cut(it.file, 120))
+		}
+		b, err := os.ReadFile(it.file)
+		if err != nil {
+			return fmt.Errorf("its file %s can't be read", cut(it.file, 120))
+		}
+		var doc yaml.Node
+		if err := yaml.Unmarshal(b, &doc); err != nil {
+			return fmt.Errorf("its file %s isn't valid YAML", cut(it.file, 120))
+		}
+		if len(doc.Content) == 0 {
+			continue
+		}
+		// ref checks one path; compose: it is a Compose file itself.
+		ref := func(n *yaml.Node, compose bool) error {
+			if n = plain(n); n == nil || n.Kind != yaml.ScalarNode || n.Value == "" || strings.Contains(n.Value, "$") || strings.Contains(n.Value, "://") || strings.HasPrefix(n.Value, "git@") {
+				return nil
+			}
+			f := n.Value
+			if !filepath.IsAbs(f) {
+				f = filepath.Join(it.dir, f)
+			}
+			if !exists(f) {
+				return nil // Compose says so itself, unless it is optional
+			}
+			if err := plainFile(f); err != nil {
+				return err
+			}
+			if compose {
+				todo = append(todo, item{f, filepath.Dir(f)})
+			}
+			return nil
+		}
+		root := doc.Content[0]
+		for _, inc := range each(get(root, "include")) {
+			paths, env := []*yaml.Node{inc}, []*yaml.Node(nil)
+			if inc.Kind == yaml.MappingNode {
+				paths, env = each(get(inc, "path")), each(get(inc, "env_file"))
+			}
+			for _, n := range paths {
+				if err := ref(n, true); err != nil {
+					return err
+				}
+			}
+			for _, n := range env {
+				if err := ref(n, false); err != nil {
+					return err
+				}
+			}
+		}
+		services := plain(get(root, "services"))
+		if services == nil || services.Kind != yaml.MappingNode {
+			continue
+		}
+		for i := 1; i < len(services.Content); i += 2 {
+			svc := services.Content[i]
+			if err := ref(get(get(svc, "extends"), "file"), true); err != nil {
+				return err
+			}
+			for _, n := range each(get(svc, "env_file")) {
+				if n.Kind == yaml.MappingNode {
+					n = get(n, "path")
+				}
+				if err := ref(n, false); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// plain follows a YAML alias.
+func plain(n *yaml.Node) *yaml.Node {
+	if n != nil && n.Kind == yaml.AliasNode {
+		return n.Alias
+	}
+	return n
+}
+
+// get returns a key's value, or nil.
+func get(n *yaml.Node, key string) *yaml.Node { return getDeep(n, key, 5) }
+
+// getDeep follows merges (<<) a few levels: they can be circular.
+func getDeep(n *yaml.Node, key string, levels int) *yaml.Node {
+	n = plain(n)
+	if n == nil || n.Kind != yaml.MappingNode || levels == 0 {
+		return nil
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i].Value == key {
+			return plain(n.Content[i+1])
+		}
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i].Tag == "!!merge" {
+			for _, m := range each(n.Content[i+1]) {
+				if v := getDeep(m, key, levels-1); v != nil {
+					return v
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// each returns a list's items, or the single value.
+func each(n *yaml.Node) []*yaml.Node {
+	n = plain(n)
+	if n == nil {
+		return nil
+	}
+	if n.Kind != yaml.SequenceNode {
+		return []*yaml.Node{n}
+	}
+	out := make([]*yaml.Node, len(n.Content))
+	for i, c := range n.Content {
+		out[i] = plain(c)
+	}
+	return out
 }
 
 func (p *project) args(cmd ...string) []string {
@@ -146,6 +322,9 @@ func Update(ctx context.Context, name string, out io.Writer) error {
 	}
 	if len(p.services) == 0 {
 		return errors.New("refused: none of its containers is running")
+	}
+	if err := checkRefs(p.files, p.dir); err != nil {
+		return fmt.Errorf("refused: %w", err)
 	}
 	fmt.Fprintf(out, "Project %s in %s\nRunning services: %s\n", p.name, p.dir, strings.Join(p.services, ", "))
 

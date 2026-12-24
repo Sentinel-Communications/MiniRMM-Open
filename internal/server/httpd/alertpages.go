@@ -1,7 +1,9 @@
 package httpd
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -241,6 +243,105 @@ func (s *Server) editAlertSettings(ctx context.Context, f func(c *alertSettings)
 }
 
 // errForm is a validation error to show on the form.
+// changeAlertSettings edits the settings after a fresh authenticator code,
+// and tells the channels that got such alerts before the change: turning
+// alerts off or away must not go unnoticed. A wrong code is an errForm.
+func (s *Server) changeAlertSettings(r *http.Request, what string, f func(c *alertSettings) error) (*alertSettings, error) {
+	ctx, si := r.Context(), sessionFrom(r)
+	var before []byte
+	c, err := s.editAlertSettings(ctx, func(c *alertSettings) error {
+		var err error
+		if before, err = json.Marshal(c); err != nil {
+			return err
+		}
+		if err := f(c); err != nil {
+			return err
+		}
+		problem, err := s.freshCode(r) // last, so a typo elsewhere doesn't use up the code
+		if err != nil {
+			return err
+		}
+		if problem != "" {
+			_ = s.st.Audit(ctx, si.Username, what+".refused", r.PathValue("id"), "wrong code", remoteIP(r))
+			return errForm{problem}
+		}
+		return nil
+	})
+	if err != nil {
+		return c, err
+	}
+	if after, err := json.Marshal(c); err == nil && !bytes.Equal(before, after) {
+		old := &alertSettings{}
+		if err := json.Unmarshal(before, old); err != nil {
+			return c, err
+		}
+		s.tellBefore(ctx, old, si.Username, remoteIP(r))
+	}
+	return c, nil
+}
+
+// tellBefore sends the alert about changed alert settings at once, by the
+// settings from before the change. The alert worker, which knows only the
+// new ones, retries what fails.
+func (s *Server) tellBefore(ctx context.Context, old *alertSettings, user, ip string) {
+	now := time.Now()
+	t, _ := alertTypeOf(alertAdminChange)
+	a := &store.Alert{Type: alertAdminChange, Key: fmt.Sprint(now.UnixNano()), Title: "Alert settings changed by " + user,
+		Body:     user + " changed where or when alerts are sent, from " + ip + ". The audit log has the details. If this wasn't expected, someone may be using an admin's session.",
+		Priority: t.Priority, State: store.AlertPending, CreatedAt: now, DueAt: now.Add(2 * time.Minute),
+		URL: strings.TrimRight(s.dashboardURL(old), "/") + "/audit", Deliveries: map[string]string{}}
+	for _, id := range old.targets(a.Type, "", 0, a.Priority) {
+		a.Deliveries[id] = store.DeliveryPending
+	}
+	if len(a.Deliveries) == 0 {
+		a.State = store.AlertLogged
+	}
+	if err := s.st.InsertAlert(ctx, a); err != nil {
+		s.log.Error("alert", "type", a.Type, "err", err) // still try to send it
+	}
+	if a.State == store.AlertLogged {
+		return
+	}
+	msg := s.alertMessage(ctx, a)
+	sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	type result struct {
+		id  string
+		err error
+	}
+	results := make(chan result, len(a.Deliveries))
+	n := len(a.Deliveries)
+	for id := range a.Deliveries {
+		go func() {
+			err := errors.New("sending failed")
+			defer func() { results <- result{id, err} }()
+			s.safely("alert about alert settings", func() {
+				var snd notify.Sender
+				if snd, err = s.sender(old.channel(id)); err == nil {
+					err = snd.Send(sctx, msg)
+				}
+			})
+		}()
+	}
+	var errs []string
+	for range n {
+		if r := <-results; r.err != nil {
+			errs = append(errs, r.err.Error())
+		} else {
+			a.Deliveries[r.id] = store.DeliverySent
+		}
+	}
+	a.Attempts, a.LastError = 1, strings.Join(errs, "; ")
+	if len(errs) == 0 {
+		a.State, a.SentAt = store.AlertSent, now
+	} else {
+		s.log.Warn("alert delivery", "alert", a.ID, "type", a.Type, "err", a.LastError)
+	}
+	if err := s.st.SaveDelivery(ctx, a); err != nil {
+		s.log.Error("alert", "type", a.Type, "err", err)
+	}
+}
+
 type errForm struct{ msg string }
 
 func (e errForm) Error() string { return e.msg }
@@ -250,7 +351,7 @@ func (e errForm) Error() string { return e.msg }
 func (s *Server) handleSaveAlertSettings(w http.ResponseWriter, r *http.Request) {
 	si := sessionFrom(r)
 	ctx := r.Context()
-	c, err := s.editAlertSettings(ctx, func(c *alertSettings) error { return parseGeneralAlertSettings(r, c) })
+	c, err := s.changeAlertSettings(r, "settings.alerts", func(c *alertSettings) error { return parseGeneralAlertSettings(r, c) })
 	var fe errForm
 	switch {
 	case errors.As(err, &fe):
@@ -392,7 +493,7 @@ func (s *Server) handleSaveChannel(w http.ResponseWriter, r *http.Request) {
 	isNew := id == ""
 	var form *channel
 	var changed []string
-	_, err := s.editAlertSettings(ctx, func(c *alertSettings) error {
+	_, err := s.changeAlertSettings(r, "settings.alerts.channel", func(c *alertSettings) error {
 		var ch *channel
 		if isNew {
 			ch = newChannel(r.PostFormValue("kind"))
@@ -590,7 +691,7 @@ func (s *Server) handleDeleteChannel(w http.ResponseWriter, r *http.Request) {
 	si := sessionFrom(r)
 	id := r.PathValue("id")
 	var name string
-	_, err := s.editAlertSettings(r.Context(), func(c *alertSettings) error {
+	_, err := s.changeAlertSettings(r, "settings.alerts.channel", func(c *alertSettings) error {
 		ch := c.channel(id)
 		if ch == nil {
 			return store.ErrNotFound
@@ -602,8 +703,12 @@ func (s *Server) handleDeleteChannel(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
+	var fe errForm
 	if errors.Is(err, store.ErrNotFound) {
 		s.notFound(w, r)
+		return
+	} else if errors.As(err, &fe) {
+		redirectFlash(w, r, "/settings/alerts", "Not deleted. "+fe.msg)
 		return
 	} else if err != nil {
 		s.pageError(w, r, err)
@@ -734,7 +839,7 @@ func (s *Server) handleSaveRule(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	isNew := id == ""
 	ru := &rule{}
-	c, err := s.editAlertSettings(ctx, func(c *alertSettings) error {
+	c, err := s.changeAlertSettings(r, "settings.alerts.rule", func(c *alertSettings) error {
 		if isNew {
 			ru.ID = strings.ToLower(store.NewID())[:12]
 		} else if _, old := c.rule(id); old == nil {
@@ -833,7 +938,7 @@ func (s *Server) parseRule(r *http.Request, c *alertSettings, ru *rule) error {
 func (s *Server) handleDeleteRule(w http.ResponseWriter, r *http.Request) {
 	si := sessionFrom(r)
 	id := r.PathValue("id")
-	_, err := s.editAlertSettings(r.Context(), func(c *alertSettings) error {
+	_, err := s.changeAlertSettings(r, "settings.alerts.rule", func(c *alertSettings) error {
 		i, _ := c.rule(id)
 		if i < 0 {
 			return store.ErrNotFound
@@ -841,8 +946,12 @@ func (s *Server) handleDeleteRule(w http.ResponseWriter, r *http.Request) {
 		c.Rules = slices.Delete(c.Rules, i, i+1)
 		return nil
 	})
+	var fe errForm
 	if errors.Is(err, store.ErrNotFound) {
 		s.notFound(w, r)
+		return
+	} else if errors.As(err, &fe) {
+		redirectFlash(w, r, "/settings/alerts", "Not deleted. "+fe.msg)
 		return
 	} else if err != nil {
 		s.pageError(w, r, err)

@@ -80,6 +80,11 @@ func (s *Server) guard(h http.HandlerFunc, want func(*store.Session) bool, other
 			return
 		}
 		ctx := context.WithValue(r.Context(), sessCtxKey{}, sessInfo{Session: sess, cookie: cookie})
+		if r.Method == http.MethodPost {
+			// A change runs to its end when the browser goes away: hanging
+			// up at the right moment must not lose its audit entry or alert.
+			ctx = context.WithoutCancel(ctx)
+		}
 		h(w, r.WithContext(ctx))
 	})
 }
@@ -553,32 +558,12 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleNewRecoveryCodes(w http.ResponseWriter, r *http.Request) {
 	si := sessionFrom(r)
 	ctx := r.Context()
-	if s.mfaBlocked(r, si.Username) {
-		s.accountPage(w, r, http.StatusTooManyRequests, "", "Too many wrong codes. Wait and try again later.", nil)
-		return
-	}
-	u, err := s.st.GetUserByID(ctx, si.UserID)
-	if err != nil {
-		s.pageError(w, r, err)
-		return
-	}
 	// Needs a current TOTP code: a hijacked session alone cannot mint codes.
-	secret, err := s.box.Open(u.TOTPSealed, "totp:"+u.Username)
-	if err != nil {
+	if problem, err := s.freshCode(r); err != nil {
 		s.pageError(w, r, err)
 		return
-	}
-	step, ok := auth.VerifyTOTP(secret, r.PostFormValue("code"), time.Now(), u.TOTPLastStep)
-	if ok {
-		ok, err = s.st.UseTOTPStep(ctx, u.ID, step)
-		if err != nil {
-			s.pageError(w, r, err)
-			return
-		}
-	}
-	if !ok {
-		s.mfaFailed(r, si.Username)
-		s.accountPage(w, r, http.StatusUnauthorized, "", "Wrong or already used authenticator code.", nil)
+	} else if problem != "" {
+		s.accountPage(w, r, http.StatusUnauthorized, "", problem, nil)
 		return
 	}
 	codes := auth.NewRecoveryCodes()
@@ -586,11 +571,11 @@ func (s *Server) handleNewRecoveryCodes(w http.ResponseWriter, r *http.Request) 
 	for i, c := range codes {
 		hashes[i] = auth.HashRecoveryCode(c)
 	}
-	if err := s.st.ReplaceRecoveryCodes(ctx, u.ID, hashes); err != nil {
+	if err := s.st.ReplaceRecoveryCodes(ctx, si.UserID, hashes); err != nil {
 		s.pageError(w, r, err)
 		return
 	}
-	_ = s.st.Audit(ctx, u.Username, "user.recovery-codes", "", "", remoteIP(r))
+	_ = s.st.Audit(ctx, si.Username, "user.recovery-codes", "", "", remoteIP(r))
 	s.accountPage(w, r, http.StatusOK, "New recovery codes made. The old ones no longer work.", "", codes)
 }
 

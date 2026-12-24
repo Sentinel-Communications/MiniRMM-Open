@@ -26,6 +26,7 @@
   {{range .Channels}}<label class="check"><input type="checkbox" name="channel" value="{{.Value}}" {{if .Checked}}checked{{end}}> {{.Label}} <span class="muted">({{.Note}})</span></label>{{else}}<p class="muted small">No channels yet: <a href="/settings/alerts">add one</a> first.</p>{{end}}
 </section>
 </div>
+<label>Authenticator code <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required></label>
 <button type="submit">{{if .New}}Add rule{{else}}Save{{end}}</button>
 </form>
 {{if not .New}}
@@ -33,6 +34,7 @@
   <h2>Delete</h2>
   <form method="post" action="/settings/alerts/rules/{{.R.ID}}/delete" data-confirm="Delete this rule?">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" size="6" pattern="[0-9]{6}" placeholder="code" aria-label="Authenticator code" title="Your authenticator code" required>
     <button type="submit" class="danger">Delete rule</button>
   </form>
 </section>

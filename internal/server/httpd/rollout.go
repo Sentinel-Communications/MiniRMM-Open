@@ -248,9 +248,11 @@ func (s *Server) advanceRollout(ctx context.Context, r *store.Run, now time.Time
 	case phaseCanary:
 		// Offline canaries are not waited for: they become ordinary guests.
 		var keep []string
+		dropped := 0
 		for _, id := range ro.Canary {
 			if h := hostIn(hosts, id); h != nil && h.State == store.HostPending && !s.online(ctx, id, now) {
 				_ = s.st.AddRunEvent(ctx, r.ID, h.Hostname, "offline: not used as a canary")
+				dropped++
 				continue
 			}
 			keep = append(keep, id)
@@ -275,16 +277,25 @@ func (s *Server) advanceRollout(ctx context.Context, r *store.Run, now time.Time
 		}
 		p, _ := s.updatePolicy(ctx)
 		ro.Phase = phaseSoak
-		if r.Trigger == "schedule" && p.SoakHours > 0 {
-			ro.SoakUntil = now.Add(time.Duration(p.SoakHours) * time.Hour)
-			_ = s.st.AddRunEvent(ctx, r.ID, "", fmt.Sprintf("canary done; soaking until %s", ro.SoakUntil.Local().Format("2006-01-02 15:04")))
-		} else {
-			ro.Waiting = true
-			_ = s.st.AddRunEvent(ctx, r.ID, "", "canary done; waiting for Continue before the rest")
-		}
-		if len(ro.Canary) == 0 {
+		switch {
+		case len(ro.Canary) > 0:
+			if r.Trigger == "schedule" && p.SoakHours > 0 {
+				ro.SoakUntil = now.Add(time.Duration(p.SoakHours) * time.Hour)
+				_ = s.st.AddRunEvent(ctx, r.ID, "", fmt.Sprintf("canary done; soaking until %s", ro.SoakUntil.Local().Format("2006-01-02 15:04")))
+			} else {
+				ro.Waiting = true
+				_ = s.st.AddRunEvent(ctx, r.ID, "", "canary done; waiting for Continue before the rest")
+			}
+		case dropped > 0:
+			// Nothing tried the new version: an admin decides.
+			ro.Waiting, ro.SoakUntil = true, time.Time{}
+			_ = s.st.AddRunEvent(ctx, r.ID, "", "every canary is offline, so nothing has tried this version; waiting for Continue before the rest")
+			s.raise(ctx, alertIn{Type: alertRunSummary, Key: r.ID + ":canary", Path: "/runs/" + r.ID,
+				Title: "Agent rollout of " + ro.Version + " is waiting for you",
+				Body:  "Every canary host is offline, so nothing has tried this version yet. Continue the rollout from its page to update the other hosts anyway, or stop it."})
+		default:
 			ro.Phase, ro.Waiting, ro.SoakUntil = phaseGuests, false, time.Time{}
-			_ = s.st.AddRunEvent(ctx, r.ID, "", "no canary online; going on with the guests")
+			_ = s.st.AddRunEvent(ctx, r.ID, "", "no canary needs this update; going on with the guests")
 		}
 		return s.st.SaveRollout(ctx, ro)
 	case phaseSoak:
@@ -415,7 +426,7 @@ func (s *Server) releaseUpdates(ctx context.Context, r *store.Run, ro *store.Rol
 		if err != nil {
 			continue
 		}
-		params, refusal, err := s.updateParams(ctx, a)
+		params, refusal, err := s.updateParams(ctx, a, ro.Version)
 		if err != nil {
 			s.log.Error("rollout", "run", r.ID, "agent", a.ID, "err", err)
 			continue

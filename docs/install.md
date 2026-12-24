@@ -365,7 +365,7 @@ The CA fingerprint is still checked: the server's root certificate in the enroll
 - Every admin sets up an authenticator app (TOTP) at their first login and gets 10 single-use recovery codes. New codes can be made under your user name › *New recovery codes* (needs a current authenticator code).
 - **Settings › Users** makes one-time links (24 hours) for new admins and password resets. A reset link removes the user's authenticator and recovery codes when used.
 - Locked out with no recovery codes: on the server, `sudo -u minirmm minirmm-server admin reset NAME` prints a new password, removes TOTP and ends the user's sessions.
-- Five wrong authenticator codes in a minute, or twenty in an hour, lock that step for the user; the server logs a warning, since it means someone has the password.
+- Five wrong authenticator codes in a minute, or twenty in an hour, lock that step for the user; the server logs a warning, since it means someone has the password. Wrong codes entered while logged in are counted for that session only: logging out and in again helps.
 
 ## Proxmox snapshots
 
@@ -473,6 +473,8 @@ A host can be moved to the next release of its distribution from the dashboard: 
 
 ## Alerts
 
+Changing alert settings, channels or rules needs an authenticator code. The channels that got the alert "Admin account, tunnel, transport or alert settings changed" before the change are told of it, even one that is being deleted.
+
 Set up under **Settings › Alerts** (`/settings/alerts`), then press **Send test to ntfy** and **Send test email**.
 
 - **ntfy:** server URL (default `https://ntfy.sh`), topic and an optional access token for a self-hosted server. On the public ntfy.sh anyone who knows the topic can read it, so use a long random topic or your own server. Messages carry an **Open** button that links to the host, job or run.
@@ -550,7 +552,7 @@ Hosts with Docker (agents 0.20 and later) list their containers under **Hosts �
 **Newer images.** Turn on **Check once a day** on that page. The server asks the registries which image each tag points to now and compares it with what runs.
 
 - **What registries learn:** the server's address and the image names, as when Docker pulls. No image is downloaded.
-- **Which are asked:** Docker Hub, GitHub, LinuxServer, Quay, Google, Kubernetes, Microsoft, Amazon's public one, GitLab and Codeberg, and those you add. Others are not, because image names come from the hosts and shouldn't make the server connect anywhere. Private images, which need a login, can't be checked.
+- **Which are asked:** Docker Hub, GitHub, LinuxServer, Quay, Google, Kubernetes, Microsoft, Amazon's public one, GitLab and Codeberg, and those you add. Others are not, because image names come from the hosts and shouldn't make the server connect anywhere. Private images, which need a login, can't be checked. At most 300 lookups a day are made for one host.
 - **Tags:** a container is compared with the tag it was started with. One on `postgres:16.2` isn't told of 16.4; one on `postgres:16` is.
 - The **weekly report** has the number of containers with a newer image. There is no separate alert.
 
@@ -561,7 +563,7 @@ Hosts with Docker (agents 0.20 and later) list their containers under **Hosts �
 - Changes made to the Compose files since the last start are applied too.
 - Afterwards it watches the containers for 45 seconds; one that isn't running or keeps restarting fails the job.
 - Old images stay on the host, so you can go back. `docker image prune` removes them.
-- **Not possible** for containers started without Compose, for projects whose files aren't on the host (Portainer keeps its own), and for files any account may write to.
+- **Not possible** for containers started without Compose, for projects whose files aren't on the host (Portainer keeps its own), and when any account may write to the Compose files, their folders, `.env`, or files named by `include`, `extends` or `env_file` (paths with variables aren't checked). A file that belongs to another account is allowed: that account can then decide what root starts, so keep it as trusted as root.
 
 There is no snapshot before it: back up an app's data first when a new version may change it. To refuse updates on a host, set `container_updates: false` in its `agent.yaml` and restart the agent.
 
@@ -691,9 +693,11 @@ Agents before 0.17 trust exactly one key; they take the first step like any othe
 
 A rollout (shown under **Updates › Patch runs**):
 1. Updates the canary. A canary that fails or rolls back stops the rollout.
-2. Soaks.
+2. Soaks. If every canary is offline, the rollout waits for **Continue** instead, and an alert says so.
 3. Updates the other guests in batches. A slot frees when an agent checks in on the new version. A rollback counts as a failure.
 4. Updates the Proxmox node agents last, one at a time, never during a rolling node update or a busy guest patch run.
+
+A rollout keeps to the version it started with. A release imported meanwhile waits for the next rollout.
 
 Offline agents get their update when they come back, for up to 7 days. Then the rollout closes and skips them. **Stop** on the run page ends a rollout: agents already updating finish, and the rest are skipped. You get an alert when a rollout finishes or stops.
 

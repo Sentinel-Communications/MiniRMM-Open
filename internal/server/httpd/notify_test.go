@@ -94,7 +94,7 @@ func TestNotificationManager(t *testing.T) {
 		t.Fatal("channel page shows a secret or no URL hint")
 	}
 	// A bad URL is refused.
-	if r, _ := e.b.post("/settings/alerts/channels", url.Values{"kind": {"webhook"}, "name": {"bad"}, "webhook_format": {"json"},
+	if r, _ := e.b.postCode("/settings/alerts/channels", url.Values{"kind": {"webhook"}, "name": {"bad"}, "webhook_format": {"json"},
 		"webhook_url": {"ftp://x"}}); r.StatusCode != http.StatusBadRequest {
 		t.Fatalf("ftp URL accepted: %d", r.StatusCode)
 	}
@@ -110,7 +110,7 @@ func TestNotificationManager(t *testing.T) {
 	}
 	addRule := func(v url.Values) {
 		t.Helper()
-		r, body := e.b.post("/settings/alerts/rules", v)
+		r, body := e.b.postCode("/settings/alerts/rules", v)
 		if flashOf(r) != "Rule saved." {
 			t.Fatalf("rule: %d %s", r.StatusCode, between(body, `class="flash error">`, "<"))
 		}
@@ -124,7 +124,7 @@ func TestNotificationManager(t *testing.T) {
 		{"enabled": {"on"}, "all_types": {"on"}, "channel": {n8nID}, "group": {"99999"}}, // unknown group
 		{"enabled": {"on"}, "channel": {n8nID}},                                          // no types
 	} {
-		if r, _ := e.b.post("/settings/alerts/rules", bad); r.StatusCode != http.StatusBadRequest {
+		if r, _ := e.b.postCode("/settings/alerts/rules", bad); r.StatusCode != http.StatusBadRequest {
 			t.Errorf("bad rule %v accepted: %d", bad, r.StatusCode)
 		}
 	}
@@ -195,7 +195,7 @@ func TestNotificationManager(t *testing.T) {
 		!strings.Contains(al.LastError, "500") || strings.Contains(al.LastError, "DISCORDTOKEN") {
 		t.Fatalf("discord down: %+v", al)
 	}
-	if r, _ := e.b.post("/settings/alerts/channels/"+discordID+"/delete", url.Values{}); !strings.Contains(flashOf(r), "deleted") {
+	if r, _ := e.b.postCode("/settings/alerts/channels/"+discordID+"/delete", url.Values{}); !strings.Contains(flashOf(r), "deleted") {
 		t.Fatalf("delete channel: %s", flashOf(r))
 	}
 	e.ts.srv.AlertsOnce(ctx, time.Now().Add(10*time.Minute))
@@ -275,7 +275,7 @@ func TestLegacyAlertSettingsUpgrade(t *testing.T) {
 		t.Fatalf("security updates (email turned off): %+v", al)
 	}
 	// The first save writes the new format.
-	r, _ := e.b.post("/settings/alerts", url.Values{"quiet_start": {"22:00"}, "quiet_end": {"07:00"}, "dedup_minutes": {"60"},
+	r, _ := e.b.postCode("/settings/alerts", url.Values{"quiet_start": {"22:00"}, "quiet_end": {"07:00"}, "dedup_minutes": {"60"},
 		"reboot_days": {"7"}, "weekly_day": {"1"}, "weekly_hour": {"8"}})
 	if flashOf(r) != "Saved." {
 		t.Fatalf("save: %s", flashOf(r))

@@ -94,7 +94,7 @@ var alertTypes = []alertType{
 	{alertScriptRun, "Script run started", notify.PriorityHigh, true, false, false},
 	{alertScriptSettings, "Script settings changed", notify.PriorityHigh, true, true, false},
 	{alertVuln, "Vulnerability known to be exploited found on a host", notify.PriorityHigh, true, true, false},
-	{alertAdminChange, "Admin account, tunnel or transport changed", notify.PriorityHigh, true, true, false},
+	{alertAdminChange, "Admin account, tunnel, transport or alert settings changed", notify.PriorityHigh, true, true, false},
 	{alertRunSummary, "Patch window summary", notify.PriorityLow, false, true, false},
 	{alertWeekly, "Weekly report", notify.PriorityNone, false, true, false},
 }

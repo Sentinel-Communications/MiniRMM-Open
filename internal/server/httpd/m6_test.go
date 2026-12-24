@@ -45,7 +45,7 @@ func (e *m6env) emailForm() url.Values {
 
 func (e *m6env) save(t *testing.T, v url.Values) {
 	t.Helper()
-	r, body := e.b.post("/settings/alerts", v)
+	r, body := e.b.postCode("/settings/alerts", v)
 	if flashOf(r) != "Saved." {
 		t.Fatalf("save alert settings: %d %s", r.StatusCode, between(body, `class="flash error">`, "<"))
 	}
@@ -53,7 +53,7 @@ func (e *m6env) save(t *testing.T, v url.Values) {
 
 func (e *m6env) saveChannel(t *testing.T, path string, v url.Values) {
 	t.Helper()
-	r, body := e.b.post(path, v)
+	r, body := e.b.postCode(path, v)
 	if f := flashOf(r); f != "Channel saved." && !strings.HasPrefix(f, "Channel added.") {
 		t.Fatalf("save channel %s: %d %s", path, r.StatusCode, between(body, `class="flash error">`, "<"))
 	}
@@ -128,7 +128,8 @@ func TestAlertSettings(t *testing.T) {
 	if !strings.Contains(flashOf(r), "Test message sent to ntfy") {
 		t.Fatalf("ntfy test: %s", flashOf(r))
 	}
-	m := e.ntfy.Messages()[0]
+	all := e.ntfy.Messages()
+	m := all[len(all)-1]
 	if m.Title != "MiniRMM test alert" || m.Auth != "Bearer tk_secret_token" || m.Topic != "rmm-test" || !strings.HasPrefix(m.Click, "https://rmm.example.lan:8443/") {
 		t.Fatalf("ntfy test message: %+v", m)
 	}
@@ -136,7 +137,8 @@ func TestAlertSettings(t *testing.T) {
 	if !strings.Contains(flashOf(r), "Test message sent to Email") {
 		t.Fatalf("email test: %s", flashOf(r))
 	}
-	mail := e.smtp.Mails()[0]
+	mails := e.smtp.Mails()
+	mail := mails[len(mails)-1]
 	if !mail.TLS || mail.User != "rmm" || mail.Password != "smtp-pass-123" || mail.To[0] != "ops@example.com" {
 		t.Fatalf("test mail: %+v", mail)
 	}
@@ -163,7 +165,7 @@ func TestAlertSettings(t *testing.T) {
 		if field == "email_security" {
 			v.Set("email_host", "mail.example.com")
 		}
-		r, body := e.b.post(path, v)
+		r, body := e.b.postCode(path, v)
 		if r.StatusCode != http.StatusBadRequest || !strings.Contains(body, `class="flash error"`) {
 			t.Errorf("%s=%q accepted (%d)", field, bad, r.StatusCode)
 		}
@@ -176,7 +178,7 @@ func TestAlertSettings(t *testing.T) {
 	} {
 		v := e.alertForm()
 		v.Set(field, bad)
-		r, body := e.b.post("/settings/alerts", v)
+		r, body := e.b.postCode("/settings/alerts", v)
 		if r.StatusCode != http.StatusBadRequest || !strings.Contains(body, `class="flash error"`) {
 			t.Errorf("%s=%q accepted (%d)", field, bad, r.StatusCode)
 		}
@@ -184,7 +186,7 @@ func TestAlertSettings(t *testing.T) {
 	// Two channels cannot share a name.
 	v = e.emailForm()
 	v.Set("name", "NTFY")
-	if r, _ := e.b.post("/settings/alerts/channels/email", v); r.StatusCode != http.StatusBadRequest {
+	if r, _ := e.b.postCode("/settings/alerts/channels/email", v); r.StatusCode != http.StatusBadRequest {
 		t.Errorf("duplicate name accepted: %d", r.StatusCode)
 	}
 	// Clearing a secret.

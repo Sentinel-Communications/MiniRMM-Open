@@ -107,12 +107,18 @@ func releaseLess(a, b *Release) bool {
 // LatestRelease is the newest release for a platform that is not
 // withdrawn, or nil.
 func (s *Store) LatestRelease(ctx context.Context, platform string) (*Release, error) {
+	return s.LatestReleaseUpTo(ctx, platform, "")
+}
+
+// LatestReleaseUpTo is LatestRelease without releases newer than version
+// ("" = any).
+func (s *Store) LatestReleaseUpTo(ctx context.Context, platform, version string) (*Release, error) {
 	rs, err := s.ListReleases(ctx)
 	if err != nil {
 		return nil, err
 	}
 	for _, r := range rs {
-		if r.Platform == platform && !r.Withdrawn() {
+		if r.Platform == platform && !r.Withdrawn() && (version == "" || release.Compare(r.Version, version) <= 0) {
 			return r, nil
 		}
 	}

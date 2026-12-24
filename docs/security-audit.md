@@ -1,9 +1,31 @@
 # MiniRMM security audits
 
-1. [Audit 4: the whole code base (2026-12-22)](#audit-4-the-whole-code-base-2026-12-22)
-2. [Audit 3: before the public release (2026-12-20)](#audit-3-before-the-public-release-2026-12-20): everything since the milestone 12 audit, 0.13 to 0.17.
-3. [Milestone 12 audit (2026-12-13)](#milestone-12-audit-2026-12-13): everything since the milestone 10 audit, plus every trust boundary checked again.
-4. [Milestone 10 audit (2026-12-12)](#minirmm-security-audit-milestone-10): the whole code base, read package by package.
+1. [Audit 5: the whole code base (2026-12-24)](#audit-5-the-whole-code-base-2026-12-24)
+2. [Audit 4: the whole code base (2026-12-22)](#audit-4-the-whole-code-base-2026-12-22)
+3. [Audit 3: before the public release (2026-12-20)](#audit-3-before-the-public-release-2026-12-20): everything since the milestone 12 audit, 0.13 to 0.17.
+4. [Milestone 12 audit (2026-12-13)](#milestone-12-audit-2026-12-13): everything since the milestone 10 audit, plus every trust boundary checked again.
+5. [Milestone 10 audit (2026-12-12)](#minirmm-security-audit-milestone-10): the whole code base, read package by package.
+
+## Audit 5: the whole code base (2026-12-24)
+
+Audit of 0.20.0 before its release, fixed in 0.20.0. The code new since audit 4 (vulnerabilities, websites, containers) came first, then what audit 4 only skimmed (rollouts, rolling node updates, policies, Windows), then the rest. Each fix has a test that fails without it.
+
+| # | Severity | Finding | State |
+|---|---|---|---|
+| K1 | Medium | An agent rollout installed the newest release at each step. One imported while the canary soaked went to all other hosts without any canary having run it (it had to be signed) | Fixed: a rollout keeps its version |
+| K2 | Medium (needs an admin session) | Alert channels and rules could be changed or deleted without a code or an alert, which also silenced the alerts about later changes | Fixed: code; the channels used before the change are told |
+| K3 | Low | With every canary offline, a rollout went on to all guests | Fixed: it waits for an admin |
+| K4 | Low | A monitored website could redirect the server's check to an address inside the network (a GET whose answer the site doesn't see) | Fixed: redirects from a public to a private address, or to the server itself, are refused when connecting |
+| K5 | Low | Compose updates run as root, but only the Compose file's own mode was checked, not its folders, `.env` or files it includes | Fixed: all are checked |
+| K6 | Low | A hacked agent could name ever new images and use up the registries' request limits | Fixed: a daily limit per host |
+| K7 | Low (needs an admin session) | Wrong codes in a stolen session locked the admin's codes everywhere for an hour | Fixed: counted per session |
+| K8 | Low (needs an admin session) | Closing the connection right after sending a change could cancel its audit entry and alert | Fixed: changes run to their end |
+
+**Accepted:** a Compose file may belong to an account other than root, as is usual in home folders; that account then decides what root starts. Compose paths with variables aren't followed.
+
+**Checked:** every route's session or agent check, escaping, SQL, outgoing connections; fuzzing of the image name, version and feed parsers; the race detector on the new code; known vulnerabilities (OSV) in the modules and Go 1.26.12: none.
+
+**Not covered:** the Windows code on a real host, a Compose update on a real Docker, a real Cloudflare tunnel and load tests.
 
 ## Audit 4: the whole code base (2026-12-22)
 

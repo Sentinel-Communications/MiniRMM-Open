@@ -9,6 +9,14 @@ Each version's section is also its release notes on GitHub. MiniRMM is alpha sof
 - **Containers** (Hosts › Containers, and a tab on hosts with Docker). Agents list what Docker runs, read-only. Turn the check on and the server asks the registries once a day whether a newer image is out for each container's tag. The weekly report says how many are outdated.
 - **Update a Docker Compose project** with a button and an authenticator code. The host pulls the images of the services that run and recreates what changed. Services you stopped stay stopped, nothing changes unless every image could be pulled, and the job fails if a service doesn't stay up. `container_updates: false` in a host's `agent.yaml` refuses it there.
 
+**Security**, from a fifth audit of the whole code (docs/security-audit.md):
+
+- Changing alert settings, channels or rules needs an authenticator code, and the channels used until then are told of the change.
+- An agent rollout keeps to the version its canary ran, even when a newer release is imported meanwhile. If every canary is offline, it waits for **Continue** instead of going on.
+- A monitored website can't redirect the server to an address further inside your network. If a check fails with that message, add the inner address as a website of its own.
+- Wrong authenticator codes in one session no longer lock the admin out of logging in.
+- A change is carried out to its end, with its audit entry and alert, even if the browser hangs up.
+
 ## 0.19.0 (2026-12-24)
 
 **Upgrading:** upgrade the server, then roll the new agents out: known vulnerabilities need agents from this version. Coming from 0.18.2 or older, run this release's `install-server.sh` yourself instead of upgrading from the dashboard.

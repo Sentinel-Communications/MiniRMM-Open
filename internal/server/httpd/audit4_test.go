@@ -229,7 +229,7 @@ func TestStoredSecretsStay(t *testing.T) {
 		x.f.Set("kind", x.kind)
 		x.f.Set("name", x.kind+" test")
 		x.f.Set(x.secret, "STORED")
-		if r, _ := b.post("/settings/alerts/channels", x.f); r.StatusCode != http.StatusOK {
+		if r, _ := b.postCode("/settings/alerts/channels", x.f); r.StatusCode != http.StatusOK {
 			t.Fatalf("%s: %d", x.kind, r.StatusCode)
 		}
 		_, body := b.get("/settings/alerts")
@@ -243,11 +243,11 @@ func TestStoredSecretsStay(t *testing.T) {
 		if x.ok != "" {
 			x.f.Set(x.ok, "other")
 		}
-		if r, _ := b.post(path, x.f); r.StatusCode != http.StatusOK {
+		if r, _ := b.postCode(path, x.f); r.StatusCode != http.StatusOK {
 			t.Errorf("%s: a change that keeps the address: %d", x.kind, r.StatusCode)
 		}
 		x.f.Set(x.field, x.to)
-		if r, body := b.post(path, x.f); r.StatusCode != http.StatusBadRequest || !strings.Contains(body, "the address changed") {
+		if r, body := b.postCode(path, x.f); r.StatusCode != http.StatusBadRequest || !strings.Contains(body, "the address changed") {
 			t.Errorf("%s: moved with its secret: %d", x.kind, r.StatusCode)
 		}
 	}

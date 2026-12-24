@@ -9,9 +9,12 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -96,7 +99,26 @@ func CheckWeb(ctx context.Context, c WebCheck) WebResult {
 		r.Millis = float64(time.Since(start).Microseconds()) / 1000
 		return r
 	}
-	tr := &http.Transport{TLSClientConfig: conf, Proxy: nil, DisableKeepAlives: true, ForceAttemptHTTP2: true}
+	var redirected atomic.Bool
+	var from atomic.Int32 // how far inside the address itself is
+	from.Store(-1)
+	dialer := &net.Dialer{Control: func(_, addr string, _ syscall.RawConn) error {
+		ap, err := netip.ParseAddrPort(addr)
+		if err != nil {
+			return err
+		}
+		d := depth(ap)
+		if !redirected.Load() {
+			from.Store(max(d, from.Load()))
+			return nil
+		}
+		if d > from.Load() {
+			return errInward
+		}
+		from.Store(d) // from there, no way back in
+		return nil
+	}}
+	tr := &http.Transport{DialContext: dialer.DialContext, TLSClientConfig: conf, Proxy: nil, DisableKeepAlives: true, ForceAttemptHTTP2: true}
 	defer tr.CloseIdleConnections()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
@@ -104,7 +126,13 @@ func CheckWeb(ctx context.Context, c WebCheck) WebResult {
 		return r
 	}
 	req.Header.Set("User-Agent", "MiniRMM")
-	hc := &http.Client{Transport: tr}
+	hc := &http.Client{Transport: tr, CheckRedirect: func(_ *http.Request, via []*http.Request) error {
+		redirected.Store(true)
+		if len(via) >= 10 {
+			return errors.New("too many redirects")
+		}
+		return nil
+	}}
 	if c.Status >= 300 && c.Status < 400 { // the redirect itself is expected
 		hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
@@ -128,6 +156,25 @@ func CheckWeb(ctx context.Context, c WebCheck) WebResult {
 		r.Error = "the page doesn't have the expected text"
 	}
 	return r
+}
+
+// errInward: a website must not be able to make the server open addresses
+// that only the server's own network can reach.
+var errInward = errors.New("it redirects to an address further inside your network; to watch that one, add it as a website of its own")
+
+var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+
+// depth is 0 for a public address, 1 for one on a private network and 2
+// for this machine and its link (tests replace it).
+var depth = func(ap netip.AddrPort) int32 {
+	a := ap.Addr().Unmap()
+	switch {
+	case a.IsLoopback() || a.IsUnspecified() || a.IsLinkLocalUnicast() || a.IsMulticast():
+		return 2
+	case a.IsPrivate() || cgnat.Contains(a):
+		return 1
+	}
+	return 0
 }
 
 func (r *WebResult) certificate(certs []*x509.Certificate, host string) {
@@ -173,6 +220,8 @@ func webError(err error) string {
 	var ne net.Error
 	var de *net.DNSError
 	switch {
+	case errors.Is(err, errInward):
+		return errInward.Error()
 	case errors.As(err, &de):
 		return "its name can't be found"
 	case errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ne) && ne.Timeout():

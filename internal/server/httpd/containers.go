@@ -27,6 +27,7 @@ const (
 	imageRetry   = 6 * time.Hour // after a failure
 	maxOwnRegs   = 20
 	imagesAtOnce = 200 // in one pass; the rest waits for the next
+	imagesPerDay = 300 // lookups for one host
 )
 
 // imageGap keeps the registries from being asked in a rush.
@@ -92,9 +93,11 @@ func (s *Server) ImagesOnce(ctx context.Context, now time.Time, force bool) erro
 		return err
 	}
 	want := map[string]imageref.Ref{}
+	hosts := map[string][]string{} // which hosts name the image
 	for _, x := range list {
 		if r, err := imageref.Parse(x.Image); err == nil && r.Digest == "" && len(x.Digests) > 0 && c.asks(r.Registry) {
 			want[r.String()] = r
+			hosts[r.String()] = append(hosts[r.String()], x.AgentID)
 		}
 	}
 	for name := range known {
@@ -117,12 +120,18 @@ func (s *Server) ImagesOnce(ctx context.Context, now time.Time, force bool) erro
 	}
 	slices.Sort(names)
 	limited := map[string]bool{}
-	for i, name := range names[:min(len(names), imagesAtOnce)] {
+	asked := 0
+	for _, name := range names {
 		r := want[name]
-		if limited[r.Registry] {
+		// A host that names ever new images, by mistake or on purpose, uses
+		// up its own lookups, not everyone's.
+		if limited[r.Registry] || !slices.ContainsFunc(hosts[name], s.imageLimit.Allow) {
 			continue
 		}
-		if i > 0 {
+		if asked++; asked > imagesAtOnce {
+			break
+		}
+		if asked > 1 {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()

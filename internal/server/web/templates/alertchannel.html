@@ -70,6 +70,7 @@
   </details>
   {{end}}
 </section>
+<label>Authenticator code <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required></label>
 <button type="submit">{{if .New}}Add channel{{else}}Save{{end}}</button>
 </form>
 
@@ -79,6 +80,7 @@
   <p>Deleting removes this channel from every rule. Alerts still waiting to go to it are marked failed.</p>
   <form method="post" action="/settings/alerts/channels/{{.Ch.ID}}/delete" data-confirm="Delete the channel {{.Ch.Name}}?">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" size="6" pattern="[0-9]{6}" placeholder="code" aria-label="Authenticator code" title="Your authenticator code" required>
     <button type="submit" class="danger">Delete channel</button>
   </form>
 </section>

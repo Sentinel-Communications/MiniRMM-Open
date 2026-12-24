@@ -130,6 +130,14 @@ func (b *browser) login(user, pass, code string) (*http.Response, string) {
 	return b.post("/login/totp?next=/hosts", url.Values{"code": {code}})
 }
 
+// postCode posts a form with a fresh authenticator code.
+func (b *browser) postCode(path string, form url.Values) (*http.Response, string) {
+	b.t.Helper()
+	b.ts.srv.ResetLimits()
+	form.Set("code", b.code())
+	return b.post(path, form)
+}
+
 // code returns an authenticator code that has not been used.
 func (b *browser) code() string {
 	_, _ = b.ts.st.DB().Exec(`UPDATE users SET totp_last_step = 0`)

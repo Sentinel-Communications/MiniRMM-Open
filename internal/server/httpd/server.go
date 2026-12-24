@@ -100,11 +100,14 @@ type Server struct {
 	mfaUserMin  *rateLimiter
 	mfaUserHour *rateLimiter
 	mfaIP       *rateLimiter
+	codeMin     *rateLimiter // wrong codes inside a session, by session
+	codeHour    *rateLimiter
 	started     time.Time
 
-	imageMu   sync.Mutex // one pass over the registries at a time
-	imageKick chan struct{}
-	registry  *registry.Client
+	imageMu    sync.Mutex // one pass over the registries at a time
+	imageKick  chan struct{}
+	imageLimit *rateLimiter // lookups, by host
+	registry   *registry.Client
 
 	vulnMu   sync.Mutex // one vulnerability check at a time
 	vulnKick chan struct{}
@@ -137,10 +140,13 @@ func New(cfg *config.Config, st *store.Store, ca *pki.CA, box *secrets.Box, log 
 		mfaUserMin:  newRateLimiter(5, time.Minute),
 		mfaUserHour: newRateLimiter(20, time.Hour),
 		mfaIP:       newRateLimiter(10, time.Minute),
+		codeMin:     newRateLimiter(5, time.Minute),
+		codeHour:    newRateLimiter(20, time.Hour),
 		started:     time.Now(),
 		alertKick:   make(chan struct{}, 1),
 		vulnKick:    make(chan struct{}, 1),
 		imageKick:   make(chan struct{}, 1),
+		imageLimit:  newRateLimiter(imagesPerDay, 24*time.Hour),
 		registry:    &registry.Client{},
 		devProbe:    deviceProbe{monitor.Ping, monitor.Collect, monitor.CheckWeb},
 		consoles:    newConsoleHub(),

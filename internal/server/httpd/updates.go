@@ -43,12 +43,15 @@ func agentPlatform(a *store.Agent) string {
 
 // updateParams picks the release an update-agent job installs on a host,
 // or says why there is none.
-func (s *Server) updateParams(ctx context.Context, a *store.Agent) (map[string]string, string, error) {
+//
+// With upTo, newer releases are ignored: a rollout installs only what its
+// canary ran, whatever is imported meanwhile.
+func (s *Server) updateParams(ctx context.Context, a *store.Agent, upTo string) (map[string]string, string, error) {
 	if !release.Valid(a.AgentVersion) {
 		return nil, fmt.Sprintf("agent %s predates self-update; re-run the install one-liner on the host once", a.AgentVersion), nil
 	}
 	plat := agentPlatform(a)
-	rel, err := s.st.LatestRelease(ctx, plat)
+	rel, err := s.st.LatestReleaseUpTo(ctx, plat, upTo)
 	if err != nil {
 		return nil, "", err
 	}
