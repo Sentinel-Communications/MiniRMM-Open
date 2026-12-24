@@ -1,0 +1,18 @@
+{{define "title"}}{{.CVE}} · MiniRMM{{end}}
+{{define "content"}}
+<h1>{{.CVE}}</h1>
+<section class="card">
+  <p>{{template "severity" .I}}{{if .I.CVSS}} <span class="muted">CVSS {{.I.CVSS}}</span>{{end}}</p>
+  {{if .I.Exploited}}<p class="warn">Used in real attacks: {{.I.ExploitName}} (in CISA's catalog since {{.I.ExploitedFrom}}).</p>{{end}}
+  <p>{{if .I.Summary}}{{.I.Summary}}{{else}}No description.{{end}}</p>
+  <p class="small">More at <a href="https://security-tracker.debian.org/tracker/{{.CVE}}" rel="noreferrer noopener">Debian</a>, <a href="https://ubuntu.com/security/{{.CVE}}" rel="noreferrer noopener">Ubuntu</a> and <a href="https://www.cve.org/CVERecord?id={{.CVE}}" rel="noreferrer noopener">cve.org</a>.</p>
+</section>
+<section class="card">
+  <h2>Hosts</h2>
+  <div class="scroll">
+  <table class="small">
+  <thead><tr><th>Host</th><th>Source package</th><th>Installed</th><th>Fixed in</th><th>What to do</th><th>Found</th></tr></thead>
+  <tbody>{{range .Hosts}}<tr><td><a href="/hosts/{{.Host}}?tab=vulns">{{.Hostname}}</a></td><td>{{.Source}}</td><td class="mono">{{.Version}}</td><td class="mono">{{if .Fixed}}{{.Fixed}}{{else}}–{{end}}</td><td>{{template "vulnstate" .}}</td><td>{{ago .FirstSeen}}</td></tr>{{end}}</tbody>
+  </table></div>
+</section>
+{{end}}

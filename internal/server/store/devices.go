@@ -47,6 +47,13 @@ type DeviceConfig struct {
 
 	Ports []string    `json:"ports,omitempty"` // watched ports, by name
 	OIDs  []CustomOID `json:"oids,omitempty"`
+
+	// A website or certificate (monitor.KindWeb).
+	URL      string `json:"url,omitempty"`
+	Status   int    `json:"status,omitempty"` // expected; 0 = 200 to 399
+	Text     string `json:"text,omitempty"`
+	CertDays int    `json:"cert_days,omitempty"` // alert when it expires within; 0 = never
+	AnyCert  bool   `json:"any_cert,omitempty"`  // no alert for one browsers refuse
 }
 
 // CustomOID is a value the admin chose to read.

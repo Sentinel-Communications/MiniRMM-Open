@@ -1,0 +1,60 @@
+{{define "title"}}Vulnerabilities · MiniRMM{{end}}
+{{define "content"}}
+<div class="hostshead">
+  <h1>Vulnerabilities</h1>
+  {{if .V.Enabled}}<form method="get" action="/vulns" class="search" role="search">
+    <input type="hidden" name="show" value="{{.Show}}">
+    <input type="search" name="q" value="{{.Q}}" maxlength="100" placeholder="CVE or package" aria-label="Search vulnerabilities">
+  </form>{{end}}
+</div>
+{{if not .V.Enabled}}
+<section class="card">
+  <h2>See which hosts have known vulnerabilities</h2>
+  <p>Once a day this server downloads the lists Debian and Ubuntu publish for their packages, and CISA's list of vulnerabilities used in real attacks, and compares them with what your hosts have installed.</p>
+  <ul>
+    <li>The comparison happens here. Nothing about your hosts is sent; the publishers see only this server's address and which lists it downloads.</li>
+    <li>Covered: Debian 11 to 13 and Ubuntu 22.04, 24.04 and 26.04. Not covered: Windows, other distributions, Proxmox's own packages and kernel, and software installed without the package manager.</li>
+    <li>About 30 to 60 MB the first day; after that only lists that changed.</li>
+  </ul>
+  <form method="post" action="/vulns"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="enabled" value="1"><button type="submit">Turn on</button></form>
+</section>
+{{else}}
+<p class="intro">{{if .Busy}}Checking now…{{else if .V.Failed}}<span class="warn">The last check failed {{ago .V.TriedAt}}: {{.V.Result}}. It tries again within the hour.</span>{{else if isZero .V.CheckedAt}}The first check is about to start.{{else}}Lists from {{ago .V.CheckedAt}}, {{.V.Result}}.{{end}}</p>
+{{if .NoRule}}<p class="flash error">No alert rule covers vulnerabilities known to be exploited, so you won't be told of one. Add the type to a rule in <a href="/settings/alerts">Alert settings</a>.</p>{{end}}
+<nav class="tabs" aria-label="Show">
+  <a href="?show=fix" {{if eq .Show "fix"}}aria-current="page"{{end}}>Can be fixed</a>
+  <a href="?show=exploited" {{if eq .Show "exploited"}}aria-current="page"{{end}}>Known to be exploited ({{.Counts.Exploited}})</a>
+  <a href="?show=none" {{if eq .Show "none"}}aria-current="page"{{end}}>No fix yet ({{.Counts.None}})</a>
+  <a href="?show=all" {{if eq .Show "all"}}aria-current="page"{{end}}>All</a>
+</nav>
+<section class="card">
+  {{if .List}}
+  <div class="scroll">
+  <table class="small">
+  <thead><tr><th>CVE</th><th>Severity</th><th>Packages</th><th class="num">Hosts</th><th>What to do</th><th>About</th></tr></thead>
+  <tbody>{{range .List}}<tr>
+    <td class="mono"><a href="/vulns/{{.CVE}}">{{.CVE}}</a></td>
+    <td>{{template "severity" .Info}}</td>
+    <td>{{.Sources}}</td><td class="num">{{.Hosts}}</td>
+    <td>{{if .Fix}}<div>update {{.Fix}} host{{if ne .Fix 1}}s{{end}}</div>{{end}}{{if .Restart}}<div>restart {{.Restart}} host{{if ne .Restart 1}}s{{end}}</div>{{end}}{{if .Pro}}<div>needs Ubuntu Pro on {{.Pro}}</div>{{end}}{{if .None}}<div class="muted">no fix yet for {{.None}}</div>{{end}}</td>
+    <td class="muted">{{clip .Summary 140}}</td></tr>{{end}}</tbody>
+  </table></div>
+  {{if .More}}<p class="muted small">Only the first 500; search to narrow it down.</p>{{end}}
+  {{else}}<p class="muted">{{if .Q}}Nothing matches.{{else if isZero .V.CheckedAt}}Nothing yet.{{else if eq .Show "fix"}}Nothing to fix on the hosts checked.{{else}}None on the hosts checked.{{end}}</p>{{end}}
+</section>
+<section class="card">
+  <h2>Hosts</h2>
+  <div class="scroll">
+  <table class="small">
+  <thead><tr><th>Host</th><th class="num">Exploited</th><th class="num">Update fixes</th><th class="num">Restart fixes</th><th class="num">Needs Ubuntu Pro</th><th class="num">No fix yet</th></tr></thead>
+  <tbody>{{range .Hosts}}<tr><td><a href="/hosts/{{.A.ID}}?tab=vulns">{{.A.Hostname}}</a></td>
+    {{if .Why}}<td colspan="5" class="muted">{{.Why}}</td>{{else}}<td class="num">{{if .Counts.Exploited}}<span class="warn">{{.Counts.Exploited}}</span>{{else}}0{{end}}</td><td class="num">{{.Counts.Fix}}</td><td class="num">{{.Counts.Restart}}</td><td class="num">{{.Counts.Pro}}</td><td class="num">{{.Counts.None}}</td>{{end}}</tr>{{end}}</tbody>
+  </table></div>
+  <p class="muted small">Proxmox's own packages and kernel aren't in these lists. Severity is Ubuntu's rating where it has one, for Debian hosts too, because Debian doesn't publish any.</p>
+  <div class="rowactions">
+  <form method="post" action="/vulns"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="check" value="1"><button type="submit" class="small">Check now</button></form>
+  <form method="post" action="/vulns" data-confirm="Turn the vulnerability check off and forget what it found?"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="small ghost">Turn off</button></form>
+  </div>
+</section>
+{{end}}
+{{end}}

@@ -55,6 +55,7 @@ const (
 	alertScriptRun       = "script-run"
 	alertScriptSettings  = "script-settings"
 	alertAdminChange     = "admin-change"
+	alertVuln            = "vuln-exploited"
 )
 
 type alertType struct {
@@ -92,6 +93,7 @@ var alertTypes = []alertType{
 	{alertHostHealth, "Host limit crossed, service failed or disk failing (and resolved)", notify.PriorityHigh, true, false, false},
 	{alertScriptRun, "Script run started", notify.PriorityHigh, true, false, false},
 	{alertScriptSettings, "Script settings changed", notify.PriorityHigh, true, true, false},
+	{alertVuln, "Vulnerability known to be exploited found on a host", notify.PriorityHigh, true, true, false},
 	{alertAdminChange, "Admin account, tunnel or transport changed", notify.PriorityHigh, true, true, false},
 	{alertRunSummary, "Patch window summary", notify.PriorityLow, false, true, false},
 	{alertWeekly, "Weekly report", notify.PriorityNone, false, true, false},

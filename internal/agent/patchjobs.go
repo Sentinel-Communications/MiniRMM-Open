@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sentinel-communications/minirmm-open/internal/agent/inventory"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/jobs"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/patcher"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/scan"
@@ -59,6 +60,7 @@ func (a *Agent) patchJob(ctx context.Context, job api.Job, out *jobs.Output) (st
 			a.log.Error("saving scan report", "err", serr)
 		}
 		a.flushScan(sctx)
+		a.packagesChanged()
 		cancel()
 		summary = "\nafter patching: " + scan.Summary(rep)
 	}
@@ -66,6 +68,13 @@ func (a *Agent) patchJob(ctx context.Context, job api.Job, out *jobs.Output) (st
 		return api.JobFailed, "patch failed: " + err.Error() + summary
 	}
 	return api.JobDone, patcher.SummaryLine(o) + summary
+}
+
+// packagesChanged has the next round send the inventory again.
+func (a *Agent) packagesChanged() {
+	if err := inventory.Changed(a.cfg.StateDir); err != nil {
+		a.log.Warn("inventory state", "err", err)
+	}
 }
 
 // rebootJob is the `reboot` job. The journal records it as "rebooting"
@@ -158,6 +167,7 @@ func (a *Agent) nodePatch(ctx context.Context, job api.Job, out *jobs.Output) (s
 		a.log.Error("saving scan report", "err", serr)
 	}
 	a.flushScan(sctx)
+	a.packagesChanged()
 	cancel()
 	if perr != nil {
 		return api.JobFailed, "dist-upgrade failed: " + perr.Error() + "\nafter patching: " + scan.Summary(rep)

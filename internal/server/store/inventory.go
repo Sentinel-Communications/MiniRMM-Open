@@ -20,6 +20,7 @@ type Inventory struct {
 	Manager     string
 	Error       string
 	SoftwareN   int
+	Sources     bool // the packages' sources are known (agents from 0.19)
 	Hash        string
 	CollectedAt time.Time
 	ChangedAt   time.Time // when its content last changed
@@ -47,35 +48,35 @@ func (s *Store) SaveInventory(ctx context.Context, agentID, hash string, inv *ap
 		return false, tx.Commit()
 	}
 	hw, _ := json.Marshal(inv.Hardware)
-	if _, err := tx.ExecContext(ctx, `INSERT INTO inventory (agent_id, hardware, manager, error, software_n, hash, collected_at, changed_at) VALUES (?,?,?,?,?,?,?,?)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO inventory (agent_id, hardware, manager, error, software_n, hash, collected_at, changed_at, sources) VALUES (?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(agent_id) DO UPDATE SET hardware = excluded.hardware, manager = excluded.manager, error = excluded.error,
-		software_n = excluded.software_n, hash = excluded.hash, collected_at = excluded.collected_at, changed_at = excluded.changed_at`,
-		agentID, string(hw), inv.Manager, inv.Error, len(inv.Software), hash, inv.CollectedAt.Unix(), now.Unix()); err != nil {
+		software_n = excluded.software_n, hash = excluded.hash, collected_at = excluded.collected_at, changed_at = excluded.changed_at, sources = excluded.sources`,
+		agentID, string(hw), inv.Manager, inv.Error, len(inv.Software), hash, inv.CollectedAt.Unix(), now.Unix(), boolInt(inv.Sources)); err != nil {
 		return false, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM software WHERE agent_id = ?`, agentID); err != nil {
 		return false, err
 	}
-	st, err := tx.PrepareContext(ctx, `INSERT OR IGNORE INTO software (agent_id, name, version, publisher) VALUES (?,?,?,?)`)
+	st, err := tx.PrepareContext(ctx, `INSERT OR IGNORE INTO software (agent_id, name, version, publisher, source, source_version) VALUES (?,?,?,?,?,?)`)
 	if err != nil {
 		return false, err
 	}
 	defer st.Close()
 	for _, sw := range inv.Software {
-		if _, err := st.ExecContext(ctx, agentID, sw.Name, sw.Version, sw.Publisher); err != nil {
+		if _, err := st.ExecContext(ctx, agentID, sw.Name, sw.Version, sw.Publisher, sw.Source, sw.SourceVersion); err != nil {
 			return false, err
 		}
 	}
 	return true, tx.Commit()
 }
 
-const invSelect = `SELECT agent_id, hardware, manager, error, software_n, hash, collected_at, changed_at FROM inventory`
+const invSelect = `SELECT agent_id, hardware, manager, error, software_n, hash, collected_at, changed_at, sources FROM inventory`
 
 func scanInventory(sc interface{ Scan(...any) error }) (*Inventory, error) {
 	var i Inventory
 	var hw string
 	var at, ch int64
-	if err := sc.Scan(&i.AgentID, &hw, &i.Manager, &i.Error, &i.SoftwareN, &i.Hash, &at, &ch); err != nil {
+	if err := sc.Scan(&i.AgentID, &hw, &i.Manager, &i.Error, &i.SoftwareN, &i.Hash, &at, &ch, &i.Sources); err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal([]byte(hw), &i.Hardware)

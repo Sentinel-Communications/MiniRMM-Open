@@ -43,6 +43,9 @@ type Inventory struct {
 	Manager     string     `json:"manager"` // where the software list comes from: dpkg, rpm, apk, windows
 	Software    []Software `json:"software"`
 	Error       string     `json:"error,omitempty"` // the software list could not be read
+	// Sources: the software list says what each package was built from.
+	// Vulnerabilities are published by source package.
+	Sources bool `json:"sources,omitempty"`
 }
 
 // Hardware is what the machine says about itself. In VMs and containers
@@ -71,6 +74,10 @@ type Software struct {
 	Name      string `json:"name"`
 	Version   string `json:"version"`
 	Publisher string `json:"publisher,omitempty"`
+	// The source package it was built from (dpkg), when Inventory.Sources.
+	// Left out where they are the same as Name and Version.
+	Source        string `json:"source,omitempty"`
+	SourceVersion string `json:"source_version,omitempty"`
 }
 
 // Inventory limits, checked by both sides.

@@ -25,6 +25,19 @@
       {{range .Uptimes}}<dt>Last {{.ID}}</dt><dd>{{.Name}} up</dd>{{end}}
     </dl>
   </section>
+  {{with .St.Web}}
+  <section class="card">
+    <h2>Website</h2>
+    <dl>
+      <dt>Address</dt><dd class="mono">{{$.D.Config.URL}}</dd>
+      {{if .Status}}<dt>Status</dt><dd>{{.Status}}</dd>{{end}}
+      {{if .Millis}}<dt>Answered in</dt><dd>{{printf "%.0f" .Millis}} ms</dd>{{end}}
+      {{if not (isZero .Expires)}}<dt>Certificate</dt><dd>until {{date .Expires}} ({{until .Expires}})</dd>
+      <dt>Issued by</dt><dd>{{.Issuer}}</dd>
+      <dt>Browsers</dt><dd>{{if .CertError}}<span class="warn">refuse it: {{.CertError}}</span>{{else}}accept it{{end}}</dd>{{end}}
+    </dl>
+  </section>
+  {{end}}
   {{with .St.Reading}}
   <section class="card">
     <h2>SNMP</h2>

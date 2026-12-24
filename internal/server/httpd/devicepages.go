@@ -29,6 +29,14 @@ var deviceKinds = []option{
 	{monitor.KindOther, "Something else"},
 }
 
+// deviceKindName includes the kind that has its own form.
+func deviceKindName(k string) string {
+	if k == monitor.KindWeb {
+		return "Website"
+	}
+	return strings.TrimSuffix(optionName(deviceKinds, k), " (switch, router, access point)")
+}
+
 var deviceIntervals = []option{{"30", "30 seconds"}, {"60", "1 minute"}, {"300", "5 minutes"}, {"900", "15 minutes"}}
 
 func optionName(l []option, id string) string {
@@ -54,7 +62,7 @@ type deviceRow struct {
 }
 
 func newDeviceRow(d *store.Device) deviceRow {
-	row := deviceRow{D: d, St: loadState(d), Kind: strings.TrimSuffix(optionName(deviceKinds, d.Kind), " (switch, router, access point)"), Uptime: "–"}
+	row := deviceRow{D: d, St: loadState(d), Kind: deviceKindName(d.Kind), Uptime: "–"}
 	for _, p := range row.St.Problems {
 		if p.Raised {
 			row.Problems = append(row.Problems, p)
@@ -74,6 +82,13 @@ func newDeviceRow(d *store.Device) deviceRow {
 	}
 	if r := row.St.Reading; r != nil {
 		row.Summary = readingSummary(r)
+	}
+	if w := row.St.Web; w != nil && !w.Expires.IsZero() {
+		if left := time.Until(w.Expires); left > 0 {
+			row.Summary = fmt.Sprintf("certificate: %d days left", int(left.Hours()/24))
+		} else {
+			row.Summary = "certificate expired"
+		}
 	}
 	return row
 }
@@ -259,6 +274,9 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.Charts = deviceCharts(dev, m, now.Add(-rng.span), now, rng.step)
+	if w := d.St.Web; w != nil && w.Error != "" {
+		d.Warn = append(d.Warn, upperFirst(w.Error)+".")
+	}
 	if d.St.PingError != "" {
 		d.Warn = append(d.Warn, "Ping: "+d.St.PingError)
 	}
@@ -332,6 +350,7 @@ func deviceCharts(d *store.Device, m map[string][]store.MetricPoint, from, to ti
 			out = append(out, newChart(title, p, from, to, step, top, f))
 		}
 	}
+	add("web", "Answer time", 0, ms)
 	add("rtt", "Ping time", 0, ms)
 	add("loss", "Lost pings", 100, pct)
 	add("charge", "Battery charge", 100, pct)
@@ -445,6 +464,17 @@ type deviceFormData struct {
 const maxOIDs = 20
 
 func (s *Server) deviceForm(w http.ResponseWriter, r *http.Request, code int, d *store.Device, isNew bool, errMsg string) {
+	if d.Kind == monitor.KindWeb {
+		p := s.basePage(r, "devices")
+		p.Error = errMsg
+		s.ui.Render(w, code, "webform", "", struct {
+			page
+			D         *store.Device
+			New       bool
+			Intervals []option
+		}{p, d, isNew, webIntervals})
+		return
+	}
 	f := deviceFormData{page: s.basePage(r, "devices"), D: d, New: isNew, Kinds: deviceKinds, Intervals: deviceIntervals,
 		AuthProtos: []string{"SHA", "SHA224", "SHA256", "SHA384", "SHA512", "MD5"},
 		PrivProtos: []string{"AES", "AES192", "AES256", "AES192C", "AES256C", "DES"},
@@ -458,6 +488,11 @@ func (s *Server) deviceForm(w http.ResponseWriter, r *http.Request, code int, d 
 }
 
 func (s *Server) handleDeviceForm(w http.ResponseWriter, r *http.Request) {
+	if r.PathValue("id") == "" && r.URL.Query().Get("kind") == monitor.KindWeb {
+		s.deviceForm(w, r, http.StatusOK, &store.Device{Kind: monitor.KindWeb, Enabled: true, Config: store.DeviceConfig{
+			IntervalSec: 300, DownAfter: 2, CertDays: 21}}, true, "")
+		return
+	}
 	if r.PathValue("id") == "" {
 		s.deviceForm(w, r, http.StatusOK, &store.Device{Kind: monitor.KindNetwork, Enabled: true, Config: store.DeviceConfig{
 			IntervalSec: 60, DownAfter: 3, Ping: true, Port: 161, Version: "2c", MaxDisk: 90, MinBattery: 50, MinSupply: 10}}, true, "")
@@ -622,6 +657,40 @@ func (s *Server) deviceFromForm(r *http.Request, d *store.Device) error {
 	return bad
 }
 
+var webIntervals = []option{{"60", "1 minute"}, {"300", "5 minutes"}, {"900", "15 minutes"}, {"3600", "1 hour"}}
+
+// webFromForm reads the website form.
+func webFromForm(r *http.Request, d *store.Device) error {
+	v := func(k string) string { return strings.TrimSpace(r.PostFormValue(k)) }
+	num := func(k string) int { n, err := strconv.Atoi(v(k)); return map[bool]int{true: n, false: -1}[err == nil] }
+	d.Kind, d.Name, d.Enabled = monitor.KindWeb, v("name"), v("enabled") == "1"
+	d.Config = store.DeviceConfig{IntervalSec: num("interval"), DownAfter: num("down_after"), URL: v("url"), Text: v("text"),
+		CertDays: num("cert_days"), AnyCert: v("any_cert") == "1"}
+	c := &d.Config
+	if v("status") != "" {
+		c.Status = num("status")
+	}
+	u, err := monitor.ParseWebURL(c.URL)
+	switch {
+	case d.Name == "" || utf8.RuneCountInString(d.Name) > 100:
+		return errors.New("Give it a name of up to 100 characters.")
+	case err != nil:
+		return errors.New(upperFirst(err.Error()) + ".")
+	case c.IntervalSec < 30 || c.IntervalSec > 3600:
+		return errors.New("Choose how often to check.")
+	case c.DownAfter < 1 || c.DownAfter > 60:
+		return errors.New("Failed checks before the alert is a number from 1 to 60.")
+	case v("status") != "" && (c.Status < 100 || c.Status > 599):
+		return errors.New("The expected status is a number from 100 to 599, or empty.")
+	case utf8.RuneCountInString(c.Text) > 200:
+		return errors.New("The expected text has up to 200 characters.")
+	case c.CertDays < 0 || c.CertDays > 365:
+		return errors.New("The days before the certificate expires are a number from 0 to 365.")
+	}
+	c.URL, d.Address = u.String(), u.Host
+	return nil
+}
+
 func (s *Server) handleSaveDevice(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	isNew := r.PathValue("id") == ""
@@ -631,7 +700,11 @@ func (s *Server) handleSaveDevice(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.deviceFromForm(r, d); err != nil {
+	read := s.deviceFromForm
+	if d.Kind == monitor.KindWeb || isNew && r.PostFormValue("kind") == monitor.KindWeb {
+		read = webFromForm
+	}
+	if err := read(r, d); err != nil {
 		s.deviceForm(w, r, http.StatusBadRequest, d, isNew, err.Error())
 		return
 	}
@@ -665,6 +738,12 @@ func (s *Server) checkNow(ctx context.Context, id string) string {
 	}
 	st := loadState(d)
 	var l []string
+	if w := st.Web; w != nil {
+		if w.Error != "" {
+			return "It doesn't work now: " + w.Error + "."
+		}
+		return fmt.Sprintf("It answered in %.0f ms.", w.Millis)
+	}
 	switch {
 	case d.Config.Ping && st.RTT > 0:
 		l = append(l, fmt.Sprintf("Ping: answered in %.1f ms.", st.RTT))

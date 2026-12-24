@@ -626,4 +626,32 @@ CREATE TABLE script_runs (
 );
 CREATE INDEX script_runs_created ON script_runs(created_at);
 `,
+	// Known vulnerabilities: what the packages were built from, and the
+	// CVEs found in them.
+	`
+ALTER TABLE software ADD COLUMN source TEXT NOT NULL DEFAULT '';
+ALTER TABLE software ADD COLUMN source_version TEXT NOT NULL DEFAULT '';
+ALTER TABLE inventory ADD COLUMN sources INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE vulns (
+	cve          TEXT PRIMARY KEY,
+	severity     TEXT NOT NULL,
+	cvss         TEXT NOT NULL,
+	summary      TEXT NOT NULL,
+	exploited    INTEGER NOT NULL,
+	exploit_name TEXT NOT NULL,
+	exploit_from TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE host_vulns (
+	agent_id   TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+	cve        TEXT NOT NULL,
+	source     TEXT NOT NULL,
+	version    TEXT NOT NULL,
+	fixed      TEXT NOT NULL,
+	state      TEXT NOT NULL,   -- fix, pro, restart, none
+	first_seen INTEGER NOT NULL,
+	PRIMARY KEY (agent_id, cve, source)
+) WITHOUT ROWID;
+CREATE INDEX host_vulns_cve ON host_vulns(cve);
+CREATE TABLE vulns_told (cve TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID;
+`,
 }

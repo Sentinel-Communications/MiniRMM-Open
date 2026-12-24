@@ -106,6 +106,9 @@ func (s *Server) AdminHandler() http.Handler {
 	mux.Handle("POST /hosts/{id}/health-ignore", s.requireSession(s.handleHealthIgnore))
 	mux.Handle("POST /hosts/{id}/inventory", s.requireSession(s.handleRefreshInventory))
 	mux.Handle("GET /inventory", s.requireSession(s.handleInventory))
+	mux.Handle("GET /vulns", s.requireSession(s.handleVulns))
+	mux.Handle("POST /vulns", s.requireSession(s.handleVulnSettings))
+	mux.Handle("GET /vulns/{cve}", s.requireSession(s.handleVuln))
 	mux.Handle("GET /scripts", s.requireSession(s.handleScripts))
 	mux.Handle("GET /scripts/new", s.requireSession(s.handleScript))
 	mux.Handle("POST /scripts/new", s.requireSession(s.handleSaveScript))
@@ -474,7 +477,7 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 	p.Flash = r.URL.Query().Get("flash")
 	tab := r.URL.Query().Get("tab")
 	switch tab {
-	case "overview", "jobs", "agent", "health", "inventory":
+	case "overview", "jobs", "agent", "health", "inventory", "vulns":
 	default:
 		tab = "overview"
 		if a.Revoked() {
@@ -503,6 +506,18 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		inv.Open, _ = s.st.HasOpenJob(ctx, a.ID, api.TypeInventory)
 	}
 	notices := hostNotices(v, tab, relup)
+	vt, err := s.hostVulns(ctx, a, tab == "vulns", r.URL.Query().Get("show"))
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	if n := vt.Exploited; n > 0 && !a.Revoked() {
+		x := hostNotice{Text: fmt.Sprintf("%d vulnerabilit%s known to be exploited in attacks.", n, map[bool]string{true: "y", false: "ies"}[n == 1])}
+		if tab != "vulns" {
+			x.Link, x.Label = "?tab=vulns", "Show"
+		}
+		notices = append(notices, x)
+	}
 	for _, p := range health.Problems {
 		if p.Raised {
 			n := hostNotice{Text: upperFirst(p.Text) + "."}
@@ -542,7 +557,8 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		Console    consoleCard
 		Health     hostHealth
 		Inv        hostInventory
-	}{p, v, tab, notices, views[:min(3, len(views))], hist, pkgs, views, open["scan"], open, jobActions, a.Role == api.RolePVENode, standalone, groups, apStatus, dec, hash, snaps, pveLink, relup, s.consoleCardFor(r, a), health, inv})
+		Vulns      hostVulnTab
+	}{p, v, tab, notices, views[:min(3, len(views))], hist, pkgs, views, open["scan"], open, jobActions, a.Role == api.RolePVENode, standalone, groups, apStatus, dec, hash, snaps, pveLink, relup, s.consoleCardFor(r, a), health, inv, vt})
 }
 
 // hostInventory is the host page's Inventory tab.

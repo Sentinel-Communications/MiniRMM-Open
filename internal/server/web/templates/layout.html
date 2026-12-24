@@ -98,3 +98,5 @@
   </details>
 </section>
 {{end}}
+{{define "severity"}}{{if .Exploited}}<span class="tag sec">exploited</span> {{end}}{{if .Severity}}<span class="tag{{if eq .Severity "critical" "high"}} warn{{end}}">{{.Severity}}</span>{{else}}<span class="muted">not rated</span>{{end}}{{end}}
+{{define "vulnstate"}}{{if eq .State "fix"}}update the host{{else if eq .State "restart"}}restart the host: the fixed kernel is installed{{else if eq .State "pro"}}the fix needs Ubuntu Pro{{else}}<span class="muted">no fix yet</span>{{end}}{{end}}

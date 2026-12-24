@@ -23,6 +23,7 @@ const (
 	KindUPS     = "ups"
 	KindServer  = "server"
 	KindPrinter = "printer"
+	KindWeb     = "web" // a website or a certificate: no ping or SNMP
 	KindOther   = "other"
 )
 
@@ -241,7 +242,7 @@ func explain(err error, c Creds) error {
 	case strings.Contains(msg, "not authentic"):
 		return errors.New("the SNMPv3 user, authentication password or authentication protocol is wrong")
 	case strings.Contains(msg, "refused"):
-		return errors.New("nothing is listening on the SNMP port: turn SNMP on in the device")
+		return errors.New("nothing is listening on the SNMP port: SNMP is off in the device, or its controller (UniFi, Omada) hasn't sent it the setting yet")
 	case strings.Contains(msg, "timeout") || errors.As(err, &ne) && ne.Timeout() || errors.Is(err, context.DeadlineExceeded):
 		if c.Version == "3" {
 			return errors.New("no answer to SNMP: check that SNMPv3 is on, the encryption password and protocol, and that the device allows this server's address")

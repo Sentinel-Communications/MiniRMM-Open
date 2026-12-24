@@ -523,6 +523,26 @@ If your alert rules were saved before 0.14, add these types to a rule: a rule wi
 
 **History:** graphs for 24 hours, 7 days and 30 days, kept for 30 days as averages and peaks per 15 minutes.
 
+
+**If SNMP doesn't answer but ping does,** the device's page says why:
+
+- *Nothing is listening on the SNMP port:* SNMP is off in the device. With UniFi, SNMP is set in the UniFi Network application for all devices at once and then sent to each: check that it is saved there, that the device shows as up to date and not "Getting ready" or "Pending", and restart the switch if need be.
+- *No answer to SNMP:* the community or user is wrong, or a firewall or the device itself doesn't allow this server's address (UDP port 161).
+
+**Websites and certificates:** **Devices › Add website** opens an address from the server and checks the status, optionally a text on the page, and the certificate: an alert some days before it expires (21 by default), when it has, and when browsers wouldn't accept it. `tls://mail.example.com:993` checks only a certificate, of any service that starts with TLS. Tick the box for your own certificate authority if it isn't a public one.
+
+## Known vulnerabilities
+
+**Hosts › Vulnerabilities** shows which hosts have packages with known vulnerabilities (CVEs), and what fixes them. Turn it on there. It needs agents 0.19 or later, which say what each package was built from.
+
+- **Where the lists come from:** `security-tracker.debian.org`, `security-metadata.canonical.com` (Ubuntu) and `www.cisa.gov` (vulnerabilities known to be used in attacks). The server fetches whole files once a day, only those that changed, and compares them itself. Nothing about your hosts leaves it. If the server's internet access is filtered, allow these three over HTTPS.
+- **Covered:** Debian 11 to 13 and Ubuntu 22.04, 24.04 and 26.04, everything installed with the package manager. A fix the distribution backported counts as fixed.
+- **Not covered:** Windows (see its pending security updates), other distributions, Proxmox's own packages and kernel, and software installed another way (containers, language packages, downloads).
+- **What to do:** *update the host* means a fixed package exists; *restart the host* means the fixed kernel is installed but not running; *needs Ubuntu Pro* means the fix is only in Ubuntu's paid (free for few machines) repositories; *no fix yet* is normal for many minor ones, and nothing you can patch.
+- **Severity** is Ubuntu's rating where it has one, for Debian hosts too, since Debian doesn't publish any. Those Debian calls unimportant and Ubuntu negligible are left out.
+- **Alert:** "Vulnerability known to be exploited found on a host", once per CVE.
+- Fixed ones disappear when the host's next inventory comes, right after patching. The rest is compared again within the hour.
+
 ## Remote console
 
 A terminal on a host, in the browser: a root shell on Linux, PowerShell as SYSTEM on Windows. It works over the LAN and the Cloudflare tunnel, without SSH or an open port on the host.

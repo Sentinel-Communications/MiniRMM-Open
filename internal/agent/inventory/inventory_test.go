@@ -1,6 +1,7 @@
 package inventory
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -44,8 +45,36 @@ func TestHashAndTrim(t *testing.T) {
 	if !s.Due(time.Now()) {
 		t.Error("never sent: due")
 	}
-	s.SentAt = time.Now()
+	s.SentAt, s.Format = time.Now(), format
 	if s.Due(time.Now().Add(time.Hour)) || !s.Due(time.Now().Add(25*time.Hour)) {
 		t.Error("due")
+	}
+}
+
+// Vulnerabilities are published by source package: dpkg's names it, and
+// only where it differs from the package.
+func TestDpkgSources(t *testing.T) {
+	got := ParseDpkg("libssl3t64\t3.5.4-1\tii \topenssl\t3.5.4-1\nbash\t5.2-2+b1\tii \tbash\t5.2-2\ngone\t1\trc \tgone\t1\nold\t1\tii \n")
+	want := []api.Software{{Name: "libssl3t64", Version: "3.5.4-1", Source: "openssl"}, {Name: "bash", Version: "5.2-2+b1", SourceVersion: "5.2-2"}, {Name: "old", Version: "1"}}
+	if !slices.Equal(got, want) {
+		t.Errorf("%+v", got)
+	}
+}
+
+// The inventory goes out again after packages changed, and after an update
+// to an agent that sends more.
+func TestDueAgain(t *testing.T) {
+	dir, now := t.TempDir(), time.Now()
+	if err := SaveState(dir, State{SentAt: now}); err != nil || LoadState(dir).Due(now) {
+		t.Fatalf("due right after it was sent (%v)", err)
+	}
+	if err := Changed(dir); err != nil || !LoadState(dir).Due(now) {
+		t.Errorf("not due after a change (%v)", err)
+	}
+	if err := Changed(dir); err != nil {
+		t.Errorf("nothing sent yet: %v", err)
+	}
+	if !(State{SentAt: now, Hash: "x"}).Due(now) {
+		t.Error("not due after an update from an older agent")
 	}
 }

@@ -94,7 +94,7 @@ func software(ctx context.Context) (string, []api.Software, error) {
 	}
 	switch {
 	case have("dpkg-query"):
-		out, err := run("dpkg-query", "-W", "-f=${Package}\t${Version}\t${db:Status-Abbrev}\n")
+		out, err := run("dpkg-query", "-W", "-f=${Package}\t${Version}\t${db:Status-Abbrev}\t${source:Package}\t${source:Version}\n")
 		return "dpkg", ParseDpkg(out), err
 	case have("rpm"):
 		out, err := run("rpm", "-qa", "--qf", "%{NAME}\t%{VERSION}-%{RELEASE}\t%{VENDOR}\n")

@@ -2,6 +2,7 @@ package httpd
 
 import (
 	"context"
+	"net/http"
 	"time"
 
 	"github.com/sentinel-communications/minirmm-open/internal/server/monitor"
@@ -44,6 +45,16 @@ func (s *Server) OfflineExpected(ctx context.Context, a *store.Agent) (string, e
 
 // JobLimit is jobLimit (tests).
 var JobLimit = jobLimit
+
+// SetWebProbe replaces the website check.
+func (s *Server) SetWebProbe(f func(context.Context, monitor.WebCheck) monitor.WebResult) {
+	s.devProbe.web = f
+}
+
+// SetVulnSource replaces where vulnerability lists come from.
+func (s *Server) SetVulnSource(url func(string) string, c *http.Client) {
+	s.vulnURL, s.vulnHTTP = url, c
+}
 
 // SetDeviceProbe replaces the network part of device checks; nil keeps the
 // real one.

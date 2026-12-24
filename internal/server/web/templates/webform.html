@@ -1,0 +1,28 @@
+{{define "title"}}{{if .New}}Add website{{else}}Edit {{.D.Name}}{{end}} · MiniRMM{{end}}
+{{define "content"}}
+<h1>{{if .New}}Add website or certificate{{else}}Edit {{.D.Name}}{{end}}</h1>
+<p class="muted"><a href="/devices">Devices</a>{{if not .New}} · <a href="/devices/{{.D.ID}}">{{.D.Name}}</a>{{end}}</p>
+<section class="card">
+<form method="post" action="/devices{{if not .New}}/{{.D.ID}}{{end}}" class="policy">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="kind" value="web">
+  <label>Name <input name="name" value="{{.D.Name}}" maxlength="100" required></label>
+  {{with .D.Config}}
+  <label>Address <input name="url" value="{{.URL}}" maxlength="1000" placeholder="https://www.example.com/" required autocomplete="off"></label>
+  <p class="muted small">This server opens it, so it must be reachable from here. For the certificate of something that isn't a website, such as a mail server, use <code>tls://mail.example.com:993</code>.</p>
+  <label class="check"><input type="checkbox" name="enabled" value="1" {{if $.D.Enabled}}checked{{end}}> Check it (untick to pause)</label>
+  <fieldset><legend>Is it up?</legend>
+    <label>Every <select name="interval">{{$iv := printf "%d" .IntervalSec}}{{range $.Intervals}}<option value="{{.ID}}" {{if eq .ID $iv}}selected{{end}}>{{.Name}}</option>{{end}}</select></label>
+    <label>Down after this many failed checks in a row <input name="down_after" type="number" min="1" max="60" value="{{.DownAfter}}" required></label>
+    <label>Expected status (empty: any from 200 to 399) <input name="status" type="number" min="100" max="599" value="{{if .Status}}{{.Status}}{{end}}"></label>
+    <label>Text the page must contain (optional) <input name="text" value="{{.Text}}" maxlength="200"></label>
+  </fieldset>
+  <fieldset><legend>Certificate</legend>
+    <label>Alert this many days before it expires (0: only once it has) <input name="cert_days" type="number" min="0" max="365" value="{{.CertDays}}" required></label>
+    <label class="check"><input type="checkbox" name="any_cert" value="1" {{if .AnyCert}}checked{{end}}> It has its own certificate authority or is self-signed: don't alert that browsers refuse it</label>
+  </fieldset>
+  {{end}}
+  <button type="submit">Save and check</button>
+</form>
+</section>
+{{end}}

@@ -39,7 +39,7 @@ func (s *Server) handleAgentInventory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, sw := range inv.Software {
-		if sw.Name == "" || len(sw.Name) > 200 || len(sw.Version) > 100 || len(sw.Publisher) > 200 {
+		if sw.Name == "" || len(sw.Name) > 200 || len(sw.Version) > 100 || len(sw.Publisher) > 200 || len(sw.Source) > 200 || len(sw.SourceVersion) > 100 {
 			agentError(w, http.StatusBadRequest, "invalid inventory", "")
 			return
 		}
@@ -47,9 +47,15 @@ func (s *Server) handleAgentInventory(w http.ResponseWriter, r *http.Request) {
 	if len(inv.Error) > 500 {
 		inv.Error = inv.Error[:500]
 	}
-	if _, err := s.st.SaveInventory(r.Context(), a.ID, inventoryHash(inv), &inv, time.Now()); err != nil {
+	changed, err := s.st.SaveInventory(r.Context(), a.ID, inventoryHash(inv), &inv, time.Now())
+	if err != nil {
 		s.internalError(w, err)
 		return
+	}
+	if changed && inv.Sources {
+		if err := s.dropFixedVulns(r.Context(), a.ID, inv.Software); err != nil {
+			s.log.Error("vulnerabilities", "agent", a.ID, "err", err)
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

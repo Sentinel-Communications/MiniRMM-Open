@@ -33,13 +33,14 @@ type deviceState struct {
 	Since     time.Time `json:"since"`  // of Status
 	Fails     int       `json:"fails"`  // failed checks in a row
 	// PingError: the check itself couldn't run, or why a ping failed.
-	PingError string           `json:"ping_error,omitempty"`
-	RTT       float64          `json:"rtt_ms,omitempty"`
-	Lost      int              `json:"lost,omitempty"` // of pingCount
-	SNMPError string           `json:"snmp_error,omitempty"`
-	Reading   *monitor.Reading `json:"reading,omitempty"` // the last good one
-	Problems  []problem        `json:"problems,omitempty"`
-	DownAlert int64            `json:"down_alert,omitempty"` // alert ID
+	PingError string             `json:"ping_error,omitempty"`
+	RTT       float64            `json:"rtt_ms,omitempty"`
+	Lost      int                `json:"lost,omitempty"` // of pingCount
+	SNMPError string             `json:"snmp_error,omitempty"`
+	Reading   *monitor.Reading   `json:"reading,omitempty"` // the last good one
+	Problems  []problem          `json:"problems,omitempty"`
+	Web       *monitor.WebResult `json:"web,omitempty"`
+	DownAlert int64              `json:"down_alert,omitempty"` // alert ID
 }
 
 const (
@@ -75,6 +76,7 @@ func loadState(d *store.Device) *deviceState {
 type deviceProbe struct {
 	ping    func(ctx context.Context, address string, count int, timeout time.Duration) (monitor.PingResult, error)
 	collect func(ctx context.Context, address, kind string, c monitor.Creds, q []monitor.Query, prev *monitor.Reading) (*monitor.Reading, error)
+	web     func(ctx context.Context, c monitor.WebCheck) monitor.WebResult
 }
 
 // deviceWorker checks every device when it is due.
@@ -207,6 +209,19 @@ func (s *Server) probe(ctx context.Context, d *store.Device, st *deviceState, me
 	c := d.Config
 	answered, known := false, false
 	st.PingError, st.RTT, st.Lost = "", 0, 0
+	if d.Kind == monitor.KindWeb {
+		res := s.devProbe.web(ctx, monitor.WebCheck{URL: c.URL, Status: c.Status, Text: c.Text})
+		if old := st.Web; res.Expires.IsZero() && old != nil {
+			// Not reached: the certificate seen last still counts.
+			res.Expires, res.Issuer, res.CertError = old.Expires, old.Issuer, old.CertError
+		}
+		st.Web, st.Reading, known, answered = &res, nil, true, res.Error == ""
+		if res.Millis > 0 {
+			metrics["web"] = res.Millis
+		}
+	} else {
+		st.Web = nil
+	}
 	if c.Ping {
 		res, err := s.devProbe.ping(ctx, d.Address, pingCount, time.Second)
 		if err != nil {
@@ -241,7 +256,7 @@ func (s *Server) probe(ctx context.Context, d *store.Device, st *deviceState, me
 			}
 			known = known || !c.Ping
 		}
-	} else {
+	} else if d.Kind != monitor.KindWeb {
 		st.Reading = nil
 	}
 	switch {
@@ -333,6 +348,9 @@ func (s *Server) judgeDevice(ctx context.Context, d *store.Device, prev, st *dev
 	switch {
 	case st.Status == devDown && prev.Status != devDown:
 		why := "It doesn't answer " + checkedBy(d.Config) + "."
+		if st.Web != nil {
+			why = "Last: " + st.Web.Error + "."
+		}
 		if st.PingError != "" {
 			why += "\nPing: " + st.PingError
 		}
@@ -347,7 +365,7 @@ func (s *Server) judgeDevice(ctx context.Context, d *store.Device, prev, st *dev
 		st.DownAlert = id
 	case st.Status == devUp && prev.Status == devDown:
 		if err := s.endAlert(ctx, now, st.DownAlert, alertIn{Type: alertDeviceUp, Key: d.ID, Path: path,
-			Title: d.Name + " is back up", Body: fmt.Sprintf("%s (%s) answers again after %s.", d.Name, d.Address, now.Sub(prev.Since).Round(time.Second))}); err != nil {
+			Title: d.Name + " is back up", Body: fmt.Sprintf("%s (%s) %s again after %s.", d.Name, d.Address, map[bool]string{true: "works", false: "answers"}[st.Web != nil], now.Sub(prev.Since).Round(time.Second))}); err != nil {
 			return err
 		}
 		st.DownAlert = 0
@@ -456,6 +474,25 @@ func findProblems(d *store.Device, st *deviceState) (found []problem, read map[s
 			return // two cartridges with the same name
 		}
 		found = append(found, problem{Key: key, Text: fmt.Sprintf(format, a...)})
+	}
+	if w := st.Web; w != nil && !w.Expires.IsZero() {
+		read["cert"] = true
+		// The checks can be hours apart from the last state: count from now.
+		left := time.Until(w.Expires)
+		on := w.Expires.Local().Format("Jan 2, 2006")
+		if c.CertDays > 0 && left < time.Duration(c.CertDays)*24*time.Hour {
+			if left > 0 {
+				add("cert:expiry", "the certificate expires in %d days, on %s", int(left.Hours()/24), on)
+			} else {
+				add("cert:expiry", "the certificate wasn't renewed in time")
+			}
+		}
+		if left <= 0 { // an alert of its own, however long the first one is open
+			add("cert:expired", "the certificate expired on %s", on)
+		}
+		if w.CertError != "" && !c.AnyCert && left > 0 {
+			add("cert:invalid", "browsers don't accept the certificate: %s", w.CertError)
+		}
 	}
 	if c.Ping && st.RTT > 0 {
 		read["rtt"] = true
@@ -590,6 +627,9 @@ func crossed(v float64, op string, limit float64) bool {
 func problemWatched(d *store.Device, key string) bool {
 	c := d.Config
 	section, name, _ := strings.Cut(key, ":")
+	if section == "cert" {
+		return d.Kind == monitor.KindWeb && (name == "expired" || name == "expiry" && c.CertDays > 0 || name == "invalid" && !c.AnyCert)
+	}
 	if section != "rtt" && !c.SNMP {
 		return false
 	}

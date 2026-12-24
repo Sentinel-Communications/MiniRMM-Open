@@ -20,6 +20,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sentinel-communications/minirmm-open/internal/server/config"
@@ -100,6 +101,12 @@ type Server struct {
 	mfaIP       *rateLimiter
 	started     time.Time
 
+	vulnMu   sync.Mutex // one vulnerability check at a time
+	vulnKick chan struct{}
+	vulnBusy atomic.Bool
+	vulnURL  func(string) string // tests: where the lists come from
+	vulnHTTP *http.Client        // tests
+
 	devLocks deviceLocks
 	devProbe deviceProbe
 
@@ -127,7 +134,8 @@ func New(cfg *config.Config, st *store.Store, ca *pki.CA, box *secrets.Box, log 
 		mfaIP:       newRateLimiter(10, time.Minute),
 		started:     time.Now(),
 		alertKick:   make(chan struct{}, 1),
-		devProbe:    deviceProbe{monitor.Ping, monitor.Collect},
+		vulnKick:    make(chan struct{}, 1),
+		devProbe:    deviceProbe{monitor.Ping, monitor.Collect, monitor.CheckWeb},
 		consoles:    newConsoleHub(),
 	}
 	if cfg.TunnelListen != "" && cfg.RequireAccessJWT() {
@@ -225,6 +233,7 @@ func (s *Server) Run(ctx context.Context) error {
 	go s.alertWorker(ctx)
 	go s.pveWorker(ctx)
 	go s.githubWorker(ctx)
+	go s.vulnWorker(ctx)
 	go s.deviceWorker(ctx)
 
 	select {

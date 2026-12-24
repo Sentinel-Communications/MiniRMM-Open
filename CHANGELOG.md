@@ -2,6 +2,16 @@
 
 Each version's section is also its release notes on GitHub. MiniRMM is alpha software: any version may change settings, the database or the agent protocol. The server upgrades its own database, and agents too old for the server are told to update.
 
+## 0.19.0 (2026-12-24)
+
+**Upgrading:** upgrade the server, then roll the new agents out: known vulnerabilities need agents from this version. Coming from 0.18.2 or older, run this release's `install-server.sh` yourself instead of upgrading from the dashboard.
+
+- **Known vulnerabilities** (Hosts › Vulnerabilities, off until you turn it on). Which CVEs affect which Debian and Ubuntu hosts, whether an update or a restart fixes them, and which are known to be used in real attacks. The server downloads the lists Debian, Ubuntu and CISA publish and compares them itself: nothing about your hosts is sent. An alert tells of an exploited one found on a host.
+- **Websites and certificates** (Devices › Add website): is the page up, with the status and text you expect, and is its certificate valid and not about to expire. `tls://host:port` watches the certificate of a mail or other server.
+- Agents send their inventory again right after patching, not only once a day.
+- A device that refuses SNMP is explained better: the setting may not have reached it from its controller (UniFi, Omada).
+- Fixed: versions such as `1.0-1` and `1.0+dfsg-1` were compared in the wrong order. It mattered only for policies that accept newer versions than approved.
+
 ## 0.18.3 (2026-12-22)
 
 A security release: fixes from a fourth audit of the whole code (docs/security-audit.md). **Upgrade the server soon**; that alone closes the first two points for agents of any version. Then roll the new agents out.

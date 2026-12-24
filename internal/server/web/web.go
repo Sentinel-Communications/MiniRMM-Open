@@ -73,6 +73,13 @@ func New() (*UI, error) {
 			}
 			return fmt.Sprintf("%.0f", *f)
 		},
+		// clip shortens a text to n characters.
+		"clip": func(v string, n int) string {
+			if r := []rune(v); len(r) > n {
+				return string(r[:n]) + "…"
+			}
+			return v
+		},
 		"sub": func(a, b int64) int64 { return a - b },
 		"add": func(a, b int) int { return a + b },
 	}

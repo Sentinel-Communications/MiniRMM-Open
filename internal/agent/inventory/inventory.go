@@ -29,6 +29,7 @@ func Collect(ctx context.Context) api.Inventory {
 	if err != nil {
 		inv.Error = err.Error()
 	}
+	inv.Sources = inv.Manager == "dpkg"
 	Trim(&inv)
 	return inv
 }
@@ -48,6 +49,7 @@ func Trim(inv *api.Inventory) {
 	for i := range inv.Software {
 		s := &inv.Software[i]
 		s.Name, s.Version, s.Publisher = cut(s.Name, 200), cut(s.Version, 100), cut(s.Publisher, 200)
+		s.Source, s.SourceVersion = cut(s.Source, 200), cut(s.SourceVersion, 100)
 	}
 }
 
@@ -72,6 +74,9 @@ func Hash(inv api.Inventory) string {
 type State struct {
 	SentAt time.Time `json:"sent_at"`
 	Hash   string    `json:"hash"`
+	// Format is the format it was sent in: an agent that sends more than
+	// the one before it doesn't wait a day.
+	Format int `json:"format,omitempty"`
 }
 
 func statePath(dir string) string { return filepath.Join(dir, "inventory.json") }
@@ -85,8 +90,20 @@ func LoadState(dir string) State {
 	return s
 }
 
+// format 2 has the packages' sources.
+const format = 2
+
+// Changed makes the next inventory due now, after packages were installed.
+func Changed(dir string) error {
+	if err := os.Remove(statePath(dir)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 // SaveState writes the state.
 func SaveState(dir string, s State) error {
+	s.Format = format
 	b, _ := json.Marshal(s)
 	tmp := statePath(dir) + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
@@ -97,17 +114,25 @@ func SaveState(dir string, s State) error {
 
 // Due reports whether an inventory should be sent now.
 func (s State) Due(now time.Time) bool {
-	return s.SentAt.IsZero() || now.Sub(s.SentAt) >= Every || now.Before(s.SentAt)
+	return s.SentAt.IsZero() || s.Format < format || now.Sub(s.SentAt) >= Every || now.Before(s.SentAt)
 }
 
-// ParseDpkg reads dpkg-query -W -f='${Package}\t${Version}\t${db:Status-Abbrev}\n'.
+// ParseDpkg reads dpkg-query -W with the package, version, status, source
+// package and source version, separated by tabs.
 func ParseDpkg(out string) []api.Software {
 	var s []api.Software
 	sc := bufio.NewScanner(strings.NewReader(out))
 	for sc.Scan() {
 		f := strings.Split(sc.Text(), "\t")
 		if len(f) >= 3 && strings.HasPrefix(f[2], "ii") {
-			s = append(s, api.Software{Name: f[0], Version: f[1]})
+			sw := api.Software{Name: f[0], Version: f[1]}
+			if len(f) >= 5 && f[3] != f[0] {
+				sw.Source = f[3]
+			}
+			if len(f) >= 5 && f[4] != f[1] {
+				sw.SourceVersion = f[4]
+			}
+			s = append(s, sw)
 		}
 	}
 	return s
