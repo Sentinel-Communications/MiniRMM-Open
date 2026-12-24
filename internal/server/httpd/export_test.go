@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sentinel-communications/minirmm-open/internal/server/monitor"
+	"github.com/sentinel-communications/minirmm-open/internal/server/registry"
 	"github.com/sentinel-communications/minirmm-open/internal/server/store"
 )
 
@@ -49,6 +50,14 @@ var JobLimit = jobLimit
 // SetWebProbe replaces the website check.
 func (s *Server) SetWebProbe(f func(context.Context, monitor.WebCheck) monitor.WebResult) {
 	s.devProbe.web = f
+}
+
+// SetRegistry replaces the container registries, and asks without waiting.
+func (s *Server) SetRegistry(c *registry.Client) { s.registry, imageGap = c, 0 }
+
+// OutdatedContainers is what the weekly report says of them.
+func (s *Server) OutdatedContainers(ctx context.Context) (n, hosts int, err error) {
+	return s.outdatedContainers(ctx)
 }
 
 // SetVulnSource replaces where vulnerability lists come from.

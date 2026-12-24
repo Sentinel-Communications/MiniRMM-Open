@@ -23,7 +23,7 @@ func sections() []navSection {
 		return navItem{Label: label, Href: href, prefixes: append([]string{href + "/"}, prefixes...)}
 	}
 	return []navSection{
-		{navItem{Label: "Hosts", Href: "/hosts"}, []navItem{t("Hosts", "/hosts"), t("Inventory", "/inventory"), t("Vulnerabilities", "/vulns"), t("Enroll", "/enroll")}},
+		{navItem{Label: "Hosts", Href: "/hosts"}, []navItem{t("Hosts", "/hosts"), t("Inventory", "/inventory"), t("Vulnerabilities", "/vulns"), t("Containers", "/containers"), t("Enroll", "/enroll")}},
 		{navItem{Label: "Devices", Href: "/devices"}, []navItem{t("Devices", "/devices")}},
 		{navItem{Label: "Updates", Href: "/approvals"}, []navItem{t("Approvals", "/approvals"), t("Patch runs", "/runs"), t("Policies", "/policies"), t("Agent updates", "/updates")}},
 		{navItem{Label: "Jobs", Href: "/jobs"}, []navItem{t("Jobs", "/jobs"), t("Scripts", "/scripts")}},

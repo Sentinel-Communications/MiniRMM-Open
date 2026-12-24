@@ -76,7 +76,8 @@ var (
 		// minutes to prepare, 3 hours in its unit and 20 to reboot.
 		typeRelPrecheck: 30 * time.Minute, typeRelUpgrade: 4 * time.Hour,
 		// Scripts: at most an hour, as the agent limits them.
-		api.TypeScript: api.MaxScriptTimeout + time.Minute, api.TypeInventory: 10 * time.Minute}
+		api.TypeScript: api.MaxScriptTimeout + time.Minute, api.TypeInventory: 10 * time.Minute,
+		api.TypeContainerUpdate: 61 * time.Minute}
 	jobTimeout = 60 * time.Minute // other types
 	jobGrace   = 10 * time.Minute
 	// Windows: cumulative updates take long to download and install, and
@@ -321,6 +322,9 @@ func viewJob(j *store.JobRow) jobView {
 	if n := j.Params[api.ParamScriptName]; j.Type == api.TypeScript && n != "" {
 		v.What = "script: " + n
 	}
+	if p := j.Params[api.ParamProject]; j.Type == api.TypeContainerUpdate && p != "" {
+		v.What += " (" + p + ")"
+	}
 	if j.Params[api.ParamTransaction] != "" {
 		v.What += " (approved transaction)"
 	}
@@ -347,7 +351,7 @@ func viewJobs(js []*store.JobRow) []jobView {
 }
 
 // jobTypes are the types the jobs list can show alone.
-var jobTypes = []string{"scan", "patch", "reboot", api.TypeScript, api.TypeInventory, "update-agent", typeRelPrecheck, typeRelUpgrade,
+var jobTypes = []string{"scan", "patch", "reboot", api.TypeScript, api.TypeInventory, api.TypeContainerUpdate, "update-agent", typeRelPrecheck, typeRelUpgrade,
 	"pve-precheck", "pve-maintenance", "pve-evacuate", "pve-migrate-back", "pve-snapshot"}
 
 var jobStatuses = []string{"open", "queued", "sent", "running", "done", "failed", "needs-reapproval", "unsupported", "cancelled"}

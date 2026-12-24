@@ -85,6 +85,7 @@ type Agent struct {
 	smartRun        health.Runner // nil: no disk health (tests, Windows)
 	smartLast       *api.SMARTReport
 	inventoryRetry  time.Time
+	containersAt    time.Time // last look at the containers
 }
 
 // WithSMART replaces smartctl (tests).
@@ -180,6 +181,7 @@ func New(cfg *config.Config, log *slog.Logger, version string, opts ...Option) (
 	r.Register(jobs.TypeReboot, 15*time.Minute, a.rebootJob)
 	r.Register(jobs.TypeUpdateAgent, 10*time.Minute, a.updateJob)
 	r.Register(jobs.TypeScript, api.MaxScriptTimeout+time.Minute, a.scriptJob)
+	r.Register(jobs.TypeContainers, 60*time.Minute, a.containersJob)
 	r.Register(jobs.TypeInventory, 10*time.Minute, a.inventoryJob)
 	a.registerRelup(r)
 	a.setupWindows(r)

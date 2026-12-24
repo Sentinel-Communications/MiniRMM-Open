@@ -654,4 +654,27 @@ CREATE TABLE host_vulns (
 CREATE INDEX host_vulns_cve ON host_vulns(cve);
 CREATE TABLE vulns_told (cve TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID;
 `,
+	// Containers, and what the registries say about their images.
+	`
+ALTER TABLE inventory ADD COLUMN docker INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE inventory ADD COLUMN containers_error TEXT NOT NULL DEFAULT '';
+CREATE TABLE containers (
+	agent_id   TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+	name       TEXT NOT NULL,
+	image      TEXT NOT NULL,
+	digests    TEXT NOT NULL,
+	state      TEXT NOT NULL,
+	project    TEXT NOT NULL,
+	can_update INTEGER NOT NULL,
+	why_not    TEXT NOT NULL,
+	PRIMARY KEY (agent_id, name)
+) WITHOUT ROWID;
+CREATE TABLE images (
+	image      TEXT PRIMARY KEY, -- full name with its tag
+	digest     TEXT NOT NULL DEFAULT '',
+	digest_at  INTEGER NOT NULL DEFAULT 0, -- when this digest was first seen
+	checked_at INTEGER NOT NULL,
+	error      TEXT NOT NULL DEFAULT ''
+) WITHOUT ROWID;
+`,
 }

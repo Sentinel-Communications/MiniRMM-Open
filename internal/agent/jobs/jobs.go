@@ -35,13 +35,14 @@ const (
 	TypeRelUpgrade     = api.TypeReleaseUpgrade
 	TypeScript         = api.TypeScript    // saved scripts: only where the host's config allows them
 	TypeInventory      = api.TypeInventory // send the inventory now
+	TypeContainers     = api.TypeContainerUpdate
 )
 
 var fixedList = map[string]bool{
 	TypeScan: true, TypePatch: true, TypeReboot: true, TypeUpdateAgent: true,
 	TypePVEPrecheck: true, TypePVEMaintenance: true, TypePVEEvacuate: true,
 	TypePVEMigrateBack: true, TypePVECephFlags: true, TypePVESnapshot: true,
-	TypeRelPrecheck: true, TypeRelUpgrade: true, TypeScript: true, TypeInventory: true,
+	TypeRelPrecheck: true, TypeRelUpgrade: true, TypeScript: true, TypeInventory: true, TypeContainers: true,
 }
 
 var hostOnly = map[string]bool{

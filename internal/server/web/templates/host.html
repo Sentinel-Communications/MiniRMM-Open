@@ -35,6 +35,7 @@
   <a href="?tab=health" {{if eq $.Tab "health"}}aria-current="page"{{end}}>Health</a>
   <a href="?tab=inventory" {{if eq $.Tab "inventory"}}aria-current="page"{{end}}>Inventory</a>
   {{if $.Vulns.On}}<a href="?tab=vulns" {{if eq $.Tab "vulns"}}aria-current="page"{{end}}>Vulnerabilities{{with $.Vulns.Todo}} ({{.}}){{end}}</a>{{end}}
+  {{if $.Containers.Docker}}<a href="?tab=containers" {{if eq $.Tab "containers"}}aria-current="page"{{end}}>Containers{{with $.Containers.Outdated}} ({{.}}){{end}}</a>{{end}}
   <a href="?tab=jobs" {{if eq $.Tab "jobs"}}aria-current="page"{{end}}>Jobs and history</a>
   <a href="?tab=agent" {{if eq $.Tab "agent"}}aria-current="page"{{end}}>Agent and network</a>
 </nav>
@@ -276,6 +277,16 @@
   {{else}}<p class="muted">{{if .Q}}Nothing matches.{{else}}No software listed.{{end}}</p>{{end}}
 </section>
 {{end}}
+{{end}}
+{{end}}
+
+{{if eq $.Tab "containers"}}
+{{with $.Containers}}
+{{if not .Docker}}<p class="muted">No Docker found on this host (agents 0.20 and later look for it).</p>{{end}}
+{{if .Error}}<p class="flash error">The containers could not be read: {{.Error}}</p>{{end}}
+{{if and .Docker (not .On)}}<p class="notice">Newer images are not looked for. <a href="/containers">Turn it on</a></p>{{end}}
+{{template "containergroups" dict "Groups" .Groups "CSRF" $.CSRF "ShowHost" false}}
+{{if and .Docker (not .Groups) (not .Error)}}<p class="muted">No containers.</p>{{end}}
 {{end}}
 {{end}}
 

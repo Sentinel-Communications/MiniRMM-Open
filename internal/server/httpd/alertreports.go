@@ -223,6 +223,11 @@ func (s *Server) weeklyReport(ctx context.Context, now time.Time, agents []*stor
 		fmt.Sprintf("Patch runs this week: %d done, %d stopped, %d running", runStates[store.RunDone], runStates[store.RunStopped], runStates[store.RunRunning]),
 		fmt.Sprintf("Alerts this week: %d", nAlerts),
 	}
+	if n, hosts, err := s.outdatedContainers(ctx); err != nil {
+		return alertIn{}, err
+	} else if n >= 0 {
+		lines = append(lines, fmt.Sprintf("Containers with a newer image: %d on %d hosts", n, hosts))
+	}
 	if len(rows) == 0 {
 		lines = append(lines, "Every host is online and up to date.")
 	}

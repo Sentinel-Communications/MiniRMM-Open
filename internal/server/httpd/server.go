@@ -26,6 +26,7 @@ import (
 	"github.com/sentinel-communications/minirmm-open/internal/server/config"
 	"github.com/sentinel-communications/minirmm-open/internal/server/monitor"
 	"github.com/sentinel-communications/minirmm-open/internal/server/pki"
+	"github.com/sentinel-communications/minirmm-open/internal/server/registry"
 	"github.com/sentinel-communications/minirmm-open/internal/server/secrets"
 	"github.com/sentinel-communications/minirmm-open/internal/server/store"
 	"github.com/sentinel-communications/minirmm-open/internal/server/tunnel"
@@ -101,6 +102,10 @@ type Server struct {
 	mfaIP       *rateLimiter
 	started     time.Time
 
+	imageMu   sync.Mutex // one pass over the registries at a time
+	imageKick chan struct{}
+	registry  *registry.Client
+
 	vulnMu   sync.Mutex // one vulnerability check at a time
 	vulnKick chan struct{}
 	vulnBusy atomic.Bool
@@ -135,6 +140,8 @@ func New(cfg *config.Config, st *store.Store, ca *pki.CA, box *secrets.Box, log 
 		started:     time.Now(),
 		alertKick:   make(chan struct{}, 1),
 		vulnKick:    make(chan struct{}, 1),
+		imageKick:   make(chan struct{}, 1),
+		registry:    &registry.Client{},
 		devProbe:    deviceProbe{monitor.Ping, monitor.Collect, monitor.CheckWeb},
 		consoles:    newConsoleHub(),
 	}
@@ -234,6 +241,7 @@ func (s *Server) Run(ctx context.Context) error {
 	go s.pveWorker(ctx)
 	go s.githubWorker(ctx)
 	go s.vulnWorker(ctx)
+	go s.imageWorker(ctx)
 	go s.deviceWorker(ctx)
 
 	select {

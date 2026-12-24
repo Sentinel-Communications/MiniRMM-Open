@@ -1,0 +1,21 @@
+{{define "title"}}Containers · MiniRMM{{end}}
+{{define "content"}}
+<div class="pagehead"><div><h1>Containers</h1>
+  {{if .N}}<span class="sub">{{.N}} containers{{if .C.Enabled}} · {{if .Outdated}}<span class="warn">{{.Outdated}} with a newer image</span>{{else}}none with a newer image{{end}}{{if not (isZero .Checked)}} · last checked {{ago .Checked}}{{end}}{{end}}</span>{{end}}</div>
+  {{if .C.Enabled}}<div class="pageactions"><form method="post" action="/containers"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="check" value="1"><button type="submit" class="small">Check now</button></form></div>{{end}}
+</div>
+{{range .Errors}}<p class="notice"><a href="/hosts/{{.ID}}?tab=containers">{{.Hostname}}</a>: its containers could not be read.</p>{{end}}
+{{if .Groups}}{{template "containergroups" dict "Groups" .Groups "CSRF" .CSRF "ShowHost" true}}
+{{else}}<p class="muted">No containers yet. Hosts with Docker list theirs once their agent is 0.20 or later.</p>{{end}}
+<section class="card">
+  <h2>Look for newer images</h2>
+  <p>Once a day this server asks the registries your images come from which image each tag points to now. They learn this server's address and the image names, as they do when Docker pulls. No image is downloaded, and nothing is updated by itself. The weekly report says how many containers have a newer image.</p>
+  <form method="post" action="/containers">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label class="check"><input type="checkbox" name="enabled" value="1" {{if .C.Enabled}}checked{{end}}> Check once a day</label>
+    <label>Your own registries, besides the known ones (one per line, without a login) <textarea name="registries" rows="2" placeholder="registry.example.com">{{.Own}}</textarea></label>
+    <button type="submit">Save</button>
+  </form>
+  <p class="muted small">Known: {{join .Known ", "}}. A container is compared with the tag it was started with: one on <code>postgres:16.2</code> isn't told of 16.4, one on <code>postgres:16</code> is.</p>
+</section>
+{{end}}

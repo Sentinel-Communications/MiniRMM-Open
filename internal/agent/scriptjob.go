@@ -91,7 +91,7 @@ func (a *Agent) scriptJob(ctx context.Context, job api.Job, out *jobs.Output) (s
 
 // inventoryJob sends the inventory now.
 func (a *Agent) inventoryJob(ctx context.Context, _ api.Job, _ *jobs.Output) (string, string) {
-	inv := inventory.Collect(ctx)
+	inv := a.collectInventory(ctx)
 	if err := a.sendInventory(ctx, inv); err != nil {
 		return api.JobFailed, "inventory not sent: " + err.Error()
 	}
@@ -105,19 +105,32 @@ func (a *Agent) sendInventory(ctx context.Context, inv api.Inventory) error {
 	if err := a.client.SendInventory(ctx, &inv); err != nil {
 		return err
 	}
-	return inventory.SaveState(a.cfg.StateDir, inventory.State{SentAt: time.Now(), Hash: inventory.Hash(inv)})
+	return inventory.SaveState(a.cfg.StateDir, inventory.State{SentAt: time.Now(), Hash: inventory.Hash(inv), Containers: inventory.ContainersHash(inv.Containers)})
 }
+
+// containersEvery is how often the agent looks whether containers changed.
+const containersEvery = 10 * time.Minute
 
 // scheduledInventory sends the inventory once a day. A failure waits an
 // hour (an older server doesn't take it).
 func (a *Agent) scheduledInventory(ctx context.Context) {
 	now := time.Now()
-	if now.Before(a.inventoryRetry) || !inventory.LoadState(a.cfg.StateDir).Due(now) {
+	if now.Before(a.inventoryRetry) {
 		return
+	}
+	if !inventory.LoadState(a.cfg.StateDir).Due(now) {
+		// Updated containers show soon, not only the next day.
+		if now.Sub(a.containersAt) < containersEvery {
+			return
+		}
+		a.containersAt = now
+		if !inventory.ContainersChanged(ctx, a.cfg.StateDir) {
+			return
+		}
 	}
 	ictx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	if err := a.sendInventory(ictx, inventory.Collect(ictx)); err != nil {
+	if err := a.sendInventory(ictx, a.collectInventory(ictx)); err != nil {
 		a.inventoryRetry = now.Add(time.Hour)
 		a.log.Warn("inventory not sent; will retry", "err", err)
 	}

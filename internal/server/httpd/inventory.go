@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sentinel-communications/minirmm-open/internal/api"
+	"github.com/sentinel-communications/minirmm-open/internal/imageref"
 	"github.com/sentinel-communications/minirmm-open/internal/server/store"
 )
 
@@ -34,7 +35,7 @@ func (s *Server) handleAgentInventory(w http.ResponseWriter, r *http.Request) {
 		agentError(w, http.StatusBadRequest, "bad request body", "")
 		return
 	}
-	if inv.CollectedAt.IsZero() || len(inv.Software) > api.MaxSoftware || len(inv.Hardware.Disks) > 64 {
+	if inv.CollectedAt.IsZero() || len(inv.Software) > api.MaxSoftware || len(inv.Hardware.Disks) > 64 || len(inv.Containers) > api.MaxContainers {
 		agentError(w, http.StatusBadRequest, "invalid inventory", "")
 		return
 	}
@@ -43,6 +44,16 @@ func (s *Server) handleAgentInventory(w http.ResponseWriter, r *http.Request) {
 			agentError(w, http.StatusBadRequest, "invalid inventory", "")
 			return
 		}
+	}
+	for _, c := range inv.Containers {
+		if c.Name == "" || len(c.Name) > 200 || len(c.Image) > 512 || len(c.State) > 40 || len(c.Project) > 200 || len(c.WhyNot) > 300 || len(c.Digests) > 20 ||
+			slices.ContainsFunc(c.Digests, func(d string) bool { return !imageref.ValidDigest(d) }) {
+			agentError(w, http.StatusBadRequest, "invalid inventory", "")
+			return
+		}
+	}
+	if len(inv.ContainersError) > 300 {
+		inv.ContainersError = inv.ContainersError[:300]
 	}
 	if len(inv.Error) > 500 {
 		inv.Error = inv.Error[:500]

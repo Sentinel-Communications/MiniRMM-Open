@@ -46,6 +46,26 @@ type Inventory struct {
 	// Sources: the software list says what each package was built from.
 	// Vulnerabilities are published by source package.
 	Sources bool `json:"sources,omitempty"`
+	// Docker: this host has Docker or Podman, and Containers lists what it
+	// has, unless ContainersError says why not.
+	Docker          bool        `json:"docker,omitempty"`
+	Containers      []Container `json:"containers,omitempty"`
+	ContainersError string      `json:"containers_error,omitempty"`
+}
+
+// Container is a container on a host.
+type Container struct {
+	Name    string `json:"name"`
+	Image   string `json:"image"`             // as it was started: nginx:1.27
+	State   string `json:"state,omitempty"`   // running, exited, …
+	Project string `json:"project,omitempty"` // of Docker Compose
+	// Digests identify the image it runs in the registry; none for an
+	// image that was built on the host.
+	Digests []string `json:"digests,omitempty"`
+	// CanUpdate: the agent can update its Compose project; WhyNot says why
+	// it can't.
+	CanUpdate bool   `json:"can_update,omitempty"`
+	WhyNot    string `json:"why_not,omitempty"`
 }
 
 // Hardware is what the machine says about itself. In VMs and containers
@@ -84,6 +104,7 @@ type Software struct {
 const (
 	MaxSoftware    = 20000
 	MaxInventoryKB = 4096
+	MaxContainers  = 500
 )
 
 // Script modes: what a host's own config says about saved scripts, like
@@ -106,6 +127,7 @@ const (
 	ParamScriptLang = "lang"
 	ParamScriptBody = "body"
 	ParamTimeoutSec = "timeout_sec"
+	ParamProject    = "project"
 	ParamScriptRun  = "script_run" // the run the job belongs to (server side)
 )
 
@@ -119,4 +141,7 @@ const (
 const (
 	TypeScript    = "script"
 	TypeInventory = "inventory"
+	// TypeContainerUpdate updates one Docker Compose project (ParamProject)
+	// that the agent itself finds on its host.
+	TypeContainerUpdate = "container-update"
 )

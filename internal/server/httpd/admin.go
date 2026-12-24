@@ -106,6 +106,9 @@ func (s *Server) AdminHandler() http.Handler {
 	mux.Handle("POST /hosts/{id}/health-ignore", s.requireSession(s.handleHealthIgnore))
 	mux.Handle("POST /hosts/{id}/inventory", s.requireSession(s.handleRefreshInventory))
 	mux.Handle("GET /inventory", s.requireSession(s.handleInventory))
+	mux.Handle("GET /containers", s.requireSession(s.handleContainers))
+	mux.Handle("POST /containers", s.requireSession(s.handleContainerSettings))
+	mux.Handle("POST /hosts/{id}/containers", s.requireSession(s.handleUpdateContainers))
 	mux.Handle("GET /vulns", s.requireSession(s.handleVulns))
 	mux.Handle("POST /vulns", s.requireSession(s.handleVulnSettings))
 	mux.Handle("GET /vulns/{cve}", s.requireSession(s.handleVuln))
@@ -477,7 +480,7 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 	p.Flash = r.URL.Query().Get("flash")
 	tab := r.URL.Query().Get("tab")
 	switch tab {
-	case "overview", "jobs", "agent", "health", "inventory", "vulns":
+	case "overview", "jobs", "agent", "health", "inventory", "vulns", "containers":
 	default:
 		tab = "overview"
 		if a.Revoked() {
@@ -507,6 +510,11 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 	}
 	notices := hostNotices(v, tab, relup)
 	vt, err := s.hostVulns(ctx, a, tab == "vulns", r.URL.Query().Get("show"))
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	ct, err := s.hostContainers(ctx, a)
 	if err != nil {
 		s.pageError(w, r, err)
 		return
@@ -558,7 +566,8 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		Health     hostHealth
 		Inv        hostInventory
 		Vulns      hostVulnTab
-	}{p, v, tab, notices, views[:min(3, len(views))], hist, pkgs, views, open["scan"], open, jobActions, a.Role == api.RolePVENode, standalone, groups, apStatus, dec, hash, snaps, pveLink, relup, s.consoleCardFor(r, a), health, inv, vt})
+		Containers hostContainers
+	}{p, v, tab, notices, views[:min(3, len(views))], hist, pkgs, views, open["scan"], open, jobActions, a.Role == api.RolePVENode, standalone, groups, apStatus, dec, hash, snaps, pveLink, relup, s.consoleCardFor(r, a), health, inv, vt, ct})
 }
 
 // hostInventory is the host page's Inventory tab.

@@ -21,6 +21,8 @@ type Inventory struct {
 	Error       string
 	SoftwareN   int
 	Sources     bool // the packages' sources are known (agents from 0.19)
+	Docker      bool // it has Docker or Podman (agents from 0.20)
+	DockerError string
 	Hash        string
 	CollectedAt time.Time
 	ChangedAt   time.Time // when its content last changed
@@ -48,10 +50,11 @@ func (s *Store) SaveInventory(ctx context.Context, agentID, hash string, inv *ap
 		return false, tx.Commit()
 	}
 	hw, _ := json.Marshal(inv.Hardware)
-	if _, err := tx.ExecContext(ctx, `INSERT INTO inventory (agent_id, hardware, manager, error, software_n, hash, collected_at, changed_at, sources) VALUES (?,?,?,?,?,?,?,?,?)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO inventory (agent_id, hardware, manager, error, software_n, hash, collected_at, changed_at, sources, docker, containers_error) VALUES (?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(agent_id) DO UPDATE SET hardware = excluded.hardware, manager = excluded.manager, error = excluded.error,
-		software_n = excluded.software_n, hash = excluded.hash, collected_at = excluded.collected_at, changed_at = excluded.changed_at, sources = excluded.sources`,
-		agentID, string(hw), inv.Manager, inv.Error, len(inv.Software), hash, inv.CollectedAt.Unix(), now.Unix(), boolInt(inv.Sources)); err != nil {
+		software_n = excluded.software_n, hash = excluded.hash, collected_at = excluded.collected_at, changed_at = excluded.changed_at, sources = excluded.sources,
+		docker = excluded.docker, containers_error = excluded.containers_error`,
+		agentID, string(hw), inv.Manager, inv.Error, len(inv.Software), hash, inv.CollectedAt.Unix(), now.Unix(), boolInt(inv.Sources), boolInt(inv.Docker), inv.ContainersError); err != nil {
 		return false, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM software WHERE agent_id = ?`, agentID); err != nil {
@@ -67,16 +70,28 @@ func (s *Store) SaveInventory(ctx context.Context, agentID, hash string, inv *ap
 			return false, err
 		}
 	}
+	if inv.ContainersError == "" { // else keep what is known
+		if _, err := tx.ExecContext(ctx, `DELETE FROM containers WHERE agent_id = ?`, agentID); err != nil {
+			return false, err
+		}
+		for _, c := range inv.Containers {
+			ds, _ := json.Marshal(nonNil(c.Digests))
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO containers (agent_id, name, image, digests, state, project, can_update, why_not) VALUES (?,?,?,?,?,?,?,?)`,
+				agentID, c.Name, c.Image, string(ds), c.State, c.Project, boolInt(c.CanUpdate), c.WhyNot); err != nil {
+				return false, err
+			}
+		}
+	}
 	return true, tx.Commit()
 }
 
-const invSelect = `SELECT agent_id, hardware, manager, error, software_n, hash, collected_at, changed_at, sources FROM inventory`
+const invSelect = `SELECT agent_id, hardware, manager, error, software_n, hash, collected_at, changed_at, sources, docker, containers_error FROM inventory`
 
 func scanInventory(sc interface{ Scan(...any) error }) (*Inventory, error) {
 	var i Inventory
 	var hw string
 	var at, ch int64
-	if err := sc.Scan(&i.AgentID, &hw, &i.Manager, &i.Error, &i.SoftwareN, &i.Hash, &at, &ch, &i.Sources); err != nil {
+	if err := sc.Scan(&i.AgentID, &hw, &i.Manager, &i.Error, &i.SoftwareN, &i.Hash, &at, &ch, &i.Sources, &i.Docker, &i.DockerError); err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal([]byte(hw), &i.Hardware)

@@ -65,6 +65,9 @@ type Config struct {
 	// (Linux) or SYSTEM (Windows). Like the console: unset follows the
 	// server's "all hosts" setting, "enabled: false" always wins.
 	Scripts Scripts `yaml:"scripts,omitempty"`
+	// ContainerUpdates: false refuses updates of Docker Compose projects
+	// from the dashboard. Left out of the file when unset (on).
+	ContainerUpdates *bool `yaml:"container_updates,omitempty"`
 	// LogLevel is debug, info, warn or error.
 	LogLevel string `yaml:"log_level"`
 }

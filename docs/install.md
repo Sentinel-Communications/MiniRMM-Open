@@ -543,6 +543,28 @@ If your alert rules were saved before 0.14, add these types to a rule: a rule wi
 - **Alert:** "Vulnerability known to be exploited found on a host", once per CVE.
 - Fixed ones disappear when the host's next inventory comes, right after patching. The rest is compared again within the hour.
 
+## Containers
+
+Hosts with Docker (agents 0.20 and later) list their containers under **Hosts › Containers** and on a tab of the host's page. The agent reads the list from Docker's local socket and changes nothing. Root's Podman works too; containers of other accounts (rootless) aren't seen.
+
+**Newer images.** Turn on **Check once a day** on that page. The server asks the registries which image each tag points to now and compares it with what runs.
+
+- **What registries learn:** the server's address and the image names, as when Docker pulls. No image is downloaded.
+- **Which are asked:** Docker Hub, GitHub, LinuxServer, Quay, Google, Kubernetes, Microsoft, Amazon's public one, GitLab and Codeberg, and those you add. Others are not, because image names come from the hosts and shouldn't make the server connect anywhere. Private images, which need a login, can't be checked.
+- **Tags:** a container is compared with the tag it was started with. One on `postgres:16.2` isn't told of 16.4; one on `postgres:16` is.
+- The **weekly report** has the number of containers with a newer image. There is no separate alert.
+
+**Updating.** A Docker Compose project has an **Update** button, which needs an authenticator code. On the host, as root, it does what `docker compose pull` and `docker compose up -d` do, for the services that are running:
+
+- Services you stopped stay stopped, unless one that runs depends on them.
+- If an image can't be pulled, or Compose would leave a variable blank, nothing is changed. Put variables in the project's `.env` file.
+- Changes made to the Compose files since the last start are applied too.
+- Afterwards it watches the containers for 45 seconds; one that isn't running or keeps restarting fails the job.
+- Old images stay on the host, so you can go back. `docker image prune` removes them.
+- **Not possible** for containers started without Compose, for projects whose files aren't on the host (Portainer keeps its own), and for files any account may write to.
+
+There is no snapshot before it: back up an app's data first when a new version may change it. To refuse updates on a host, set `container_updates: false` in its `agent.yaml` and restart the agent.
+
 ## Remote console
 
 A terminal on a host, in the browser: a root shell on Linux, PowerShell as SYSTEM on Windows. It works over the LAN and the Cloudflare tunnel, without SSH or an open port on the host.

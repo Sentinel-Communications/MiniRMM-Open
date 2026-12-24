@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sentinel-communications/minirmm-open/internal/agent/containers"
 	"github.com/sentinel-communications/minirmm-open/internal/api"
 )
 
@@ -30,6 +31,10 @@ func Collect(ctx context.Context) api.Inventory {
 		inv.Error = err.Error()
 	}
 	inv.Sources = inv.Manager == "dpkg"
+	inv.Docker, inv.Containers, err = containers.List(ctx)
+	if err != nil {
+		inv.ContainersError = cut(err.Error(), 300)
+	}
 	Trim(&inv)
 	return inv
 }
@@ -77,6 +82,8 @@ type State struct {
 	// Format is the format it was sent in: an agent that sends more than
 	// the one before it doesn't wait a day.
 	Format int `json:"format,omitempty"`
+	// Containers identifies the containers and images that were sent.
+	Containers string `json:"containers,omitempty"`
 }
 
 func statePath(dir string) string { return filepath.Join(dir, "inventory.json") }
@@ -90,8 +97,27 @@ func LoadState(dir string) State {
 	return s
 }
 
-// format 2 has the packages' sources.
-const format = 2
+// format 2 has the packages' sources, 3 the containers.
+const format = 3
+
+// ContainersHash identifies the containers and the images they run. Their
+// state is left out: a container that stops is no news here.
+func ContainersHash(l []api.Container) string {
+	h := sha256.New()
+	for _, c := range l {
+		c.State, c.CanUpdate, c.WhyNot = "", false, ""
+		b, _ := json.Marshal(c)
+		h.Write(append(b, '\n'))
+	}
+	return hex.EncodeToString(h.Sum(nil)[:16])
+}
+
+// ContainersChanged reports whether the containers differ from those sent
+// last.
+func ContainersChanged(ctx context.Context, dir string) bool {
+	known, l, err := containers.List(ctx)
+	return known && err == nil && ContainersHash(l) != LoadState(dir).Containers
+}
 
 // Changed makes the next inventory due now, after packages were installed.
 func Changed(dir string) error {

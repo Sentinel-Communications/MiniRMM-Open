@@ -345,7 +345,7 @@ button.bad { background: var(--card); border-color: color-mix(in srgb, var(--bad
 button.warn { background: var(--card); }
 .rowactions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: flex-end; }
 .rowactions form { display: inline; margin: 0; }
-.rowactions input[name=code], dd form.inline input[name=code] { min-width: 0; width: 5.5em; flex: 0 0 auto; }
+.rowactions input[name=code], input.code, dd form.inline input[name=code] { min-width: 0; width: 5.5em; flex: 0 0 auto; }
 .filterbar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 0 0 12px; }
 .filterbar select { min-width: 0; width: auto; }
 .filterbar form { display: flex; gap: 8px; align-items: center; margin: 0; }

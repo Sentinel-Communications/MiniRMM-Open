@@ -100,3 +100,19 @@
 {{end}}
 {{define "severity"}}{{if .Exploited}}<span class="tag sec">exploited</span> {{end}}{{if .Severity}}<span class="tag{{if eq .Severity "critical" "high"}} warn{{end}}">{{.Severity}}</span>{{else}}<span class="muted">not rated</span>{{end}}{{end}}
 {{define "vulnstate"}}{{if eq .State "fix"}}update the host{{else if eq .State "restart"}}restart the host: the fixed kernel is installed{{else if eq .State "pro"}}the fix needs Ubuntu Pro{{else}}<span class="muted">no fix yet</span>{{end}}{{end}}
+{{define "containergroups"}}{{range .Groups}}
+<section class="card">
+  <div class="head"><h2>{{if .Project}}{{.Project}}{{else}}Not in a Compose project{{end}} {{if $.ShowHost}}<span class="muted small">on <a href="/hosts/{{.AgentID}}?tab=containers">{{.Hostname}}</a></span>{{end}}</h2>
+  {{if .Project}}{{if .CanUpdate}}<form method="post" action="/hosts/{{.AgentID}}/containers" class="inline nowrap" data-confirm="Update {{.Project}} on {{.Hostname}}? It pulls new images and restarts the containers that change. Changes made to its Compose files since its last start are applied too.">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="project" value="{{.Project}}">
+    <input name="code" class="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" size="6" pattern="[0-9]{6}" placeholder="code" aria-label="Authenticator code" title="Your authenticator code" required>
+    <button type="submit" class="small{{if not .Outdated}} ghost{{end}}">Update</button></form>{{end}}{{end}}</div>
+  <div class="scroll">
+  <table class="small">
+  <thead><tr><th>Container</th><th>Image</th><th>State</th><th>Newest image?</th></tr></thead>
+  <tbody>{{range .List}}<tr><td>{{.Name}}</td><td class="mono">{{.Image}}</td><td>{{.State}}</td>
+    <td>{{if eq .Status "outdated"}}<span class="tag warn">{{.Text}}</span> <span class="muted">seen {{ago .Since}}</span>{{else if eq .Status "current"}}<span class="tag good">{{.Text}}</span>{{else if .Status}}<span class="muted">{{.Text}}</span>{{else}}–{{end}}</td></tr>{{end}}</tbody>
+  </table></div>
+  {{if and .Project (not .CanUpdate)}}<p class="muted small">Can't be updated from here: {{.WhyNot}}.</p>{{end}}
+</section>
+{{end}}{{end}}
