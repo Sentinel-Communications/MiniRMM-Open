@@ -197,11 +197,14 @@ type Policy struct {
 // (api.ChannelPrograms).
 const ExtraPrograms = "programs"
 
-// SelfUpdating are programs that keep themselves up to date; a policy
-// leaves them alone unless an admin says otherwise. Schema 22 has the same
-// list for the policies from before it.
-var SelfUpdating = []string{"Brave.Brave*", "Google.Chrome*", "Microsoft.Edge*", "Microsoft.Office*", "Microsoft.OneDrive*", "Microsoft.Teams*",
-	"Mozilla.Firefox*", "Opera.Opera*"}
+// LeftAlone are the programs that a policy doesn't update unless an admin
+// says otherwise: those that keep themselves up to date, and database servers
+// that winget would take to a new major version, which their data may not
+// survive (MongoDB from 7 to 9, for example). PostgreSQL has an ID for each
+// major version. Schema 22 has the same list for the policies from before it.
+var LeftAlone = []string{"Brave.Brave*", "Google.Chrome*", "Microsoft.Edge*", "Microsoft.Office*", "Microsoft.OneDrive*", "Microsoft.Teams*",
+	"Mozilla.Firefox*", "Opera.Opera*",
+	"MariaDB.Server", "Microsoft.SQLServer.20*", "MongoDB.Server", "Oracle.MySQL"}
 
 // Takes reports whether the policy installs an update, once it is approved
 // where the policy asks for that.
@@ -252,7 +255,7 @@ func (p Policy) Concern(pkgs []Package) []Package {
 func DefaultPolicy(groupID int64) Policy {
 	return Policy{GroupID: groupID, Enabled: true, Days: 1, StartTime: "03:00", ApprovalMode: ModeApprove, Scope: "all",
 		BatchSize: 5, FailureThreshold: 2, Reboot: RebootIfRequired, WindowMinutes: 120,
-		SnapshotFallback: FallbackSkip, SnapshotKeep: 2, NodeUnmovable: "shutdown", NodeLocalDisks: "shutdown", ProgramSkip: slices.Clone(SelfUpdating)}
+		SnapshotFallback: FallbackSkip, SnapshotKeep: 2, NodeUnmovable: "shutdown", NodeLocalDisks: "shutdown", ProgramSkip: slices.Clone(LeftAlone)}
 }
 
 const policyColumns = `group_id, enabled, days, start_time, time_zone, approval_mode, scope, batch_size, failure_threshold,

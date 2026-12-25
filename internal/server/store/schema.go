@@ -774,7 +774,7 @@ ALTER TABLE packages ADD COLUMN kind TEXT NOT NULL DEFAULT '';     -- of an opti
 ALTER TABLE scans ADD COLUMN program_notes TEXT NOT NULL DEFAULT ''; -- JSON
 ALTER TABLE agent_health ADD COLUMN protection TEXT NOT NULL DEFAULT ''; -- JSON api.Protection
 ALTER TABLE policies ADD COLUMN extras TEXT NOT NULL DEFAULT '';   -- Policy.Extras, with commas
-ALTER TABLE policies ADD COLUMN program_skip TEXT NOT NULL         -- Policy.ProgramSkip, with commas; the default: SelfUpdating
-	DEFAULT 'Brave.Brave*,Google.Chrome*,Microsoft.Edge*,Microsoft.Office*,Microsoft.OneDrive*,Microsoft.Teams*,Mozilla.Firefox*,Opera.Opera*';
+ALTER TABLE policies ADD COLUMN program_skip TEXT NOT NULL         -- Policy.ProgramSkip, with commas; the default: LeftAlone
+	DEFAULT 'Brave.Brave*,Google.Chrome*,Microsoft.Edge*,Microsoft.Office*,Microsoft.OneDrive*,Microsoft.Teams*,Mozilla.Firefox*,Opera.Opera*,MariaDB.Server,Microsoft.SQLServer.20*,MongoDB.Server,Oracle.MySQL';
 `,
 }

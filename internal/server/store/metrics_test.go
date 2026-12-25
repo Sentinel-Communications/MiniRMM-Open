@@ -247,7 +247,7 @@ func TestMigration22(t *testing.T) {
 
 	st, ctx := reopen(), context.Background()
 	p, err := st.GetPolicy(ctx, 7)
-	if err != nil || p.Days != 4 || len(p.Extras) != 0 || !slices.Equal(p.ProgramSkip, SelfUpdating) {
+	if err != nil || p.Days != 4 || len(p.Extras) != 0 || !slices.Equal(p.ProgramSkip, LeftAlone) {
 		t.Errorf("policy: %+v, %v", p, err)
 	}
 	if err := st.SavePolicy(ctx, p, "admin"); err != nil {

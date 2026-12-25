@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sentinel-communications/minirmm-open/internal/api"
+	"github.com/sentinel-communications/minirmm-open/internal/server/policy"
 	"github.com/sentinel-communications/minirmm-open/internal/server/store"
 )
 
@@ -147,8 +148,18 @@ func TestWindowsPolicyForm(t *testing.T) {
 	page := fmt.Sprintf("/policies/%d", w.gid)
 	_, body := w.b.get(page)
 	part := between(body, `<details class="more" open>`, "</details>")
-	if strings.Contains(part, "checked") || !strings.Contains(part, "Google.Chrome*\nMicrosoft.Edge*\n") {
-		t.Errorf("at first nothing is ticked, and programs that update themselves are left alone:\n%s", part)
+	if strings.Contains(part, "checked") || !strings.Contains(part, "Google.Chrome*\nMicrosoft.Edge*\n") || !strings.Contains(part, "\nMongoDB.Server\n") {
+		t.Errorf("at first nothing is ticked, and programs that update themselves and database servers are left alone:\n%s", part)
+	}
+	first := store.DefaultPolicy(w.gid)
+	if err := policy.Validate(&first); err != nil {
+		t.Errorf("the default can't be saved: %v", err)
+	}
+	for id, want := range map[string]bool{"MongoDB.Server": true, "MongoDB.Shell": false, "Microsoft.SQLServer.2022.Express": true,
+		"Microsoft.SQLServer.OLEDBDriver.19": false, "PostgreSQL.PostgreSQL.17": false, "Microsoft.EdgeWebView2Runtime": true, "Notepad++.Notepad++": false} {
+		if first.Skips(id) != want {
+			t.Errorf("at first: Skips(%s) = %v", id, !want)
+		}
 	}
 	// A group without Windows hosts has it closed.
 	if _, body := w.b.get("/policies/1"); !strings.Contains(body, `<details class="more" >`) {
