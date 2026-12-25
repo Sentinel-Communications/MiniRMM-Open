@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sentinel-communications/minirmm-open/internal/release"
 )
@@ -66,6 +67,7 @@ func TestWindowsInstaller(t *testing.T) {
 		}
 	}
 	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	unused, _, _ := ed25519.GenerateKey(rand.Reader)
 	_, other, _ := ed25519.GenerateKey(rand.Reader)
 	src := t.TempDir()
 	if err := os.WriteFile(filepath.Join(src, "main.go"), []byte(stubAgent), 0o600); err != nil {
@@ -100,41 +102,45 @@ func TestWindowsInstaller(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ps1 := filepath.Join(t.TempDir(), "install.ps1")
-	signed := strings.Replace(string(b), "$ReleasePub = ''", "$ReleasePub = '"+base64.StdEncoding.EncodeToString(pub)+"'", 1)
+	trusted := base64.StdEncoding.EncodeToString(unused) + "," + base64.StdEncoding.EncodeToString(pub)
+	signed := strings.Replace(string(b), "$ReleasePub = ''", "$ReleasePub = '"+trusted+"'", 1)
 	if signed == string(b) {
 		t.Fatal("no place for the release key in install.ps1")
 	}
-	if err := os.WriteFile(ps1, []byte(signed), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	run := func(shell, first string) (out string, calls []string, err error) {
+	write("install.ps1", []byte(signed))
+	run := func(shell, command string) (out string, calls []string, err error) {
 		log := filepath.Join(t.TempDir(), "calls")
-		c := exec.Command(shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
-			fmt.Sprintf("%s& '%s' -BaseUrl '%s/dl' -Pin 'sha256//%s' -Server 192.0.2.1:8444 -CaFp abcd -Token mre_test; exit $LASTEXITCODE",
-				first, ps1, srv.URL, base64.StdEncoding.EncodeToString(spki[:])))
+		c := exec.Command(shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command)
 		c.Env = append(os.Environ(), "STUB_LOG="+log)
+		start := time.Now()
 		o, err := c.CombinedOutput()
 		if b, rerr := os.ReadFile(log); rerr == nil {
 			calls = strings.Split(strings.TrimSpace(string(b)), "\n")
 		}
-		return string(o), calls, err
+		return fmt.Sprintf("%s(%.1f s)", o, time.Since(start).Seconds()), calls, err
 	}
 
+	pin := base64.StdEncoding.EncodeToString(spki[:])
+	// The commands of the Enroll page (winInstall in internal/server/httpd).
+	loop := fmt.Sprintf(`curl.exe -fsSk --pinnedpubkey "sha256//%[1]s" -o "$env:ProgramFiles\minirmm-install.ps1" %[2]s/dl/install.ps1; `+
+		`powershell -NoProfile -ExecutionPolicy Bypass -File "$env:ProgramFiles\minirmm-install.ps1" -BaseUrl %[2]s/dl -Pin "sha256//%[1]s" -Server 192.0.2.1:8444 -CaFp abcd`, pin, srv.URL)
+	oneLiner := loop + " -Token mre_test"
 	// What a 32-bit PowerShell sees on a Windows that is 32-bit itself.
-	const only32 = "$env:PROCESSOR_ARCHITEW6432 = $null; "
-	for _, c := range []struct{ name, shell, first, arch string }{
-		{"64-bit Windows", shell64, "", "amd64"},
-		{"32-bit PowerShell on it", shell32, "", "amd64"},
+	only32 := fmt.Sprintf(`$env:PROCESSOR_ARCHITEW6432 = $null; & '%s' -BaseUrl %s/dl -Pin 'sha256//%s' -Server 192.0.2.1:8444 -CaFp abcd -Token mre_test; exit $LASTEXITCODE`,
+		filepath.Join(dl, "install.ps1"), srv.URL, pin)
+	for _, c := range []struct{ name, shell, command, arch string }{
+		{"64-bit Windows", shell64, oneLiner, "amd64"},
+		{"the loop for many hosts", shell64, "$env:MINIRMM_ENROLL_TOKEN = 'mre_test'; " + loop, "amd64"},
+		{"32-bit PowerShell on it", shell32, oneLiner, "amd64"},
 		{"32-bit Windows", shell32, only32, "386"},
 	} {
-		out, calls, err := run(c.shell, c.first)
+		out, calls, err := run(c.shell, c.command)
 		t.Logf("%s:\n%s\n%s", c.name, out, strings.Join(calls, "\n"))
 		if err != nil || !strings.Contains(out, "Release signature OK (1.2.3)") || !strings.Contains(out, "Agent: minirmm-agent 1.2.3") || !strings.Contains(out, "Done.") {
 			t.Errorf("%s: %v", c.name, err)
 			continue
 		}
-		if len(calls) != 3 || !strings.HasPrefix(calls[0], c.arch+" version token= ") ||
+		if len(calls) != 3 || !strings.HasPrefix(calls[0], c.arch+" version token=") ||
 			!strings.HasPrefix(calls[1], c.arch+" enroll --server 192.0.2.1:8444 --ca-fp abcd token=mre_test ") ||
 			!strings.HasPrefix(calls[2], c.arch+" service install token= ") {
 			t.Errorf("%s: the agent was called like this: %q", c.name, calls)
@@ -157,6 +163,9 @@ func TestWindowsInstaller(t *testing.T) {
 	man, _ := os.ReadFile(filepath.Join(dl, name+".manifest.json"))
 	write(name+".sig", release.Sign(other, man))
 	refused("release signature check FAILED")
+	write(name+".manifest.json", []byte("{nonsense"))
+	write(name+".sig", release.Sign(key, []byte("{nonsense")))
+	refused("minirmm install: unexpected error in line")
 	bin, _ := os.ReadFile(filepath.Join(dl, name))
 	write(name, append(bin, 0))
 	refused("checksum mismatch")

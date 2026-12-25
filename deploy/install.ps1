@@ -46,6 +46,9 @@ function Die($msg) {
     exit 1
 }
 
+# Anything unexpected ends like every other failure: tidied up, with an error.
+trap { Die "unexpected error in line $($_.InvocationInfo.ScriptLineNumber): $_" }
+
 # --- checks ---
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -92,81 +95,87 @@ function Fetch($file) {
 }
 
 # --- Ed25519 (RFC 8032), verify only ---
+# Mind the names. An alias wins over a function of the same name, and Windows
+# has many short ones: md makes folders. And what a function doesn't set
+# itself is looked up in the functions that called it, where $p and $P are the
+# same. So the constants have long names, and no function uses them for
+# anything else (internal/installtest checks both).
 Add-Type -AssemblyName System.Numerics
 $BI = [System.Numerics.BigInteger]
-$P = $BI::Pow(2, 255) - 19
-$L = $BI::Pow(2, 252) + $BI::Parse('27742317777372353535851937790883648493')
+$Prime = $BI::Pow(2, 255) - 19
+$Order = $BI::Pow(2, 252) + $BI::Parse('27742317777372353535851937790883648493')
 
-# Md is a mod p in 0..p-1. The cast makes the arithmetic BigInteger's even
-# when a is a plain number (an int on the left would not be).
-function Md($a) {
-    $r = ([System.Numerics.BigInteger]$a) % $P
-    if ($r.Sign -lt 0) { $r = $r + $P }
+# ModP is a modulo the prime, from 0 up. The cast makes the arithmetic
+# BigInteger's even when a is a plain number (an int on the left would not be).
+function ModP($a) {
+    $r = ([System.Numerics.BigInteger]$a) % $Prime
+    if ($r.Sign -lt 0) { $r = $r + $Prime }
     return $r
 }
-function Inv($a) { return $BI::ModPow((Md $a), $P - 2, $P) }
-$D = Md ((Md (-121665)) * (Inv 121666))
-$SqrtM1 = $BI::ModPow(2, $BI::Divide($P - 1, 4), $P)
+function Invert($a) { return $BI::ModPow((ModP $a), $Prime - 2, $Prime) }
+$CurveD = ModP ((ModP (-121665)) * (Invert 121666))
+$SqrtM1 = $BI::ModPow(2, $BI::Divide($Prime - 1, 4), $Prime)
 
-# Le reads little-endian bytes as a non-negative integer.
-function Le([byte[]]$b) { return New-Object System.Numerics.BigInteger (, [byte[]]($b + [byte]0)) }
+# FromLE reads little-endian bytes as a non-negative integer.
+function FromLE([byte[]]$b) { return New-Object System.Numerics.BigInteger (, [byte[]]($b + [byte]0)) }
 
-function Decode([byte[]]$b) {
+function DecodePoint([byte[]]$b) {
     if ($b.Length -ne 32) { return $null }
     $c = [byte[]]$b.Clone()
     $sign = ($c[31] -shr 7) -band 1
     $c[31] = $c[31] -band 0x7f
-    $y = Le $c
-    if ($y -ge $P) { return $null }
-    $x2 = Md ((Md ($y * $y - 1)) * (Inv (Md ($D * $y * $y + 1))))
-    $x = $BI::ModPow($x2, $BI::Divide($P + 3, 8), $P)
-    if (-not (Md ($x * $x - $x2)).IsZero) { $x = Md ($x * $SqrtM1) }
-    if (-not (Md ($x * $x - $x2)).IsZero) { return $null }
+    $y = FromLE $c
+    if ($y -ge $Prime) { return $null }
+    $x2 = ModP ((ModP ($y * $y - 1)) * (Invert ($CurveD * $y * $y + 1)))
+    $x = $BI::ModPow($x2, $BI::Divide($Prime + 3, 8), $Prime)
+    if (-not (ModP ($x * $x - $x2)).IsZero) { $x = ModP ($x * $SqrtM1) }
+    if (-not (ModP ($x * $x - $x2)).IsZero) { return $null }
     if ($x.IsZero -and $sign -eq 1) { return $null }
     $xodd = 0
     if (-not $x.IsEven) { $xodd = 1 }
-    if ($xodd -ne $sign) { $x = $P - $x }
-    return , @($x, $y, $BI::One, (Md ($x * $y)))
+    if ($xodd -ne $sign) { $x = $Prime - $x }
+    return , @($x, $y, $BI::One, (ModP ($x * $y)))
 }
 
-function Add($p, $q) {
-    $a = Md (($p[1] - $p[0]) * ($q[1] - $q[0]))
-    $b = Md (($p[1] + $p[0]) * ($q[1] + $q[0]))
-    $c = Md ($p[3] * 2 * $D * $q[3])
-    $d = Md ($p[2] * 2 * $q[2])
-    $e = Md ($b - $a); $f = Md ($d - $c); $g = Md ($d + $c); $h = Md ($b + $a)
-    return , @((Md ($e * $f)), (Md ($g * $h)), (Md ($f * $g)), (Md ($e * $h)))
+# AddPoints runs hundreds of times per signature, so it calls no functions.
+# Its numbers may be negative; SamePoint takes them as they are.
+function AddPoints($u, $v) {
+    $a = (($u[1] - $u[0]) * ($v[1] - $v[0])) % $Prime
+    $b = (($u[1] + $u[0]) * ($v[1] + $v[0])) % $Prime
+    $c = ($u[3] * 2 * $CurveD * $v[3]) % $Prime
+    $d = ($u[2] * 2 * $v[2]) % $Prime
+    $e = $b - $a; $f = $d - $c; $g = $d + $c; $h = $b + $a
+    return , @((($e * $f) % $Prime), (($g * $h) % $Prime), (($f * $g) % $Prime), (($e * $h) % $Prime))
 }
 
-# Mul is [s]pt for s given as little-endian bytes.
-function Mul([byte[]]$s, $pt) {
+# MulPoint is [s]pt for s given as little-endian bytes.
+function MulPoint([byte[]]$s, $pt) {
     $q = @($BI::Zero, $BI::One, $BI::One, $BI::Zero)
     for ($i = 255; $i -ge 0; $i--) {
-        $q = Add $q $q
+        $q = AddPoints $q $q
         $byte = $i -shr 3
-        if ($byte -lt $s.Length -and ((($s[$byte] -shr ($i -band 7)) -band 1) -eq 1)) { $q = Add $q $pt }
+        if ($byte -lt $s.Length -and ((($s[$byte] -shr ($i -band 7)) -band 1) -eq 1)) { $q = AddPoints $q $pt }
     }
     return , $q
 }
 
-function SameP($p, $q) {
-    return (Md ($p[0] * $q[2] - $q[0] * $p[2])).IsZero -and (Md ($p[1] * $q[2] - $q[1] * $p[2])).IsZero
+function SamePoint($u, $v) {
+    return (($u[0] * $v[2] - $v[0] * $u[2]) % $Prime).IsZero -and (($u[1] * $v[2] - $v[1] * $u[2]) % $Prime).IsZero
 }
 
-$Base = Decode ([byte[]](@(0x58) + @(0x66) * 31))
+$BasePoint = DecodePoint ([byte[]](@(0x58) + @(0x66) * 31))
 
 function Ed25519Verify([byte[]]$pub, [byte[]]$msg, [byte[]]$sig) {
     if ($pub.Length -ne 32 -or $sig.Length -ne 64) { return $false }
-    $A = Decode $pub
-    $R = Decode ([byte[]]$sig[0..31])
-    if ($null -eq $A -or $null -eq $R) { return $false }
-    $sBytes = [byte[]]$sig[32..63]
-    if ((Le $sBytes) -ge $L) { return $false }
-    $sha = [Security.Cryptography.SHA512]::Create()
-    $hb = $sha.ComputeHash([byte[]]([byte[]]$sig[0..31] + $pub + $msg))
-    $h = (Le $hb) % $L
-    $hBytes = $h.ToByteArray()
-    return SameP (Mul $sBytes $Base) (Add $R (Mul $hBytes $A))
+    $keyPoint = DecodePoint $pub
+    $sigPoint = DecodePoint ([byte[]]$sig[0..31])
+    if ($null -eq $keyPoint -or $null -eq $sigPoint) { return $false }
+    $s = [byte[]]$sig[32..63]
+    if ((FromLE $s) -ge $Order) { return $false }
+    $sha = New-Object Security.Cryptography.SHA512CryptoServiceProvider
+    $hash = $sha.ComputeHash([byte[]]([byte[]]$sig[0..31] + $pub + $msg))
+    $h = ((FromLE $hash) % $Order).ToByteArray()
+    return SamePoint (MulPoint $s $BasePoint) (AddPoints $sigPoint (MulPoint $h $keyPoint))
 }
 
 # --- download and check ---
@@ -175,11 +184,14 @@ $sums = Fetch 'SHA256SUMS'
 $exe = Fetch $Name
 $want = ''
 foreach ($line in [IO.File]::ReadAllLines($sums)) {
-    $f = $line.Trim() -split '\s+'
-    if ($f.Count -eq 2 -and ($f[1] -eq $Name -or $f[1] -eq "*$Name")) { $want = $f[0].ToLowerInvariant() }
+    $part = $line.Trim() -split '\s+'
+    if ($part.Count -eq 2 -and ($part[1] -eq $Name -or $part[1] -eq "*$Name")) { $want = $part[0].ToLowerInvariant() }
 }
 if ($want -eq '') { Die "$Name is not listed in SHA256SUMS" }
-$got = (Get-FileHash -Algorithm SHA256 -Path $exe).Hash.ToLowerInvariant()
+# Not with Get-FileHash: Windows PowerShell can't load it if it was started,
+# through another program, from PowerShell 7.
+$sha256 = New-Object Security.Cryptography.SHA256CryptoServiceProvider
+$got = [BitConverter]::ToString($sha256.ComputeHash([IO.File]::ReadAllBytes($exe))).Replace('-', '').ToLowerInvariant()
 if ($got -ne $want) { Die "checksum mismatch for $Name" }
 
 if ($ReleasePub -eq '') {
@@ -221,7 +233,7 @@ Write-Host "Agent: $(& $exe version)"
 if (Get-Service -Name 'minirmm-agent' -ErrorAction SilentlyContinue) {
     Write-Host 'Replacing the installed MiniRMM Agent service'
     & $exe service uninstall
-    for ($i = 0; $i -lt 30 -and (Get-Service -Name 'minirmm-agent' -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Seconds 1 }
+    for ($sec = 0; $sec -lt 30 -and (Get-Service -Name 'minirmm-agent' -ErrorAction SilentlyContinue); $sec++) { Start-Sleep -Seconds 1 }
 }
 Write-Host "Enrolling with $Server"
 $enroll = @('enroll', '--server', $Server, '--ca-fp', $CaFp)

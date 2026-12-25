@@ -4,7 +4,7 @@ Each version's section is also its release notes on GitHub. MiniRMM is alpha sof
 
 ## 0.21.1 (2026-12-25)
 
-Fixes for more than one Proxmox cluster on a server, and an agent for 32-bit Windows.
+The command that enrolls Windows hosts works now, there is an agent for 32-bit Windows, and more than one Proxmox cluster on a server is handled correctly.
 
 **Upgrading:** upgrade the server, then roll the new agents out.
 
@@ -18,6 +18,7 @@ Fixes for more than one Proxmox cluster on a server, and an agent for 32-bit Win
 
 **Fixed:**
 
+- **The Windows command on Hosts › Enroll never worked, in any release up to 0.21.0.** The installer stopped with an error at its own signature check, before it installed anything. Upgrade the server first, or install by hand (docs/install.md, "Install by hand"). A failed try left folders named `-121665` and `121666` where PowerShell was open, and `minirmm-install-…` in Program Files; delete them. The command now also runs in the project's tests, on a real Windows.
 - **Several Proxmox clusters on one server were treated as one.** If both had a guest with the same number, the snapshot before patching could be taken of the wrong one, and hosts kept losing their guest. MiniRMM now works with one cluster, the one whose node agent was confirmed first, and only watches the others. Several standalone machines without a cluster had the same problem; MiniRMM works with all of them (docs/install.md, "Several clusters or standalone machines").
 - Right before a snapshot through a node agent, MiniRMM checks once more that the guest is that host.
 - During a rolling node update, hosts could lose their guest for some minutes, and with it the snapshot before patching (node agents only).

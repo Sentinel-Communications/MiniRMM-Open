@@ -157,7 +157,7 @@ Releases are signed in the `release` environment, which holds the signing key, a
 ### Not covered
 
 - **Dependency scanning:** `govulncheck` needs network access. This build uses go1.26.0; build releases with the newest Go 1.26 patch release, and consider adding `govulncheck` to the test workflow.
-- **Windows:** `install.ps1` with several keys hasn't been run on Windows yet (planned on a throwaway clone).
+- **Windows:** `install.ps1` with several keys hasn't been run on Windows yet (planned on a throwaway clone). Since 0.21.1 the project's tests do that. Until then a bug in its signature check stopped every installation, so nothing unchecked was ever installed.
 - **Live testing:** no attacks were tried against a running server; this was a code review with tests.
 
 ## Milestone 12 audit (2026-12-13)

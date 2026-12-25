@@ -48,7 +48,7 @@ func arch(t *testing.T) string {
 }
 
 // The agents of a pretend release: without the 32-bit Windows one, which
-// releases before 0.22.0 don't have.
+// releases before 0.21.1 don't have.
 var fakeAgents = []string{"minirmm-agent-linux-amd64", "minirmm-agent-linux-arm64", "minirmm-agent-windows-amd64.exe"}
 
 // fakeRelease writes a release to a new folder: a pretend server that

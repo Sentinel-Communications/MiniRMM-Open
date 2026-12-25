@@ -119,6 +119,7 @@ curl.exe -fsSk --pinnedpubkey "sha256//PIN" -o "$env:ProgramFiles\minirmm-instal
 ```
 - **Needs:** Windows 10 1803 or later, or Windows Server 2019 or later, which have `curl.exe`. 64-bit and 32-bit Windows both work; the installer picks the agent.
   - **"The server doesn't offer the agent for 32-bit Windows":** a server upgraded from the dashboard from 0.21.0 or earlier lacks that one file. Run the release's `install-server.sh` once more on the server, with `--force`.
+- **Servers before 0.21.1:** this command stops with an error at its signature check and installs nothing (a bug). Upgrade the server first, or install by hand (below).
 - **Why `Program Files`:** only administrators can change files there, so no other program can swap the script or the agent before it runs. The installer deletes its downloads and itself when it is done.
 - **Every download is pinned** to the server's key, as on Linux.
   - **Why `curl.exe`, not `Invoke-WebRequest`:** in Windows PowerShell 5.1, `Invoke-WebRequest` fails with "The underlying connection was closed". It offers only old TLS versions by default, and even forced to TLS 1.2 it failed on the first test machine. `curl.exe` uses Windows' own TLS settings, which include TLS 1.3.
