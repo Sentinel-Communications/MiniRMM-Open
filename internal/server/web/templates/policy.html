@@ -80,7 +80,7 @@
       <label>Programs to leave alone: winget IDs, one per line, * for any ending
         <textarea name="program_skip" rows="6" spellcheck="false">{{range .P.ProgramSkip}}{{.}}
 {{end}}</textarea></label>
-      <p class="muted small">At first these are programs that keep themselves up to date. An installer may close its program if that is open. winget comes with Windows 10, 11 and Server 2025, and only programs installed for all users can be updated.</p>
+      <p class="muted small">At first these are programs that keep themselves up to date. winget always installs the newest version, even a new major one: add what can't take that, a database server for example. An installer may close its program if that is open. winget comes with Windows 10, 11 and Server 2025, and only programs installed for all users can be updated.</p>
     </details>
   </fieldset>
   <fieldset><legend>Pace and reboots</legend>

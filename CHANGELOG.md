@@ -24,7 +24,7 @@ Fewer and better alerts, an order for patching, and more on Windows: other progr
 **Windows** (docs/install.md, "Windows hosts"):
 
 - **Policies can install optional updates:** drivers, previews, and new versions of Windows, each with its own tick box. All are off at first.
-- **Updates of other programs,** such as 7-Zip or VLC, through winget, Microsoft's package manager: by hand on the host's page, or in patch runs if the policy says so. It works for programs installed for all users, on Windows 10, 11 and Server 2025. `program_updates: false` in a host's `agent.yaml` refuses it.
+- **Updates of other programs,** such as 7-Zip or VLC, through winget, Microsoft's package manager: by hand on the host's page, or in patch runs if the policy says so. It works for programs installed for all users, on Windows 10, 11 and Server 2025, and always installs the newest version, even a new major one: put database servers and the like on the policy's list of programs to leave alone. `program_updates: false` in a host's `agent.yaml` refuses it.
 - **Antivirus and drive encryption** on the host's Health tab: Microsoft Defender, other antivirus programs, and BitLocker. Recovery keys are never read.
 
 **Fixed:**

@@ -51,13 +51,16 @@ if ($null -eq $result.defender) {
     }
 }
 
-# Windows Security Center knows the others. Windows Server doesn't have it.
+# Windows Security Center knows the others. On Windows Server it is missing,
+# or (2025) it is there and the others can't register with it: nothing listed
+# doesn't mean that there is none.
 try {
     foreach ($p in @(Get-CimInstance -Namespace 'root/SecurityCenter2' -ClassName 'AntiVirusProduct' -OperationTimeoutSec 30)) {
         if ($null -eq $p -or $p.instanceGuid -eq '{D68DDC3A-831F-4fae-9E44-DA132C1ACF46}') { continue } # Defender itself
         $result.others += @{ name = [string]$p.displayName; state = [int64]$p.productState }
     }
-    $result.center = $true
+    $os = Get-CimInstance -ClassName 'Win32_OperatingSystem' -OperationTimeoutSec 30
+    $result.center = 1 -eq $os.ProductType # 2 and 3 are servers
 } catch { }
 
 # Without the BitLocker feature (Windows Server) there is nothing to ask.
