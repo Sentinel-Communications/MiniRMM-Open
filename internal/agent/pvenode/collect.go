@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -113,9 +114,9 @@ func (n *num) UnmarshalJSON(b []byte) error {
 }
 
 // Collect reads the cluster's state as this node sees it. Parts that fail
-// are listed in Errors; the rest is still returned. full also reads every
-// guest's config (migration blockers), which takes a pvesh call per guest;
-// health checks during a rolling run skip it.
+// are listed in Errors, and a node with any does not go down; the rest is
+// still returned. full also reads every guest's config (migration
+// blockers); health checks during a rolling run skip it.
 func Collect(ctx context.Context, e Env, full bool) *api.PVEFacts {
 	f := &api.PVEFacts{CollectedAt: e.Now().UTC()}
 	fail := func(what string, err error) {
@@ -193,11 +194,17 @@ func Collect(ctx context.Context, e Env, full bool) *api.PVEFacts {
 	if err := e.pvesh(ctx, &res, "get", "/cluster/resources"); err != nil {
 		fail("cluster resources", err)
 	}
-	shared := map[string]bool{}
+	shared, listed := map[string]bool{}, false
 	for _, r := range res {
 		if r.Type == "storage" && (r.Shared == 1 || sharedType(r.PluginType)) {
 			shared[r.Storage] = true
 		}
+		listed = listed || r.Type == "node" && r.Node == f.Node
+	}
+	if !listed && len(f.Errors) == 0 {
+		// The list always has the node itself: this one is not complete,
+		// and guests may be missing from it.
+		fail("cluster resources", errors.New("this node is not in the list"))
 	}
 	for _, r := range res {
 		switch r.Type {
@@ -275,9 +282,9 @@ func Collect(ctx context.Context, e Env, full bool) *api.PVEFacts {
 		}
 		g.HA = g.HA || haSet[prefix+strconv.Itoa(g.VMID)]
 		g.Replicated = replTo[g.VMID]
-		var cfg map[string]any
-		if err := e.pvesh(ctx, &cfg, "get", fmt.Sprintf("/nodes/%s/%s/%d/config", g.Node, g.Type, g.VMID)); err != nil {
-			fail(fmt.Sprintf("config of %d", g.VMID), err)
+		cfg, err := e.guestConfig(ctx, g)
+		if err != nil {
+			fail(api.PVEGuestConfigError+strconv.Itoa(g.VMID), err)
 			continue
 		}
 		ApplyConfig(g, cfg, shared)
@@ -287,9 +294,46 @@ func Collect(ctx context.Context, e Env, full bool) *api.PVEFacts {
 
 	f.Kernel = e.kernel(ctx, fail)
 	f.Repos = e.repos(ctx, f.Node)
-	f.ZFS = e.zfs(ctx)
+	f.ZFS = e.zfs(ctx, fail)
 	f.Ceph = e.ceph(ctx, fail)
 	return f
+}
+
+// guestConfig reads a guest's settings from its file in /etc/pve (the
+// cluster file system, so any node sees every guest), else through pvesh:
+// that takes one to two seconds per guest.
+func (e Env) guestConfig(ctx context.Context, g *api.PVEVM) (map[string]any, error) {
+	dir := "qemu-server"
+	if g.Type == "lxc" {
+		dir = "lxc"
+	}
+	if ValidNodeName(g.Node) {
+		if b, err := e.ReadFile(fmt.Sprintf("/etc/pve/nodes/%s/%s/%d.conf", g.Node, dir, g.VMID)); err == nil {
+			if cfg := ParseGuestConfig(string(b)); len(cfg) > 0 {
+				return cfg, nil
+			}
+		}
+	}
+	var cfg map[string]any
+	err := e.pvesh(ctx, &cfg, "get", fmt.Sprintf("/nodes/%s/%s/%d/config", g.Node, g.Type, g.VMID))
+	return cfg, err
+}
+
+var confLineRE = regexp.MustCompile(`^([a-z][a-z0-9_.-]*):\s*(.*?)\s*$`)
+
+// ParseGuestConfig reads the settings in effect from a guest's .conf file:
+// the lines before the first [section] (pending changes, snapshots).
+func ParseGuestConfig(s string) map[string]any {
+	cfg := map[string]any{}
+	for _, line := range strings.Split(s, "\n") {
+		if strings.HasPrefix(line, "[") {
+			break
+		}
+		if m := confLineRE.FindStringSubmatch(line); m != nil {
+			cfg[m[1]] = m[2]
+		}
+	}
+	return cfg
 }
 
 func sharedType(t string) bool {
@@ -689,13 +733,14 @@ func RepoWarnings(r api.PVERepos) []string {
 	return w
 }
 
-func (e Env) zfs(ctx context.Context) []string {
+func (e Env) zfs(ctx context.Context, fail func(string, error)) []string {
 	if _, err := e.LookPath("zpool"); err != nil {
 		return nil
 	}
 	out, errb, _, err := e.Run(ctx, "zpool", "status", "-x")
 	if err != nil {
-		return []string{"zpool status failed: " + err.Error()}
+		fail("zpool status", err)
+		return nil
 	}
 	return ParseZpoolStatusX(string(out) + string(errb))
 }
@@ -730,18 +775,32 @@ func (e Env) ceph(ctx context.Context, fail func(string, error)) *api.PVECeph {
 	if _, err := e.ReadFile("/etc/pve/ceph.conf"); err != nil {
 		return nil
 	}
-	c := &api.PVECeph{}
-	out, errb, code, err := e.Run(ctx, "ceph", "health", "detail", "--format", "json")
-	if err != nil || code != 0 {
-		fail("ceph health", fmt.Errorf("%v %s", err, firstLine(string(errb))))
-		c.Health = "HEALTH_UNKNOWN"
+	c := &api.PVECeph{Health: api.CephUnknown}
+	// read runs a ceph command; what it can't read is an error, not a zero.
+	// Without the time limit ceph waits minutes for monitors that are down.
+	read := func(what string, args ...string) ([]byte, bool) {
+		out, errb, code, err := e.Run(ctx, "ceph", append(args, "--format", "json", "--connect-timeout", "15")...)
+		switch {
+		case err != nil:
+		case code != 0:
+			err = fmt.Errorf("exit %d: %s", code, firstLine(string(errb)))
+		case !json.Valid(out):
+			err = errors.New("the answer could not be read")
+		}
+		if err != nil {
+			fail(what, err)
+		}
+		return out, err == nil
+	}
+	out, ok := read("ceph health", "health", "detail")
+	if !ok {
 		return c
 	}
 	c.Health, c.Checks = ParseCephHealth(out)
-	if out, _, code, err := e.Run(ctx, "ceph", "pg", "stat", "--format", "json"); err == nil && code == 0 {
+	if out, ok := read("ceph pg stat", "pg", "stat"); ok {
 		c.PGs, c.PGClean = ParseCephPGStat(out)
 	}
-	if out, _, code, err := e.Run(ctx, "ceph", "osd", "dump", "--format", "json"); err == nil && code == 0 {
+	if out, _, code, err := e.Run(ctx, "ceph", "osd", "dump", "--format", "json", "--connect-timeout", "15"); err == nil && code == 0 {
 		var d struct {
 			Flags string `json:"flags"`
 		}
@@ -762,8 +821,8 @@ func ParseCephHealth(b []byte) (string, []string) {
 		Status string                     `json:"status"`
 		Checks map[string]json.RawMessage `json:"checks"`
 	}
-	if json.Unmarshal(b, &h) != nil {
-		return "HEALTH_UNKNOWN", nil
+	if json.Unmarshal(b, &h) != nil || h.Status == "" {
+		return api.CephUnknown, nil
 	}
 	var checks []string
 	for k := range h.Checks {

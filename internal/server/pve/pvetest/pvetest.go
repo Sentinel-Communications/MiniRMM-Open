@@ -62,9 +62,12 @@ type PVE struct {
 	Privs []string
 	// Calls records "METHOD path" of every request.
 	Calls []string
-	tasks map[string]*task
-	seq   int
-	now   func() time.Time
+	// OnCall, when set, sees "METHOD path" before a request is answered, and
+	// may keep it waiting.
+	OnCall func(call string)
+	tasks  map[string]*task
+	seq    int
+	now    func() time.Time
 }
 
 // New starts a fake with no guests.
@@ -167,6 +170,12 @@ func (p *PVE) endTask(upid string) {
 }
 
 func (p *PVE) serve(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	f := p.OnCall
+	p.mu.Unlock()
+	if f != nil {
+		f(r.Method + " " + r.URL.Path)
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.Calls = append(p.Calls, r.Method+" "+r.URL.Path)

@@ -141,8 +141,13 @@ func (s *Server) clusterView(ctx context.Context) (*clusterView, error) {
 	}
 	nf, alone := splitNodes(nf)
 	v := &clusterView{Nodes: nf, Standalone: alone, ByNode: map[string]*store.NodeFacts{},
-		Cluster: pveroll.Cluster{Versions: map[string]string{}, CPUs: map[string]string{}, Agents: map[string]bool{}}}
+		Cluster: pveroll.Cluster{Versions: map[string]string{}, CPUs: map[string]string{}, Agents: map[string]bool{}, Members: map[string]bool{}}}
 	for _, n := range nf {
+		if n.Cluster != "" {
+			for _, m := range n.Facts.Nodes {
+				v.Cluster.Members[m.Name] = true
+			}
+		}
 		v.ByNode[n.Node] = n
 		v.Cluster.Versions[n.Node] = n.Facts.Version
 		v.Cluster.CPUs[n.Node] = n.Facts.CPUModel
@@ -248,7 +253,7 @@ func (s *Server) advanceRolling(ctx context.Context, r *store.Run, now time.Time
 	if h == nil {
 		return fmt.Errorf("rolling run %s: node agent %s is not in the run", r.ID, ro.Nodes[ro.Idx])
 	}
-	stopping := strings.HasPrefix(r.Summary, stoppedBy)
+	stopping := r.StoppedBy != ""
 	if h.State == store.HostSkipped || (stopping && ro.JobID == "") {
 		return s.stopRolling(ctx, r, ro, h, "", "stopped by an admin at step "+stepNames[ro.Step])
 	}

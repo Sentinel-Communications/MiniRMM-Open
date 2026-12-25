@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sentinel-communications/minirmm-open/internal/agent/command"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/facts"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/jobs"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/journal"
@@ -228,18 +229,18 @@ func (a *Agent) startRelupUnit(ctx context.Context, jobID, dir string) error {
 	if err != nil {
 		return err
 	}
-	o, err := exec.CommandContext(ctx, "systemd-run", "--unit="+relup.UnitName(jobID), "--collect",
+	o, err := command.New(ctx, "systemd-run", "--unit="+relup.UnitName(jobID), "--collect",
 		"--description=MiniRMM release upgrade (job "+jobID+")",
 		"--property=TimeoutStopSec=30min",
 		self, "release-upgrade-exec", dir).CombinedOutput()
-	if err != nil {
+	if err = command.OK(err); err != nil {
 		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(o)))
 	}
 	return nil
 }
 
 func unitActive(ctx context.Context, jobID string) bool {
-	o, _ := exec.CommandContext(ctx, "systemctl", "is-active", relup.UnitName(jobID)).Output()
+	o, _ := command.New(ctx, "systemctl", "is-active", relup.UnitName(jobID)).Output()
 	s := strings.TrimSpace(string(o))
 	return s == "active" || s == "activating" || s == "reloading"
 }
@@ -259,7 +260,7 @@ func (a *Agent) followRelups(ctx context.Context) bool {
 		}
 	}
 	if !active {
-		_ = a.flushResults(ctx)
+		_, _ = a.flushResults(ctx)
 	}
 	return active
 }
@@ -272,8 +273,8 @@ func (a *Agent) followRelup(ctx context.Context, e *journal.Entry) bool {
 	}
 	logTail := func() string {
 		b, _ := os.ReadFile(filepath.Join(dir, "log"))
-		if len(b) > 48<<10 {
-			b = append([]byte("[...]\n"), b[len(b)-48<<10:]...)
+		if s := api.ClipStart(string(b), 48<<10); len(s) < len(b) {
+			return "[...]\n" + s
 		}
 		return string(b)
 	}
@@ -331,16 +332,9 @@ func (a *Agent) followRelup(ctx context.Context, e *journal.Entry) bool {
 	}
 	pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	_ = a.client.SendProgress(pctx, api.JobProgress{JobID: e.Job.ID, Attempt: e.Job.Attempt, Output: tailString(prep+"\n"+logTail(), 64<<10),
+	_ = a.client.SendProgress(pctx, api.JobProgress{JobID: e.Job.ID, Attempt: e.Job.Attempt, Output: api.ClipStart(prep+"\n"+logTail(), 64<<10),
 		Rebooting: st.Phase == relup.PhaseRebooting})
 	return true
-}
-
-func tailString(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[len(s)-n:]
 }
 
 func (a *Agent) relupUnitActive(ctx context.Context, id string) bool {

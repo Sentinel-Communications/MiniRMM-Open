@@ -677,4 +677,77 @@ CREATE TABLE images (
 	error      TEXT NOT NULL DEFAULT ''
 ) WITHOUT ROWID;
 `,
+	// Audit 6 and big fleets.
+	`
+-- The admin who stopped a run; its hosts finish what they have started.
+ALTER TABLE runs ADD COLUMN stopped_by TEXT NOT NULL DEFAULT '';
+UPDATE runs SET stopped_by = coalesce((SELECT substr(detail, 16) FROM run_hosts h WHERE h.run_id = runs.id AND h.detail LIKE 'run stopped by %' LIMIT 1),
+	CASE WHEN summary LIKE 'run stopped by %' THEN substr(summary, 16, instr(summary || ';', ';') - 16) ELSE '' END) WHERE state = 'running';
+ALTER TABLE devices ADD COLUMN checked_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE devices ADD COLUMN failing INTEGER NOT NULL DEFAULT 0; -- the last check got no answer
+-- Open jobs, and a host's or a script run's jobs, among many finished ones.
+DROP INDEX jobs_agent_status;
+DROP INDEX jobs_created;
+CREATE INDEX jobs_open ON jobs(agent_id, type) WHERE status IN ('queued', 'sent', 'running');
+CREATE INDEX jobs_agent ON jobs(agent_id);
+CREATE INDEX jobs_script_run ON jobs(json_extract(params, '$.script_run')) WHERE type = 'script';
+-- History in two steps, 15 minutes for a day and 2 hours for a month, and
+-- without an index by time: a tenth of the size (metrics.go).
+CREATE TABLE agent_metrics2 (
+	agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+	step     INTEGER NOT NULL, -- seconds a row covers
+	metric   TEXT NOT NULL,
+	at       INTEGER NOT NULL,
+	n        INTEGER NOT NULL,
+	total    REAL NOT NULL,
+	peak     REAL NOT NULL,
+	PRIMARY KEY (agent_id, step, at, metric)
+) WITHOUT ROWID;
+INSERT INTO agent_metrics2 SELECT agent_id, 900, metric, at, n, total, peak FROM agent_metrics WHERE at >= (SELECT max(at) FROM agent_metrics) - 93600;
+INSERT INTO agent_metrics2 SELECT agent_id, 7200, metric, at / 7200 * 7200, sum(n), sum(total), max(peak) FROM agent_metrics GROUP BY agent_id, metric, at / 7200;
+DROP TABLE agent_metrics;
+ALTER TABLE agent_metrics2 RENAME TO agent_metrics;
+CREATE TABLE device_metrics2 (
+	device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+	step      INTEGER NOT NULL,
+	metric    TEXT NOT NULL,
+	at        INTEGER NOT NULL,
+	n         INTEGER NOT NULL,
+	total     REAL NOT NULL,
+	peak      REAL NOT NULL,
+	PRIMARY KEY (device_id, step, at, metric)
+) WITHOUT ROWID;
+INSERT INTO device_metrics2 SELECT device_id, 900, metric, at, n, total, peak FROM device_metrics WHERE at >= (SELECT max(at) FROM device_metrics) - 93600;
+INSERT INTO device_metrics2 SELECT device_id, 7200, metric, at / 7200 * 7200, sum(n), sum(total), max(peak) FROM device_metrics GROUP BY device_id, metric, at / 7200;
+DROP TABLE device_metrics;
+ALTER TABLE device_metrics2 RENAME TO device_metrics;
+-- Of name and version of every program (vulnerability check).
+ALTER TABLE inventory ADD COLUMN software_hash TEXT NOT NULL DEFAULT '';
+-- How many hosts have a CVE, by state, and a host's CVEs.
+ALTER TABLE vulns ADD COLUMN sources TEXT NOT NULL DEFAULT '';
+ALTER TABLE vulns ADD COLUMN hosts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE vulns ADD COLUMN todo INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE vulns ADD COLUMN fix INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE vulns ADD COLUMN restart INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE vulns ADD COLUMN pro INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE vulns ADD COLUMN none INTEGER NOT NULL DEFAULT 0;
+UPDATE vulns SET (sources, hosts, todo, fix, restart, pro, none) = (SELECT coalesce(group_concat(DISTINCT source), ''), count(DISTINCT agent_id),
+	count(DISTINCT CASE WHEN state != 'none' THEN agent_id END), count(DISTINCT CASE WHEN state = 'fix' THEN agent_id END),
+	count(DISTINCT CASE WHEN state = 'restart' THEN agent_id END), count(DISTINCT CASE WHEN state = 'pro' THEN agent_id END),
+	count(DISTINCT CASE WHEN state = 'none' THEN agent_id END) FROM host_vulns h WHERE h.cve = vulns.cve);
+CREATE TABLE vuln_hosts (
+	agent_id  TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
+	fix       INTEGER NOT NULL,
+	restart   INTEGER NOT NULL,
+	pro       INTEGER NOT NULL,
+	none      INTEGER NOT NULL,
+	exploited INTEGER NOT NULL
+) WITHOUT ROWID;
+INSERT INTO vuln_hosts SELECT h.agent_id, count(DISTINCT CASE WHEN h.state = 'fix' THEN h.cve END), count(DISTINCT CASE WHEN h.state = 'restart' THEN h.cve END),
+	count(DISTINCT CASE WHEN h.state = 'pro' THEN h.cve END), count(DISTINCT CASE WHEN h.state = 'none' THEN h.cve END),
+	count(DISTINCT CASE WHEN v.exploited = 1 THEN h.cve END) FROM host_vulns h JOIN vulns v ON v.cve = h.cve GROUP BY h.agent_id;
+-- Most of the work of writing a host's CVEs. A CVE's hosts are looked up
+-- host by host instead.
+DROP INDEX host_vulns_cve;
+`,
 }

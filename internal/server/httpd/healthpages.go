@@ -106,7 +106,7 @@ func (s *Server) hostHealthFor(r *http.Request, a *store.Agent) hostHealth {
 		d.Problems = hostProblems(states, a.ID)
 	}
 	span := healthRanges[d.Range]
-	step := map[string]time.Duration{"1d": 15 * time.Minute, "7d": time.Hour, "30d": 4 * time.Hour}[d.Range]
+	step := map[string]time.Duration{"1d": 15 * time.Minute, "7d": 2 * time.Hour, "30d": 4 * time.Hour}[d.Range]
 	to := time.Now()
 	from := to.Add(-span)
 	m, err := s.st.AgentMetrics(ctx, a.ID, from, step)

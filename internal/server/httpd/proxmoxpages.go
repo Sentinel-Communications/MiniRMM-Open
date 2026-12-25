@@ -2,6 +2,7 @@ package httpd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -220,6 +221,7 @@ type pveData struct {
 	Unmapped   []store.PVEGuest // guests no host is mapped to
 	Guests     []store.PVEGuest
 	BaseURL    string
+	Many       bool // too many to list every guest for every host
 }
 
 func (s *Server) handlePVE(w http.ResponseWriter, r *http.Request) {
@@ -259,6 +261,7 @@ func (s *Server) handlePVE(w http.ResponseWriter, r *http.Request) {
 		}
 		d.Hosts = append(d.Hosts, row)
 	}
+	d.Many = len(d.Hosts)*len(guests) > 5000
 	for _, g := range guests {
 		if !used[g.VMID] {
 			d.Unmapped = append(d.Unmapped, g)
@@ -270,16 +273,35 @@ func (s *Server) handlePVE(w http.ResponseWriter, r *http.Request) {
 
 // handlePVESync: POST /proxmox/sync.
 func (s *Server) handlePVESync(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(r.Context(), answerWithin)
 	defer cancel()
+	cfg, err := s.pveSettings(ctx)
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
 	cl, _, err := s.pveClient(ctx)
-	if err == nil && cl == nil {
+	if err == nil && cl == nil && !cfg.agentMode() {
 		redirectFlash(w, r, "/proxmox", "Proxmox is not set up: Settings → Proxmox.")
 		return
 	}
+	from := ""
 	if err == nil {
-		s.pveMu.Lock()
-		err = s.syncGuests(ctx, cl, time.Now())
+		// Deleting old snapshots holds this lock too, and can take minutes.
+		if !s.pveMu.TryLock() {
+			redirectFlash(w, r, "/proxmox", "MiniRMM is busy with Proxmox at this moment (syncing or deleting old snapshots). Try again in a minute.")
+			return
+		}
+		if cfg.agentMode() {
+			from = " from the node agents' last reports"
+			if err = s.syncFromFacts(ctx, time.Now()); err == nil {
+				if e := s.lastSync(ctx).Error; e != "" {
+					err = errors.New(e)
+				}
+			}
+		} else {
+			err = s.syncGuests(ctx, cl, time.Now())
+		}
 		s.pveMu.Unlock()
 	}
 	_ = s.st.Audit(r.Context(), sessionFrom(r).Username, "proxmox.sync", "", fmt.Sprintf("ok=%t", err == nil), remoteIP(r))
@@ -288,7 +310,7 @@ func (s *Server) handlePVESync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st := s.lastSync(r.Context())
-	redirectFlash(w, r, "/proxmox", fmt.Sprintf("Synced: %d guests, %d hosts mapped.", st.Guests, st.Mapped))
+	redirectFlash(w, r, "/proxmox", fmt.Sprintf("Synced%s: %d guests, %d hosts mapped.", from, st.Guests, st.Mapped))
 }
 
 // handleHostPVE: POST /hosts/{id}/pve sets a host's mapping by hand:

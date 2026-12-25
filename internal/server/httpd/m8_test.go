@@ -31,6 +31,7 @@ type nodeApt struct {
 	node     string
 	upgrades int
 	newKern  string
+	during   func() // what else happens meanwhile (under the cluster lock)
 }
 
 func (n *nodeApt) DistUpgrade(_ context.Context, out io.Writer) error {
@@ -45,6 +46,9 @@ func (n *nodeApt) DistUpgrade(_ context.Context, out io.Writer) error {
 		}
 		if n.newKern != "" && !strings.Contains(strings.Join(nd.Kernels, " "), n.newKern) {
 			nd.Kernels = append(nd.Kernels, n.newKern)
+		}
+		if n.during != nil {
+			n.during()
 		}
 	})
 	n.mu.Lock()
@@ -79,6 +83,7 @@ func (e *m8env) start(t *testing.T, n *m8node) {
 	a, err := agent.New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), "test",
 		agent.WithPVE(e.cl.Env(n.name)),
 		agent.WithPatcher(func(context.Context) (patcher.Patcher, error) { return n.apt, nil }),
+		agent.WithInstalling(func() string { return "" }),
 		agent.WithReboot(func(context.Context) error {
 			n.reboots++
 			e.cl.Do(func() {
@@ -315,8 +320,11 @@ func TestRollingUpdate(t *testing.T) {
 	}
 	e.round(t)
 	js, _ := e.ts.st.ListAllJobs(e.ctx, store.JobFilter{AgentID: e.nodes[0].id}, 1)
-	if len(js) == 0 || js[0].Status != api.JobFailed || !strings.Contains(js[0].Output, "this is a Proxmox VE node") {
-		t.Errorf("plain patch on a node: %+v", js)
+	if len(js) == 0 {
+		t.Fatal("no job")
+	}
+	if j, _ := e.ts.st.GetJob(e.ctx, js[0].ID); j.Status != api.JobFailed || !strings.Contains(j.Output, "this is a Proxmox VE node") {
+		t.Errorf("plain patch on a node: %+v", j)
 	}
 }
 
@@ -623,5 +631,76 @@ func TestRollingInPlace(t *testing.T) {
 				t.Errorf("%s: unexpected job %s", n.name, j.Type)
 			}
 		}
+	}
+}
+
+// Audit 6: a node was rebooted with its guests running when the list of
+// guests could not be read, or did not say whether they run.
+func TestRollingIncompleteFacts(t *testing.T) {
+	cluster := func() *pvesim.Cluster {
+		c := pvesim.New("homelab", 3)
+		c.Ceph, c.PGs, c.PGClean = true, 128, 128
+		c.AddGuest(&pvesim.Guest{VMID: 101, Type: "qemu", Name: "db", Node: "pve1", MaxMem: 8 << 30, Config: map[string]any{"scsi0": "shared:b,size=20G"}})
+		c.AddGuest(&pvesim.Guest{VMID: 102, Type: "qemu", Name: "web", Node: "pve1", MaxMem: 8 << 30, Config: map[string]any{"scsi0": "shared:c,size=10G"}})
+		return c
+	}
+	failing := func(prefix string, times int) func(string, string) (string, int, bool) {
+		return func(_, call string) (string, int, bool) {
+			if !strings.HasPrefix(call, prefix) || times == 0 {
+				return "", 0, false
+			}
+			times--
+			return "ipcc_send_rec[1] failed: Connection refused", 111, true
+		}
+	}
+	for _, x := range []struct {
+		name    string
+		prep    func(e *m8env)
+		reboots int    // of every node together
+		want    string // in the run's summary
+	}{
+		{"guest list unreadable", func(e *m8env) { e.cl.Hook = failing("pvesh get /cluster/resources", -1) }, 0, "could not read cluster resources"},
+		{"guest status unknown", func(e *m8env) { e.cl.Unknown = true }, 0, `VM 101 (db) may be running: Proxmox gives its status as "unknown"`},
+		{"a hiccup is not the end", func(e *m8env) { e.cl.Hook = failing("pvesh get /cluster/resources", 1) }, 3, "3 done"},
+		{"a guest started meanwhile", func(e *m8env) {
+			e.nodes[0].apt.during = func() {
+				e.cl.Guests = append(e.cl.Guests, &pvesim.Guest{VMID: 103, Type: "lxc", Name: "new", Node: "pve1", Status: "running", Config: map[string]any{}})
+			}
+		}, 0, "refused, not rebooting: still running on this node: CT 103 (new)"},
+		{"ceph unreadable after a reboot", func(e *m8env) {
+			e.cl.Hook = func(_, call string) (string, int, bool) {
+				down := e.nodes[0].reboots > 0 && strings.HasPrefix(call, "ceph ") && !strings.Contains(call, "noout")
+				return "RADOS timed out (error connecting to the cluster)", 1, down
+			}
+		}, 1, "pve1 could not read ceph health"},
+	} {
+		t.Run(x.name, func(t *testing.T) {
+			e := setupM8(t, cluster())
+			e.saveNodePolicy(t, nil)
+			e.cl.Do(func() { x.prep(e) })
+			id := e.startRolling(t)
+			waits := 0
+			r := e.drive(t, id, func() bool { // a run that waits for health does so for long
+				if e.nodes[0].reboots > 0 {
+					waits++
+				}
+				return x.reboots == 1 && waits == 10
+			})
+			n := 0
+			for _, nd := range e.nodes {
+				n += nd.reboots
+			}
+			hs, _ := e.ts.st.RunHosts(e.ctx, id)
+			said := r.Summary + "\n" + hs[0].Detail
+			state := map[int]string{0: store.RunStopped, 1: store.RunRunning, 3: store.RunDone}[x.reboots]
+			if n != x.reboots || !strings.Contains(said, x.want) || r.State != state {
+				t.Errorf("%d reboots, want %d; run %s: %s\n%s", n, x.reboots, r.State, said, events(t, e, id))
+			}
+			for _, vm := range []int{101, 102} {
+				if g := e.cl.Guest(vm); g.Status != "running" {
+					t.Errorf("guest %d is %s", vm, g.Status)
+				}
+			}
+		})
 	}
 }

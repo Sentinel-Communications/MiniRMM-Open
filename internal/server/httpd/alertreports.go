@@ -5,11 +5,13 @@ import (
 	"context"
 	"fmt"
 	"html/template"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/sentinel-communications/minirmm-open/internal/api"
 	"github.com/sentinel-communications/minirmm-open/internal/server/store"
 )
 
@@ -73,6 +75,21 @@ func textTable(head []string, rows [][]string) string {
 	return b.String()
 }
 
+// maxRows is how many hosts a message lists. With thousands, the rest is on
+// the page it links to.
+const maxRows = 200
+
+// firstRows cuts a long list, what has the lowest rank first, and says so.
+func firstRows[T any](rows []T, rank func(T) int) ([]T, string) {
+	if len(rows) <= maxRows {
+		return rows, ""
+	}
+	n := len(rows)
+	rows = slices.Clone(rows)
+	slices.SortStableFunc(rows, func(a, b T) int { return rank(a) - rank(b) })
+	return rows[:maxRows], fmt.Sprintf("Only %d of the %d hosts are listed here; MiniRMM shows them all.", maxRows, n)
+}
+
 // runEnded raises the summary for a finished run, and the threshold alert
 // if it stopped on failures.
 func (s *Server) runEnded(ctx context.Context, r *store.Run, state, summary string, thresholdStop bool) {
@@ -85,7 +102,8 @@ func (s *Server) runEnded(ctx context.Context, r *store.Run, state, summary stri
 	head := []string{"Host", "Result", "Detail"}
 	var rows [][]string
 	var failed []string
-	for _, h := range hosts {
+	listed, more := firstRows(hosts, func(h *store.RunHost) int { return hostRank(h.State) })
+	for _, h := range listed {
 		name := h.Hostname
 		if name == "" {
 			name = h.AgentID
@@ -95,10 +113,16 @@ func (s *Server) runEnded(ctx context.Context, r *store.Run, state, summary stri
 			failed = append(failed, name+": "+oneLineDetail(h.Detail))
 		}
 	}
+	nFailed := 0
+	for _, h := range hosts {
+		if h.State == store.HostFailed {
+			nFailed++
+		}
+	}
 	path := "/runs/" + r.ID
 	if thresholdStop {
 		s.raise(ctx, alertIn{Type: alertRunStopped, Key: r.ID, GroupID: r.GroupID, Path: path, Once: true,
-			Title: fmt.Sprintf("Patch run for %s stopped after %d failures", r.GroupName, len(failed)),
+			Title: fmt.Sprintf("Patch run for %s stopped after %d failures", r.GroupName, nFailed),
 			Body:  fmt.Sprintf("The patch run for group %s stopped at its failure threshold (%d). Hosts not yet started were skipped.\n\n%s", r.GroupName, r.Policy.FailureThreshold, strings.Join(failed, "\n"))})
 	}
 	title := fmt.Sprintf("Patch run for %s: %s", r.GroupName, state)
@@ -106,6 +130,9 @@ func (s *Server) runEnded(ctx context.Context, r *store.Run, state, summary stri
 		"Group: " + r.GroupName + " (" + r.Trigger + ")",
 		"Started: " + r.StartedAt.Format(time.RFC1123) + ", ended: " + time.Now().Format(time.RFC1123),
 		"Result: " + summary,
+	}
+	if more != "" {
+		lines = append(lines, more)
 	}
 	c, _ := s.alertSettings(ctx)
 	url := ""
@@ -134,19 +161,24 @@ func (s *Server) approvalsWaiting(ctx context.Context, r *store.Run, hosts []*st
 		return
 	}
 	key := "approval:" + r.ID
-	states, err := s.st.AlertStates(ctx)
+	last, err := s.st.GetAlertState(ctx, key)
 	if err != nil {
 		return
 	}
-	if prev, _ := strconv.Atoi(states[key].Value); len(names) <= prev {
+	n := len(names)
+	if prev, _ := strconv.Atoi(last.Value); n <= prev {
 		return
 	}
-	if err := s.st.SetAlertState(ctx, key, strconv.Itoa(len(names)), time.Now()); err != nil {
+	if err := s.st.SetAlertState(ctx, key, strconv.Itoa(n), time.Now()); err != nil {
 		return
 	}
 	sort.Strings(names)
+	names, more := firstRows(names, func(string) int { return 0 })
+	if more != "" {
+		names = append(names, "", more)
+	}
 	s.raise(ctx, alertIn{Type: alertApproval, Key: r.ID, GroupID: r.GroupID, Path: "/approvals",
-		Title: fmt.Sprintf("%d host%s in the %s patch run waiting for approval", len(names), plural(len(names)), r.GroupName),
+		Title: fmt.Sprintf("%d host%s in the %s patch run waiting for approval", n, plural(n), r.GroupName),
 		Body: fmt.Sprintf("These hosts in group %s will not be patched until their updates are approved (needs-reapproval: the approved set is no longer what the mirror offers). The window ends %s.\n\n%s",
 			r.GroupName, r.WindowEnd.Format(time.RFC1123), strings.Join(names, "\n"))})
 }
@@ -154,7 +186,7 @@ func (s *Server) approvalsWaiting(ctx context.Context, r *store.Run, hosts []*st
 func oneLineDetail(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
 	if len(s) > 120 {
-		s = s[:120] + "…"
+		s = api.Clip(s, 120) + "…"
 	}
 	return s
 }
@@ -194,26 +226,25 @@ func (s *Server) weeklyReport(ctx context.Context, now time.Time, agents []*stor
 		}
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i][0] < rows[j][0] })
-	runs, err := s.st.ListRuns(ctx, "", 500)
-	if err != nil {
-		return alertIn{}, err
-	}
-	runStates := map[string]int{}
+	rows, more := firstRows(rows, func(r []string) int {
+		switch {
+		case r[1] == "offline":
+			return 0
+		case r[3] != "0" && r[3] != "–":
+			return 1
+		case r[4] != "":
+			return 2
+		}
+		return 3
+	})
 	weekAgo := now.Add(-7 * 24 * time.Hour)
-	for _, r := range runs {
-		if r.StartedAt.After(weekAgo) {
-			runStates[r.State]++
-		}
-	}
-	alerts, err := s.st.ListAlerts(ctx, store.AlertFilter{}, 2000)
+	runStates, err := s.st.CountRuns(ctx, weekAgo)
 	if err != nil {
 		return alertIn{}, err
 	}
-	nAlerts := 0
-	for _, al := range alerts {
-		if al.CreatedAt.After(weekAgo) && al.Type != alertWeekly && al.Type != alertTest {
-			nAlerts++
-		}
+	nAlerts, err := s.st.CountAlerts(ctx, weekAgo, alertWeekly, alertTest)
+	if err != nil {
+		return alertIn{}, err
 	}
 	title := "MiniRMM weekly report"
 	lines := []string{
@@ -230,6 +261,8 @@ func (s *Server) weeklyReport(ctx context.Context, now time.Time, agents []*stor
 	}
 	if len(rows) == 0 {
 		lines = append(lines, "Every host is online and up to date.")
+	} else if more != "" {
+		lines = append(lines, more)
 	}
 	c, _ := s.alertSettings(ctx)
 	url := ""

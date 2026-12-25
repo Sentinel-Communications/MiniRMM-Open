@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sentinel-communications/minirmm-open/internal/agent/command"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/patcher"
 	"github.com/sentinel-communications/minirmm-open/internal/api"
 )
@@ -157,7 +158,8 @@ func ExecCmd(ctx context.Context, w io.Writer, name string, args ...string) (int
 	c.Env = Env()
 	c.Stdin = strings.NewReader("")
 	c.Stdout, c.Stderr = w, w
-	err := c.Run()
+	c.WaitDelay = command.Linger
+	err := command.OK(c.Run())
 	var ee *exec.ExitError
 	if errors.As(err, &ee) && ctx.Err() == nil {
 		return ee.ExitCode(), nil

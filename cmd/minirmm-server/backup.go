@@ -24,7 +24,9 @@ func cmdBackup(args []string) error {
 	case "", "run":
 		fs := flag.NewFlagSet("backup", flag.ExitOnError)
 		cfgPath := fs.String("config", config.DefaultPath, "config file")
-		_ = fs.Parse(args)
+		if _, err := parse(fs, args); err != nil {
+			return err
+		}
 		e, err := open(*cfgPath, false)
 		if err != nil {
 			return err

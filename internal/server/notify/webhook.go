@@ -15,7 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
+
+	"github.com/sentinel-communications/minirmm-open/internal/api"
 )
 
 // Webhook formats.
@@ -152,11 +153,7 @@ func cut(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	s = s[:n]
-	for !utf8.ValidString(s) {
-		s = s[:len(s)-1]
-	}
-	return s + "…"
+	return api.Clip(s, n) + "…"
 }
 
 // DiscordBody builds the FormatDiscord body for m.
@@ -254,7 +251,7 @@ func (w *Webhook) Send(ctx context.Context, m Message) error {
 		if d := oneLine(string(detail)); d != "" {
 			msg += ": " + d
 		}
-		return errors.New(msg)
+		return &statusError{resp.StatusCode, msg}
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	return nil

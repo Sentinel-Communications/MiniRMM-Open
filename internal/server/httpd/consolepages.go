@@ -41,9 +41,11 @@ func (s *Server) freshCode(r *http.Request) (problem string, err error) {
 	si, ctx := sessionFrom(r), r.Context()
 	// Counted per session, apart from logins: whoever holds a stolen
 	// session can't lock the admin out by entering wrong codes.
-	if s.codeMin.Blocked(si.cookie) || s.codeHour.Blocked(si.cookie) {
+	g := s.sessionTake(r)
+	if g == nil {
 		return "Too many wrong codes in this session. Wait, or log out and in again.", nil
 	}
+	defer g.done()
 	u, err := s.st.GetUserByID(ctx, si.UserID)
 	if err != nil {
 		return "", err
@@ -59,15 +61,27 @@ func (s *Server) freshCode(r *http.Request) (problem string, err error) {
 		}
 	}
 	if !ok {
-		s.codeMin.Fail(si.cookie)
-		s.codeHour.Fail(si.cookie)
-		if s.codeHour.Blocked(si.cookie) {
-			s.log.Warn("codes locked for an hour in one session after repeated failures: someone may be using an admin's session", "user", si.Username, "ip", remoteIP(r))
-			_ = s.st.Audit(ctx, si.Username, "session.codes-locked", "", "", remoteIP(r))
-		}
+		g.wrong = true
+		s.sessionFailed(r)
 		return "Wrong or already used authenticator code. A code works once: if you just logged in, wait for the next one.", nil
 	}
 	return "", nil
+}
+
+// sessionTake counts a code or password entered inside a session; nil when
+// there were too many.
+func (s *Server) sessionTake(r *http.Request) *guess {
+	c := sessionFrom(r).cookie
+	return take(budget{s.codeMin, c}, budget{s.codeHour, c})
+}
+
+// sessionFailed notes a wrong one that used up the session's budget.
+func (s *Server) sessionFailed(r *http.Request) {
+	si := sessionFrom(r)
+	if s.codeHour.Blocked(si.cookie) {
+		s.log.Warn("codes locked for an hour in one session after repeated failures: someone may be using an admin's session", "user", si.Username, "ip", remoteIP(r))
+		_ = s.st.Audit(r.Context(), si.Username, "session.codes-locked", "", "", remoteIP(r))
+	}
 }
 
 // needCode asks for a fresh authenticator code before a change that could

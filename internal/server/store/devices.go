@@ -100,6 +100,29 @@ func (s *Store) ListDevices(ctx context.Context) ([]*Device, error) {
 	return out, rows.Err()
 }
 
+// DueDevices lists the devices whose check is due (up to slack early), the
+// longest overdue first: those that answered the last time, or those that
+// didn't.
+func (s *Store) DueDevices(ctx context.Context, failing bool, now time.Time, slack time.Duration) ([]string, error) {
+	// A clock set back must not stop the checks.
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM (
+			SELECT id, checked_at, checked_at + json_extract(config, '$.interval_sec') AS due FROM devices WHERE enabled = 1 AND failing = ?)
+		WHERE due <= ? OR checked_at > ? ORDER BY due, id`, failing, now.Add(slack).Unix(), now.Add(time.Minute).Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // GetDevice returns one device.
 func (s *Store) GetDevice(ctx context.Context, id string) (*Device, error) {
 	return scanDevice(s.db.QueryRowContext(ctx, `SELECT `+deviceColumns+` FROM devices WHERE id = ?`, id))
@@ -120,91 +143,92 @@ func (s *Store) SaveDevice(ctx context.Context, d *Device) error {
 
 // DeleteDevice deletes a device with its history.
 func (s *Store) DeleteDevice(ctx context.Context, id string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM devices WHERE id = ?`, id)
-	return err
-}
-
-// metricBucket is how much time one history point covers.
-const metricBucket = 15 * time.Minute
-
-// SaveDeviceCheck stores a check's state and adds its values to the
-// history. A device deleted meanwhile gives ErrNotFound.
-func (s *Store) SaveDeviceCheck(ctx context.Context, id, state string, at time.Time, metrics map[string]float64) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE devices SET state = ? WHERE id = ?`, state, id)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM devices WHERE id = ?`, id); err != nil {
+		return err
+	}
+	s.live.forget(id)
+	return tx.Commit()
+}
+
+// SaveDeviceCheck stores a check's state and adds its values to the
+// history. failing: the device didn't answer. A device deleted meanwhile
+// gives ErrNotFound.
+func (s *Store) SaveDeviceCheck(ctx context.Context, id, state string, failing bool, at time.Time, metrics map[string]float64) error {
+	tx, err := s.db.BeginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE devices SET state = ?, failing = ?, checked_at = ? WHERE id = ?`, state, failing, at.Unix(), id)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	bucket := at.Truncate(metricBucket).Unix()
-	for m, v := range metrics {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO device_metrics (device_id, metric, at, n, total, peak) VALUES (?,?,?,1,?,?)
-			ON CONFLICT(device_id, metric, at) DO UPDATE SET n = n + 1, total = total + excluded.total, peak = max(peak, excluded.peak)`,
-			id, m, bucket, v, v); err != nil {
-			return err
-		}
+	if err := tx.Commit(); err != nil {
+		return err
 	}
-	return tx.Commit()
-}
-
-// MetricPoint is one point of a graph.
-type MetricPoint struct {
-	At        time.Time
-	Avg, Peak float64
+	s.live.mu.Lock()
+	defer s.live.mu.Unlock()
+	s.live.addSums(deviceHistory, id, at, metrics)
+	return nil
 }
 
 // DeviceMetrics returns a device's history since a time by metric, oldest
 // first, with points joined to cover step each (at least 15 minutes).
 func (s *Store) DeviceMetrics(ctx context.Context, id string, since time.Time, step time.Duration) (map[string][]MetricPoint, error) {
-	sec := int64(max(step, metricBucket) / time.Second)
-	rows, err := s.db.QueryContext(ctx, `SELECT metric, (at / ?) * ? AS t, sum(total) / sum(n), max(peak) FROM device_metrics
-		WHERE device_id = ? AND at >= ? GROUP BY metric, t ORDER BY metric, t`, sec, sec, id, since.Unix())
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[string][]MetricPoint{}
-	for rows.Next() {
-		var m string
-		var t int64
-		var p MetricPoint
-		if err := rows.Scan(&m, &t, &p.Avg, &p.Peak); err != nil {
-			return nil, err
-		}
-		p.At = time.Unix(t, 0)
-		out[m] = append(out[m], p)
-	}
-	return out, rows.Err()
+	return deviceHistory.points(ctx, s, id, since, step)
 }
 
-// DeviceAverages returns one metric's average since a time by device.
-func (s *Store) DeviceAverages(ctx context.Context, metric string, since time.Time) (map[string]float64, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT device_id, sum(total) / sum(n) FROM device_metrics WHERE metric = ? AND at >= ? GROUP BY device_id`,
-		metric, since.Unix())
+// DeviceAverages returns one metric's average over a time by device: of all
+// of them, or of one (id).
+func (s *Store) DeviceAverages(ctx context.Context, id, metric string, now time.Time, over time.Duration) (map[string]float64, error) {
+	step := coarseStep
+	if over <= 24*time.Hour {
+		step = fineStep
+	}
+	since := now.Add(-over).Unix()
+	sums := map[string]*sum{}
+	add := func(id string, n int64, total float64) {
+		if sums[id] == nil {
+			sums[id] = &sum{}
+		}
+		sums[id].add(n, total, 0)
+	}
+	s.live.mu.Lock()
+	for owner, list := range s.live.sums[deviceHistory] {
+		for _, x := range list {
+			if v := x.by[metric]; v != nil && x.at >= since && (id == "" || id == owner) {
+				add(owner, v.n, v.total)
+			}
+		}
+	}
+	s.live.mu.Unlock()
+	// CROSS JOIN: device by device, each a look at one stretch of the table.
+	rows, err := s.db.QueryContext(ctx, `SELECT d.id, sum(m.n), sum(m.total) FROM devices d CROSS JOIN device_metrics m
+		ON m.device_id = d.id AND m.step = ?1 AND m.at >= ?2 AND m.metric = ?3 WHERE ?4 IN ('', d.id) GROUP BY d.id`, int64(step/time.Second), since, metric, id)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string]float64{}
 	for rows.Next() {
 		var id string
-		var v float64
-		if err := rows.Scan(&id, &v); err != nil {
+		var n int64
+		var total float64
+		if err := rows.Scan(&id, &n, &total); err != nil {
 			return nil, err
 		}
-		out[id] = v
+		add(id, n, total)
+	}
+	out := map[string]float64{}
+	for id, v := range sums {
+		out[id] = v.total / float64(v.n)
 	}
 	return out, rows.Err()
-}
-
-// PruneDeviceMetrics deletes history before t.
-func (s *Store) PruneDeviceMetrics(ctx context.Context, before time.Time) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM device_metrics WHERE at < ?`, before.Unix())
-	return err
 }

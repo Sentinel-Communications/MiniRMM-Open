@@ -69,34 +69,45 @@ type Server struct {
 	// when the check is turned off.
 	access *tunnel.Verifier
 
-	runMu sync.Mutex // one scheduler/batcher pass at a time
+	engineMu sync.Mutex // one scheduler/batcher pass at a time; before runMu
+	runMu    sync.Mutex // guards the runs' progress; never held while Proxmox is asked (offLock)
 
 	alertMu   sync.Mutex    // one alert worker pass at a time
 	raiseMu   sync.Mutex    // one raise at a time (grouping reads, then writes)
 	alertKick chan struct{} // wakes the alert worker
-	smtpTLS   *tls.Config   // tests: trust a fake SMTP server
+	paceMu    sync.Mutex
+	paces     map[[2]string]*pace // by channel and kind of alert (alertsend.go)
+	smtpTLS   *tls.Config         // tests: trust a fake SMTP server
 	// webhookClient sends webhooks (tests: trust a fake receiver); nil:
 	// a default client.
 	webhookClient *http.Client
 	notifyMu      sync.Mutex // alert settings edits
 
 	pveMu sync.Mutex // one Proxmox sync pass at a time
-	// relupMu: one release-upgrade pass at a time; relupPrunedAt: the
+	// relupMu: one release-upgrade pass or start at a time; relupPrunedAt: the
 	// last snapshot retention pass for them.
 	relupMu       sync.Mutex
 	relupPrunedAt time.Time
 	ghClient      *http.Client   // GitHub release fetch (tests replace it)
+	ghMu          sync.Mutex     // guards changes to the GitHub settings
+	ghRun         sync.Mutex     // one check at a time
 	macsMu        sync.Mutex     // guards macs (not pveMu: PVEOnce holds that)
-	healthPruned  time.Time      // last prune of host history (under alertMu)
 	macs          []string       // the server's own MACs (finds its guest)
 	pveRoots      *x509.CertPool // tests: trust a fake Proxmox server
 
-	enrollLimit *rateLimiter
+	enrollLimit *rateLimiter // wrong enrollment tokens, by address
+	strangers   *rateLimiter // audit entries nobody logged in for, by action
+	checkins    *rateLimiter // what one agent may ask of the server, by agent
+	reports     *rateLimiter
+	signals     *rateLimiter
+	renewals    *rateLimiter
+	hostAlerts  *rateLimiter // new health alerts, by host
 	loginLimit  *rateLimiter
 	setupLimit  *rateLimiter
 	// TOTP failures: per user per minute and per hour (a password holder
 	// guessing 6-digit codes gets about 480 tries a day, ~0.15% odds), and
 	// per IP per minute.
+	loginUser   *rateLimiter // wrong passwords, by user name
 	mfaUserMin  *rateLimiter
 	mfaUserHour *rateLimiter
 	mfaIP       *rateLimiter
@@ -134,9 +145,16 @@ func New(cfg *config.Config, st *store.Store, ca *pki.CA, box *secrets.Box, log 
 		log:         log,
 		ui:          ui,
 		box:         box,
-		enrollLimit: newRateLimiter(10, time.Minute),
+		enrollLimit: newRateLimiter(30, time.Minute),
+		strangers:   newRateLimiter(60, time.Minute),
+		checkins:    newRateLimiter(checkinsPerMin, time.Minute),
+		reports:     newRateLimiter(reportsPerMin, time.Minute),
+		signals:     newRateLimiter(reportsPerMin, time.Minute),
+		renewals:    newRateLimiter(renewalsPerHour, time.Hour),
+		hostAlerts:  newRateLimiter(alertsPerHost, time.Hour),
 		loginLimit:  newRateLimiter(5, time.Minute),
 		setupLimit:  newRateLimiter(10, time.Minute),
+		loginUser:   newRateLimiter(30, time.Hour),
 		mfaUserMin:  newRateLimiter(5, time.Minute),
 		mfaUserHour: newRateLimiter(20, time.Hour),
 		mfaIP:       newRateLimiter(10, time.Minute),
@@ -144,6 +162,7 @@ func New(cfg *config.Config, st *store.Store, ca *pki.CA, box *secrets.Box, log 
 		codeHour:    newRateLimiter(20, time.Hour),
 		started:     time.Now(),
 		alertKick:   make(chan struct{}, 1),
+		paces:       map[[2]string]*pace{},
 		vulnKick:    make(chan struct{}, 1),
 		imageKick:   make(chan struct{}, 1),
 		imageLimit:  newRateLimiter(imagesPerDay, 24*time.Hour),
@@ -199,6 +218,30 @@ var adminTLS12Suites = []uint16{
 	tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
 }
 
+// setTimeouts limits how long one request may take. Transfers of whole
+// binaries get more (transfer.go).
+func setTimeouts(hs *http.Server) {
+	hs.ReadHeaderTimeout = 10 * time.Second
+	hs.ReadTimeout = 60 * time.Second
+	hs.WriteTimeout = 60 * time.Second
+	hs.IdleTimeout = 120 * time.Second
+}
+
+// answerWithin is how long a page may take for something that others have
+// to answer first: less than the write limit, so that the admin gets to see
+// how it went.
+const answerWithin = 45 * time.Second
+
+// lockWithin waits up to d for a lock that is held while others are asked.
+func lockWithin(mu *sync.Mutex, d time.Duration) bool {
+	for end := time.Now().Add(d); !mu.TryLock(); time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(end) {
+			return false
+		}
+	}
+	return true
+}
+
 // Run serves both listeners until ctx is cancelled.
 func (s *Server) Run(ctx context.Context) error {
 	servers := []*http.Server{
@@ -218,10 +261,7 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	errc := make(chan error, len(servers))
 	for _, hs := range servers {
-		hs.ReadHeaderTimeout = 10 * time.Second
-		hs.ReadTimeout = 60 * time.Second
-		hs.WriteTimeout = 60 * time.Second
-		hs.IdleTimeout = 120 * time.Second
+		setTimeouts(hs)
 		hs.ErrorLog = slog.NewLogLogger(s.log.Handler(), slog.LevelDebug)
 		ln, err := net.Listen("tcp", hs.Addr)
 		if err != nil {
@@ -241,7 +281,9 @@ func (s *Server) Run(ctx context.Context) error {
 		}(hs, ln)
 	}
 	go s.watchdog(ctx)
+	go s.flushWorker(ctx)
 	go s.jobSweeper(ctx)
+	go s.relupWorker(ctx)
 	go s.runEngine(ctx)
 	go s.alertWorker(ctx)
 	go s.pveWorker(ctx)
@@ -249,6 +291,7 @@ func (s *Server) Run(ctx context.Context) error {
 	go s.vulnWorker(ctx)
 	go s.imageWorker(ctx)
 	go s.deviceWorker(ctx)
+	go s.cleanupWorker(ctx)
 
 	select {
 	case <-ctx.Done():
@@ -280,6 +323,27 @@ func (s *Server) watchdog(ctx context.Context) {
 	}
 }
 
+// flushWorker writes the check-ins that wait in memory (store.Flush); the
+// last ones are written when the store is closed.
+func (s *Server) flushWorker(ctx context.Context) {
+	t := time.NewTicker(store.FlushEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-t.C:
+			s.safely("writing check-ins", func() {
+				if err := s.st.Flush(ctx, now); err != nil && ctx.Err() == nil {
+					s.log.Error("writing check-ins", "err", err)
+				} else if d := time.Since(now); d > time.Minute {
+					s.log.Warn("writing the check-ins took long: the disk is the limit", "took", d.Round(time.Second))
+				}
+			})
+		}
+	}
+}
+
 func (s *Server) watchdogOnce(ctx context.Context) {
 	if issued, err := s.ca.EnsureServerCert(s.cfg.CertDNSNames(), s.cfg.CertIPs()); err != nil {
 		s.log.Error("server certificate renewal failed", "err", err)
@@ -307,60 +371,6 @@ func (s *Server) safely(name string, f func()) {
 		}
 	}()
 	f()
-}
-
-// --- rate limiting ---
-
-// rateLimiter allows n events per key per window (fixed window). It is
-// enough to slow down token and password guessing from one address.
-type rateLimiter struct {
-	mu     sync.Mutex
-	n      int
-	window time.Duration
-	hits   map[string]*rlEntry
-}
-
-type rlEntry struct {
-	start time.Time
-	count int
-}
-
-func newRateLimiter(n int, window time.Duration) *rateLimiter {
-	return &rateLimiter{n: n, window: window, hits: map[string]*rlEntry{}}
-}
-
-func (l *rateLimiter) Allow(key string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	now := time.Now()
-	if len(l.hits) > 10000 { // bound memory
-		for k, e := range l.hits {
-			if now.Sub(e.start) > l.window {
-				delete(l.hits, k)
-			}
-		}
-	}
-	e := l.hits[key]
-	if e == nil || now.Sub(e.start) > l.window {
-		l.hits[key] = &rlEntry{start: now, count: 1}
-		return true
-	}
-	e.count++
-	return e.count <= l.n
-}
-
-// Blocked reports whether key has used up its budget in the current window,
-// without counting an attempt. Use with Fail to count failures only.
-func (l *rateLimiter) Blocked(key string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	e := l.hits[key]
-	return e != nil && time.Since(e.start) <= l.window && e.count >= l.n
-}
-
-// Fail counts one failed attempt for key.
-func (l *rateLimiter) Fail(key string) {
-	l.Allow(key)
 }
 
 func remoteIP(r *http.Request) string {

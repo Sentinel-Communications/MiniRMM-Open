@@ -1,11 +1,14 @@
 {{define "title"}}Script run · MiniRMM{{end}}
 {{define "content"}}
+<div id="run" {{if .Open}}data-poll="{{.Pager.Here}}" data-every="5"{{end}}>
 <div class="pagehead">
   <div><h1>{{.R.Name}}</h1>
   <span class="sub">run {{date .R.CreatedAt}} by {{.R.CreatedBy}} on {{.R.Hosts}} host{{if ne .R.Hosts 1}}s{{end}}{{if .R.ScriptID}} · <a href="/scripts/{{.R.ScriptID}}">the script now</a>{{end}}</span></div>
 </div>
-{{if .Open}}<p class="notice">{{.Open}} still queued or running. <a href="">Reload</a></p>{{end}}
+{{if .Open}}<p class="notice">{{.Open}} still queued or running.</p>{{end}}
 {{template "jobrows" dict "Jobs" .Jobs "Host" true}}
+{{template "pager" .Pager}}
+</div>
 <details class="card"><summary>The script as it ran ({{if eq .R.Lang "powershell"}}PowerShell{{else}}shell{{end}})</summary>
 <pre class="out">{{.R.Body}}</pre>
 </details>

@@ -33,11 +33,12 @@
     <td>
       <form method="post" action="/hosts/{{.A.ID}}/pve" class="inline nowrap">
         <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="back" value="/proxmox">
-        <select name="vmid" aria-label="Guest for {{or .A.Hostname .A.ID}}">
+        {{if $.Many}}<input name="vmid" list="guests" required placeholder="VMID, auto or none" autocomplete="off" aria-label="Guest for {{or .A.Hostname .A.ID}}">
+        {{else}}<select name="vmid" aria-label="Guest for {{or .A.Hostname .A.ID}}">
           <option value="auto">automatic</option>
           <option value="none" {{if eq .A.PVEMap "none"}}selected{{end}}>not a Proxmox guest</option>
           {{$cur := .A}}{{range $.Guests}}<option value="{{.VMID}}" {{if and (eq $cur.PVEMap "manual") (eq $cur.PVEVMID .VMID)}}selected{{end}}>{{.VMID}} {{.Name}} ({{.Type}}, {{.Node}})</option>{{end}}
-        </select>
+        </select>{{end}}
         <button type="submit" class="small ghost">Set</button>
       </form>
     </td>
@@ -48,6 +49,8 @@
   </tbody>
   </table>
   </div>
+  {{if .Many}}<datalist id="guests"><option value="auto">automatic</option><option value="none">not a Proxmox guest</option>
+  {{range .Guests}}<option value="{{.VMID}}">{{.Name}} ({{.Type}}, {{.Node}})</option>{{end}}</datalist>{{end}}
 </section>
 {{end}}
 

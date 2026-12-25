@@ -45,6 +45,9 @@ type Client struct {
 // ErrNotFound: the registry has no such image, or keeps it private.
 var ErrNotFound = errors.New("not in the registry, or private")
 
+// ErrNoAnswer: the registry can't be reached.
+var ErrNoAnswer = errors.New("no answer")
+
 // ErrLimited: the registry wants fewer requests.
 var ErrLimited = errors.New("the registry limits how often it can be asked; trying later")
 
@@ -119,7 +122,7 @@ func (c *Client) head(ctx context.Context, u, token string) (*http.Response, err
 	}
 	resp, err := c.client().Do(req)
 	if err != nil {
-		return nil, short(err)
+		return nil, fmt.Errorf("%w: %w", ErrNoAnswer, short(err))
 	}
 	resp.Body.Close()
 	return resp, nil
@@ -155,7 +158,7 @@ func (c *Client) token(ctx context.Context, r imageref.Ref, base, challenge stri
 	req.Header.Set("User-Agent", "minirmm-server")
 	resp, err := c.client().Do(req)
 	if err != nil {
-		return "", short(err)
+		return "", fmt.Errorf("%w: %w", ErrNoAnswer, short(err))
 	}
 	defer resp.Body.Close()
 	switch {

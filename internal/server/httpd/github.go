@@ -121,6 +121,10 @@ type ghAsset struct {
 
 // FetchGitHub checks the project's releases now and records the result.
 func (s *Server) FetchGitHub(ctx context.Context) (string, error) {
+	if !s.ghRun.TryLock() {
+		return "", errors.New("a check is already running")
+	}
+	defer s.ghRun.Unlock()
 	g, err := s.githubSettings(ctx)
 	if err != nil {
 		return "", err
@@ -129,17 +133,28 @@ func (s *Server) FetchGitHub(ctx context.Context) (string, error) {
 		return "", errors.New("set the GitHub repository (owner/name) first")
 	}
 	msg, ferr := s.fetchGitHub(ctx, &g)
-	g.CheckedAt, g.Result, g.Failed = time.Now(), msg, ferr != nil
 	if ferr != nil {
-		g.Result = ferr.Error()
+		msg = ferr.Error()
 		s.log.Warn("GitHub release check failed", "err", ferr)
 	} else {
 		s.log.Info("GitHub release check", "result", msg)
 	}
-	if err := s.saveGitHub(ctx, g); err != nil {
+	// That took a while. An admin may have changed the settings: only what
+	// the check found out is saved, and only if it was about the same
+	// repository.
+	s.ghMu.Lock()
+	defer s.ghMu.Unlock()
+	cur, err := s.githubSettings(ctx)
+	if err != nil {
 		return "", err
 	}
-	return g.Result, ferr
+	if cur.Repo == g.Repo && cur.API == g.API {
+		cur.CheckedAt, cur.Result, cur.Failed, cur.ServerLatest = time.Now(), msg, ferr != nil, g.ServerLatest
+		if err := s.saveGitHub(ctx, cur); err != nil {
+			return "", err
+		}
+	}
+	return msg, ferr
 }
 
 func (s *Server) fetchGitHub(ctx context.Context, g *githubSettings) (string, error) {
@@ -165,6 +180,12 @@ func (s *Server) fetchGitHub(ctx context.Context, g *githubSettings) (string, er
 			g.ServerLatest = v
 		}
 		for _, pl := range release.Platforms {
+			// Older ones would only be deleted again (cleanup.go).
+			if n, err := s.newerReleases(ctx, pl, strings.TrimPrefix(rel.TagName, "v")); err != nil {
+				return "", err
+			} else if n >= releasesKept {
+				continue
+			}
 			base := release.BinaryName(pl)
 			bin, okB := assets[base]
 			man, okM := assets[base+".manifest.json"]
@@ -182,6 +203,12 @@ func (s *Server) fetchGitHub(ctx context.Context, g *githubSettings) (string, er
 			sigB, err := s.ghBytes(ctx, sig.URL, maxSmallAsset)
 			if err != nil {
 				return "", err
+			}
+			if known, err := releases.Known(ctx, s.st, string(s.cfg.ReleasePubKey), manB, sigB); err != nil {
+				return "", fmt.Errorf("%s %s: %w", rel.TagName, pl, err)
+			} else if known {
+				already = append(already, rel.TagName+" "+pl)
+				continue
 			}
 			var r *store.Release
 			err = s.ghGet(ctx, bin.URL, maxAgentBinary, func(body io.Reader) error {
@@ -271,19 +298,38 @@ func (s *Server) handleSaveGitHub(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	user := sessionFrom(r).Username
 	if r.PostFormValue("check") == "1" {
-		msg, err := s.FetchGitHub(ctx)
-		_ = s.st.Audit(ctx, user, "updates.github.check", "", fmt.Sprintf("ok=%t", err == nil), remoteIP(r))
-		if err != nil {
-			redirectFlash(w, r, "/updates", "GitHub check failed: "+err.Error())
-			return
+		// New agents may take minutes to download. The check goes on when
+		// the page can't wait any longer.
+		answer := make(chan string, 1)
+		ip := remoteIP(r)
+		go s.safely("github fetch", func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Minute)
+			defer cancel()
+			msg, err := s.FetchGitHub(ctx)
+			_ = s.st.Audit(ctx, user, "updates.github.check", "", fmt.Sprintf("ok=%t", err == nil), ip)
+			if err != nil {
+				answer <- "GitHub check failed: " + err.Error()
+				return
+			}
+			answer <- "GitHub: " + msg + "."
+		})
+		select {
+		case msg := <-answer:
+			redirectFlash(w, r, "/updates", msg)
+		case <-time.After(answerWithin):
+			redirectFlash(w, r, "/updates", "The check is still running, probably downloading new agents. Its result shows on this page.")
 		}
-		redirectFlash(w, r, "/updates", "GitHub: "+msg+".")
 		return
 	}
+	s.ghMu.Lock()
+	defer s.ghMu.Unlock()
 	g, err := s.githubSettings(ctx)
 	if err != nil {
 		s.pageError(w, r, err)
 		return
+	}
+	if repo := strings.TrimSpace(r.PostFormValue("repo")); repo != g.Repo {
+		g.CheckedAt, g.Result, g.Failed, g.ServerLatest = time.Time{}, "", false, "" // another project's
 	}
 	g.Enabled = r.PostFormValue("enabled") == "1"
 	g.Repo = strings.TrimSpace(r.PostFormValue("repo"))

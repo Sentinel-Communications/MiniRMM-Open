@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sentinel-communications/minirmm-open/internal/agent/command"
 	"github.com/sentinel-communications/minirmm-open/internal/api"
 )
 
@@ -75,14 +76,14 @@ type Runner func(ctx context.Context, name string, args ...string) (stdout, stde
 
 // ExecRunner runs real commands with a fixed, parseable environment.
 func ExecRunner(ctx context.Context, name string, args ...string) ([]byte, []byte, int, error) {
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := command.New(ctx, name, args...)
 	cmd.Env = execEnv()
 	var out, errb bytes.Buffer
 	// An empty stdin rather than /dev/null: nothing here reads input, and it
 	// keeps working where /dev is missing (a bare chroot).
 	cmd.Stdin = strings.NewReader("")
 	cmd.Stdout, cmd.Stderr = &out, &errb
-	err := cmd.Run()
+	err := command.OK(cmd.Run())
 	var ee *exec.ExitError
 	if errors.As(err, &ee) && ctx.Err() == nil {
 		return out.Bytes(), errb.Bytes(), ee.ExitCode(), nil
@@ -93,27 +94,17 @@ func ExecRunner(ctx context.Context, name string, args ...string) ([]byte, []byt
 	return out.Bytes(), errb.Bytes(), 0, nil
 }
 
-// StreamRunner runs a command with stdout and stderr written to w as they
-// come, and also returns them combined (for lock detection).
-type StreamRunner func(ctx context.Context, w io.Writer, name string, args ...string) (combined []byte, code int, err error)
+// StreamRunner runs a command that installs packages, with its output
+// written to w as it comes. It returns the end of the output (for lock
+// detection). The command is never cut off: when ctx ends, err says that it
+// goes on.
+type StreamRunner func(ctx context.Context, w io.Writer, name string, args ...string) (last []byte, code int, err error)
 
 // ExecStream is the real StreamRunner.
 func ExecStream(ctx context.Context, w io.Writer, name string, args ...string) ([]byte, int, error) {
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := exec.Command(name, args...)
 	cmd.Env = execEnv()
-	var all bytes.Buffer
-	mw := io.MultiWriter(w, &all)
-	cmd.Stdin = strings.NewReader("")
-	cmd.Stdout, cmd.Stderr = mw, mw
-	err := cmd.Run()
-	var ee *exec.ExitError
-	if errors.As(err, &ee) && ctx.Err() == nil {
-		return all.Bytes(), ee.ExitCode(), nil
-	}
-	if err != nil {
-		return all.Bytes(), -1, err
-	}
-	return all.Bytes(), 0, nil
+	return command.Finish(ctx, cmd, w)
 }
 
 func execEnv() []string {

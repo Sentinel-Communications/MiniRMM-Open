@@ -2,7 +2,6 @@ package health
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 )
@@ -39,7 +38,7 @@ func TestRead(t *testing.T) {
 		t.Errorf("usb %+v", d)
 	}
 	r = Read(context.Background(), func(context.Context, ...string) ([]byte, int, error) { return nil, 0, errNoSmartctl }, time.Now())
-	if !errors.Is(errNoSmartctl, errNoSmartctl) || r.Error == "" || r.Disks != nil {
+	if r.Error != errNoSmartctl.Error() || r.Disks != nil {
 		t.Errorf("%+v", r)
 	}
 }

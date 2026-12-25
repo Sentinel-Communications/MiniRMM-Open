@@ -23,6 +23,23 @@ Options: `--version X.Y.Z` (default: the latest release), `--yes` (no questions)
 
 **Checking a download by hand:** `sha256sum -c SHA256SUMS`, and `minirmm-release verify-sums -pub release-public.pub SHA256SUMS` for its signature (`deploy/release-public.pub` and `deploy/release-backup.pub` in the repository are the official keys).
 
+## How many hosts a server handles
+
+| Hosts | Memory of the server | One processor core | Written to disk | Database |
+|---|---|---|---|---|
+| 1,000 | 100 MB | 1% | 0.05 MB/s | 0.2 GB |
+| 5,000 | 370 MB | 6% | 0.25 MB/s | 1.2 GB |
+| 5,000, all with remote consoles allowed | 660 MB | 9% | 0.25 MB/s | 1.2 GB |
+| 10,000 | 670 MB | 9% | 0.5 MB/s | 2.4 GB |
+
+Measured with simulated agents on one core of an Intel i5-8500T (2018): a check-in a minute, 600 installed packages and a month of graphs per host. Memory is the most it used, the rest is the average. Your jobs, scripts and vulnerability findings come on top.
+
+- **Memory is the limit on a small machine.** Every agent keeps a connection open. Count 50 MB plus 60 KB per host, or 120 KB if remote consoles are allowed on it, which takes a second connection. The system and the disk cache need about as much again.
+- **The processor** is hardly busy: a check-in is answered in less than a thousandth of a second. When the server starts, all agents connect again within a minute, which takes about three times as much as usual. With 10,000 hosts most pages of the dashboard take under half a second, Approvals about a second and a search through all software three.
+- **The disk** gets little to write, because check-ins are collected in memory and written every 5 minutes, and the graphs every 15. A normal stop or restart writes everything first. After a crash or a power cut, a host's last values can be 5 minutes old and its graphs may lack the last 15; jobs, alerts, approvals, settings and the audit log are always written at once.
+
+With hundreds of hosts, raise the **batch size** of policies and of agent rollouts (5 at once by default, 100 at most), or a run won't get through its window.
+
 # Installing MiniRMM agents
 
 `install.sh` is the one supported way to install the agent. It needs only `curl` and `sha256sum` on the host, and works on Debian, Ubuntu, RHEL-family and Alpine. Nothing in MiniRMM depends on Ansible or any other tool.
@@ -98,9 +115,10 @@ The Windows agent is being built in steps. 0.13.0-alpha.6 has every step of the 
 
 **Install, one host:** create a token on the **Hosts › Enroll** page. It shows a Windows one-liner; run it in an elevated PowerShell ("Run as administrator"). It looks like this:
 ```powershell
-curl.exe -fsSk --pinnedpubkey "sha256//PIN" -o "$env:TEMP\minirmm-install.ps1" https://SERVER:8443/dl/install.ps1; powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\minirmm-install.ps1" -BaseUrl https://SERVER:8443/dl -Pin "sha256//PIN" -Server SERVER:8444 -CaFp FINGERPRINT -Token TOKEN
+curl.exe -fsSk --pinnedpubkey "sha256//PIN" -o "$env:ProgramFiles\minirmm-install.ps1" https://SERVER:8443/dl/install.ps1; powershell -NoProfile -ExecutionPolicy Bypass -File "$env:ProgramFiles\minirmm-install.ps1" -BaseUrl https://SERVER:8443/dl -Pin "sha256//PIN" -Server SERVER:8444 -CaFp FINGERPRINT -Token TOKEN
 ```
 - **Needs:** Windows 10 1803 or later, or Windows Server 2019 or later, which have `curl.exe`.
+- **Why `Program Files`:** only administrators can change files there, so no other program can swap the script or the agent before it runs. The installer deletes its downloads and itself when it is done.
 - **Every download is pinned** to the server's key, as on Linux.
   - **Why `curl.exe`, not `Invoke-WebRequest`:** in Windows PowerShell 5.1, `Invoke-WebRequest` fails with "The underlying connection was closed". It offers only old TLS versions by default, and even forced to TLS 1.2 it failed on the first test machine. `curl.exe` uses Windows' own TLS settings, which include TLS 1.3.
 - **What `install.ps1` checks** before it runs anything it downloaded:
@@ -116,10 +134,10 @@ curl.exe -fsSk --pinnedpubkey "sha256//PIN" -o "$env:TEMP\minirmm-install.ps1" h
 - **The token:** the loop asks for it without echoing it and passes it to each host as an argument, so it never appears on a command line.
 - **Re-running it:** hosts that are already enrolled are skipped, so it is safe to run again.
 
-**Install by hand** (what `install.ps1` does):
-1. Download the agent with `curl.exe -k -o $env:TEMP\minirmm-agent.exe https://SERVER:8443/dl/minirmm-agent-windows-amd64.exe`, and compare `(Get-FileHash $env:TEMP\minirmm-agent.exe).Hash` with `SHA256SUMS`.
-2. Enroll: `& $env:TEMP\minirmm-agent.exe enroll --server SERVER:8444 --ca-fp FINGERPRINT --token TOKEN`.
-3. Install the service: `& $env:TEMP\minirmm-agent.exe service install`.
+**Install by hand** (what `install.ps1` does), in an elevated PowerShell:
+1. Download the agent with `curl.exe -k -o "$env:ProgramFiles\minirmm-agent.exe" https://SERVER:8443/dl/minirmm-agent-windows-amd64.exe`, and compare `(Get-FileHash "$env:ProgramFiles\minirmm-agent.exe").Hash` with `SHA256SUMS`.
+2. Enroll: `& "$env:ProgramFiles\minirmm-agent.exe" enroll --server SERVER:8444 --ca-fp FINGERPRINT --token TOKEN`.
+3. Install the service: `& "$env:ProgramFiles\minirmm-agent.exe" service install`. It copies the agent to `C:\Program Files\MiniRMM`; delete the downloaded file.
 
 **Patching:** the same patch jobs, approvals and runs as on Linux.
 - **What gets installed:**
@@ -284,10 +302,12 @@ What a patch job does on the host:
 1. It takes the upgrades from the agent's **own latest scan** (security only, or all). It never takes package names from the server, and patches nothing if the latest scan failed or is missing.
 2. It refreshes the package lists and **simulates** upgrading exactly those packages.
 3. It checks the simulation: upgrades must be pending in the scan, new packages are allowed only as dependencies (a new kernel for `linux-image-amd64`, say), and anything that would **remove, downgrade or reinstall** a package stops the job as `needs-reapproval` with nothing installed.
-4. It installs non-interactively (apt: `--force-confdef --force-confold` keeps your changed config files, `--no-remove`; dnf and apk: `-y`/`--no-interactive`), waiting up to 10 minutes for the package manager lock.
+4. It repairs what an interrupted installation left behind (`dpkg --configure -a`), then installs non-interactively (apt: `--force-confdef --force-confold` keeps your changed config files, `--no-remove`; dnf and apk: `-y`/`--no-interactive`), waiting up to 10 minutes for the package manager lock.
 5. It scans again and reports, so the host page is current.
 
-Patch jobs time out after 60 minutes, scans and reboots after 15. **Reboot if required** uses the same check as the scan and does nothing if no reboot is needed. Before a reboot the agent records it in its journal; it reports the job done when it starts again on a new boot, so a job delivered twice never reboots twice. If the host does not come back, the server marks the job failed after 25 minutes. Proxmox VE nodes refuse patch and reboot jobs: they are patched through the node rollout, which moves guests off first.
+**An installation is never cut off.** A patch job ends after 4 hours, or after an hour without any output, and restarting the agent ends it too, but the package manager then still finishes what it began. Scans may take 15 minutes.
+
+**Reboot if required** uses the same check as the scan and does nothing if no reboot is needed. A reboot waits up to 10 minutes for an installation that is running, also one you started yourself, and then refuses. Before a reboot the agent records it in its journal; it reports the job done when it starts again on a new boot, so a job delivered twice never reboots twice. If the host does not come back, the server marks the job failed after 25 minutes (55 on Windows). Proxmox VE nodes refuse patch and reboot jobs: they are patched through the node rollout, which moves guests off first.
 
 **Jobs** lists every job with its status, who started it and how long it took; a running job's page shows its output live. Jobs that haven't started can be cancelled (if the agent already had it, it may still run, and its result replaces the cancellation).
 
@@ -365,6 +385,7 @@ The CA fingerprint is still checked: the server's root certificate in the enroll
 - Every admin sets up an authenticator app (TOTP) at their first login and gets 10 single-use recovery codes. New codes can be made under your user name › *New recovery codes* (needs a current authenticator code).
 - **Settings › Users** makes one-time links (24 hours) for new admins and password resets. A reset link removes the user's authenticator and recovery codes when used.
 - Locked out with no recovery codes: on the server, `sudo -u minirmm minirmm-server admin reset NAME` prints a new password, removes TOTP and ends the user's sessions.
+- Thirty wrong passwords in an hour lock the user name, but not for addresses that user logged in from before: guessing can't lock you out where you usually work.
 - Five wrong authenticator codes in a minute, or twenty in an hour, lock that step for the user; the server logs a warning, since it means someone has the password. Wrong codes entered while logged in are counted for that session only: logging out and in again helps.
 
 ## Proxmox snapshots
@@ -483,10 +504,11 @@ Set up under **Settings › Alerts** (`/settings/alerts`), then press **Send tes
 - **What goes where:** one row per alert type with an ntfy and an email box. An alert with no channel ticked is still kept on the **Alerts** page.
 - **Quiet hours:** alerts that are not urgent are held and sent when quiet hours end. Urgent ones (failed patch, run stopped at its threshold, failed agent update, failed release upgrade) always go out at once.
 - **Grouping:** the first alert goes out at once. Repeats of the same alert for the same host within the window (default 60 minutes) are sent as one message with a count when the window ends.
+- **Many at once:** when more than 10 alerts of one kind are due on a channel at the same time, say because a site is down, they come as one message. After 10 separate messages of one kind, the rest is collected and comes as one message at the end of the hour, those of high priority every 5 minutes. Urgent alerts and JSON webhooks don't wait. The **Alerts** page shows every one.
 - **Offline:** a host is reported offline after 3 missed check-ins and again when it is back. Nothing is sent while it has an open reboot, agent-update or release-upgrade job, or during the first 3 check-in intervals after the server starts. If it comes back before a held offline alert was sent, neither message goes out.
 - **Weekly report:** by email, on the day and hour you pick (default Monday 08:00).
 - The **Dashboard URL** sets the links in messages, if the default (the first DNS name or IP and the admin port) is not what you open in a browser.
-- Alert history is kept for 90 days.
+- Alert history is kept for 90 days ([how long everything is kept](#what-is-kept-and-how-long)).
 
 ## Monitoring devices (ping and SNMP)
 
@@ -523,7 +545,7 @@ Until then, devices checked only by ping show **unknown** with the reason, and n
 
 If your alert rules were saved before 0.14, add these types to a rule: a rule with chosen types doesn't pick up new ones. The Devices page warns while no rule sends **Device down**.
 
-**History:** graphs for 24 hours, 7 days and 30 days, kept for 30 days as averages and peaks per 15 minutes.
+**History:** graphs for 24 hours, 7 days and 30 days, from averages and peaks per 15 minutes for the last day and per 2 hours before that.
 
 
 **If SNMP doesn't answer but ping does,** the device's page says why:
@@ -670,6 +692,7 @@ Agents before 0.17 trust exactly one key; they take the first step like any othe
 
    The server checks the signature before storing anything.
 4. Also copy the new agents, `install.sh` and `SHA256SUMS` into the server's `dl/` folder (under `data_dir`), so new installs get the new version.
+   The three newest versions of each platform are kept. Older ones are deleted once a day, unless a rollout or an open job still needs them.
 5. Start the update:
    - **Start rollout** on Agent updates (recommended; see below);
    - **Update agent** on a host's page, under **Agent and network**;
@@ -727,6 +750,22 @@ So upgrade the server first, then the agents. The update path itself (the update
 
 **Withdraw** on Agent updates stops a release from being offered; agents already on it stay on it. Releases can't be replaced: fix a bad one by releasing a higher version.
 
+## What is kept, and how long
+
+Once a day the server deletes old history:
+
+| What | Kept | Setting in `server.yaml` |
+|---|---|---|
+| Finished jobs with their output, patch runs, script runs, release upgrades, used approvals | 90 days | `history_days` (at least 7) |
+| Audit log | 365 days | `audit_days` (at least 30; 0 keeps it for good) |
+| Alerts | 90 days | |
+| Recordings of consoles | 90 days | Settings › Remote console |
+| Graphs of hosts and devices | 30 days | |
+| Agent releases | the newest 3 versions per platform | |
+| Backups | the newest 14 | `backup_keep` |
+
+Every host keeps its last 10 jobs, however old they are, and every group its last run. Nothing that is still running or waiting is deleted. A change in `server.yaml` applies once the server is restarted (`systemctl restart minirmm-server`).
+
 ## Backups
 
 `minirmm-server backup` writes one encrypted backup with:
@@ -763,6 +802,11 @@ chown -R minirmm:minirmm /var/lib/minirmm
 systemctl start minirmm-server
 ```
 Restore `/etc/minirmm/server.yaml` from your own copy: it isn't in the backup. Agents reconnect by themselves, because the CA and keys are the same. Use the same IP or DNS name, which the server certificate and agents expect.
+
+**Going back to an older version** needs the backup from right before the upgrade, because the new version has converted the database. Do it in this order, or the newer version converts the restored database again:
+1. Run the older release's `install-server.sh` with `--force`. It may end with "the server did not answer", since the older version can't use the converted database.
+2. Stop the server and move `minirmm.db`, `minirmm.db-wal` and `minirmm.db-shm` out of `/var/lib/minirmm`.
+3. Restore that backup as above. What happened since then is lost.
 
 ## Re-enrolling and removing
 

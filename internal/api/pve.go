@@ -21,9 +21,9 @@ type PVEFacts struct {
 	HAResources []string  `json:"ha_resources"` // "vm:100", "ct:200"
 	Kernel      PVEKernel `json:"kernel"`
 	Repos       PVERepos  `json:"repos"`
-	ZFS         []string  `json:"zfs"`  // zpool status -x problem lines; empty: healthy (or no ZFS)
-	Ceph        *PVECeph  `json:"ceph"` // nil: no Ceph
-	Errors      []string  `json:"errors,omitempty"`
+	ZFS         []string  `json:"zfs"`              // zpool status -x problem lines; empty: healthy (or no ZFS)
+	Ceph        *PVECeph  `json:"ceph"`             // nil: no Ceph
+	Errors      []string  `json:"errors,omitempty"` // what could not be read: "what: why"
 }
 
 // PVEQuorum is the corosync vote count.
@@ -51,7 +51,7 @@ type PVEVM struct {
 	Type        string    `json:"type"` // qemu, lxc
 	Name        string    `json:"name"`
 	Node        string    `json:"node"`
-	Status      string    `json:"status"` // running, stopped
+	Status      string    `json:"status"` // running, stopped, unknown (pvestatd does not report)
 	MaxMem      int64     `json:"maxmem"`
 	HA          bool      `json:"ha"`
 	CPU         string    `json:"cpu"` // qemu cpu type, e.g. host, x86-64-v2-AES
@@ -103,9 +103,17 @@ type PVERepos struct {
 	Warnings       []string `json:"warnings,omitempty"`
 }
 
+// CephUnknown is a Ceph health that could not be read.
+const CephUnknown = "HEALTH_UNKNOWN"
+
+// PVEGuestConfigError starts the entry in PVEFacts.Errors about one guest's
+// config ("config of 101: ..."). Every other entry is about the node or the
+// cluster itself.
+const PVEGuestConfigError = "config of "
+
 // PVECeph is the Ceph health.
 type PVECeph struct {
-	Health  string   `json:"health"` // HEALTH_OK, HEALTH_WARN, HEALTH_ERR
+	Health  string   `json:"health"` // HEALTH_OK, HEALTH_WARN, HEALTH_ERR, CephUnknown
 	Checks  []string `json:"checks"` // check names, e.g. MON_CLOCK_SKEW
 	PGs     int      `json:"pgs"`
 	PGClean int      `json:"pg_clean"` // active+clean

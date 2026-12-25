@@ -21,6 +21,13 @@ func SetRollTiming(poll, max time.Duration) (restore func()) {
 	return func() { rollPoll, rollWaitMax = op, om }
 }
 
+// SetSlowPass changes how long a pass waits for Proxmox (tests).
+func SetSlowPass(d time.Duration) (restore func()) {
+	o := slowPass
+	slowPass = d
+	return func() { slowPass = o }
+}
+
 // SetServerProtocol pretends the server speaks protocol p (tests).
 func SetServerProtocol(p int) (restore func()) {
 	o := serverProtocol
@@ -41,6 +48,9 @@ func (s *Server) Safely(name string, f func()) { s.safely(name, f) }
 func (s *Server) RaiseAlert(typ, key, agentID string, groupID int64, title, body string) {
 	s.raise(context.Background(), alertIn{Type: typ, Key: key, AgentID: agentID, GroupID: groupID, Title: title, Body: body, Path: "/alerts"})
 }
+
+// SendDue is an alert pass without the checks.
+func (s *Server) SendDue(ctx context.Context, now time.Time) { s.alertPass(ctx, now, false) }
 
 // OfflineExpected exposes offlineExpected.
 func (s *Server) OfflineExpected(ctx context.Context, a *store.Agent) (string, error) {
@@ -138,11 +148,62 @@ func SetUpgradeStatusDir(d string) func() {
 
 // ResetLimits forgets failed codes, so a test can go on after wrong ones.
 func (s *Server) ResetLimits() {
-	for _, l := range []*rateLimiter{s.mfaUserMin, s.mfaUserHour, s.mfaIP, s.codeMin, s.codeHour} {
+	for _, l := range []*rateLimiter{s.mfaUserMin, s.mfaUserHour, s.mfaIP, s.codeMin, s.codeHour, s.loginUser} {
 		l.mu.Lock()
 		clear(l.hits)
 		l.mu.Unlock()
 	}
+}
+
+// SetAgentLimits changes what one agent may send per minute.
+func (s *Server) SetAgentLimits(checkins, reports int) {
+	for l, n := range map[*rateLimiter]int{s.checkins: checkins, s.reports: reports, s.signals: reports} {
+		l.mu.Lock()
+		l.n = n
+		l.mu.Unlock()
+	}
+}
+
+// SetSendTiming changes how long one alert message and one channel's part
+// of a pass may take.
+func SetSendTiming(one, budget time.Duration) (restore func()) {
+	a, b := sendMax, sendBudget
+	sendMax, sendBudget = one, budget
+	return func() { sendMax, sendBudget = a, b }
+}
+
+// SetDeviceTick changes how often devices are looked at.
+func SetDeviceTick(d time.Duration) (restore func()) {
+	old := deviceTick
+	deviceTick = d
+	return func() { deviceTick = old }
+}
+
+// DeviceWorker checks devices until ctx ends.
+func (s *Server) DeviceWorker(ctx context.Context) { s.deviceWorker(ctx) }
+
+// SetTimeouts gives a test's listener the server's own time limits.
+var SetTimeouts = setTimeouts
+
+// The limits on one agent, as the server has them.
+const CheckinsPerMin, ReportsPerMin = checkinsPerMin, reportsPerMin
+
+// AuditStranger records a refused request of someone who isn't logged in.
+func (s *Server) AuditStranger(action string) {
+	s.auditStranger(context.Background(), "agent", action, "", "192.0.2.1")
+}
+
+// Login does the password step from an address; "ok" or the page.
+func (s *Server) Login(addr, user, password string) string {
+	r := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(url.Values{"username": {user}, "password": {password}}.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.RemoteAddr = addr
+	w := httptest.NewRecorder()
+	s.handleLogin(w, r)
+	if w.Code == http.StatusSeeOther {
+		return "ok"
+	}
+	return w.Body.String()
 }
 
 // SetImageLimit changes the image lookups a host gets.

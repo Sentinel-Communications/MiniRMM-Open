@@ -7,6 +7,7 @@
   <form method="get" action="/hosts" class="search" role="search">
     {{if .Query.Show}}<input type="hidden" name="show" value="{{.Query.Show}}">{{end}}
     {{if .Query.Sort}}<input type="hidden" name="sort" value="{{.Query.Sort}}">{{end}}
+    {{if .Query.Many}}<input type="hidden" name="per" value="1000">{{end}}
     <input type="search" name="q" value="{{.Query.Q}}" maxlength="100" placeholder="Name, OS, IP or group" aria-label="Search hosts">
   </form>
   {{end}}
@@ -19,6 +20,7 @@
 {{template "rows" .}}
 </table>
 </div>
+{{template "pages" .}}
 <form method="post" action="/hosts/bulk" id="bulk" class="bulk empty">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <input type="hidden" name="query" value="{{.Query.URL}}">
@@ -78,4 +80,6 @@
 </tbody>
 {{end}}
 
-{{define "partial"}}{{template "summary" .}}<table>{{template "heads" .}}{{template "rows" .}}</table>{{end}}
+{{define "pages"}}<div id="pages">{{template "pager" .Pager}}{{if or .Pager.Prev .Pager.Next .Query.Many}}<p class="muted small">{{if .Query.Many}}<a href="{{.Query.Size false}}">200 hosts a page</a>{{else}}To select more at once: <a href="{{.Query.Size true}}">1,000 hosts a page</a>{{end}}</p>{{end}}</div>{{end}}
+
+{{define "partial"}}{{template "summary" .}}<table>{{template "heads" .}}{{template "rows" .}}</table>{{template "pages" .}}{{end}}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -108,11 +109,77 @@ func (e Env) guestNode(ctx context.Context, vmid int) (node, typ, status string,
 		return "", "", "", err
 	}
 	for _, r := range res {
-		if int(r.VMID) == vmid {
-			return r.Node, r.Type, r.Status, nil
+		if int(r.VMID) != vmid {
+			continue
 		}
+		if r.Status != "running" && r.Status != "stopped" && (r.Type == "qemu" || r.Type == "lxc") {
+			// The list says "unknown" while pvestatd has not reported (a
+			// node that just booted, for example): ask for this guest.
+			var st struct {
+				Status string `json:"status"`
+			}
+			path := fmt.Sprintf("/nodes/%s/%s/%d/status/current", r.Node, r.Type, vmid)
+			if err := e.pvesh(ctx, &st, "get", path); err != nil {
+				return "", "", "", err
+			}
+			r.Status = st.Status
+		}
+		return r.Node, r.Type, r.Status, nil
 	}
 	return "", "", "", fmt.Errorf("guest %d is not in the cluster", vmid)
+}
+
+// RunningGuests lists the guests that run on this node now, and says
+// whether the node is in a cluster. The node itself is asked: the cluster's
+// resource list can be seconds old, or incomplete.
+func (e Env) RunningGuests(ctx context.Context) (clustered bool, guests []string, err error) {
+	var status []struct {
+		Type  string `json:"type"`
+		Name  string `json:"name"`
+		Local num    `json:"local"`
+	}
+	if err := e.pvesh(ctx, &status, "get", "/cluster/status"); err != nil {
+		return true, nil, err
+	}
+	node := ""
+	for _, s := range status {
+		clustered = clustered || s.Type == "cluster"
+		if s.Type == "node" && s.Local == 1 {
+			node = s.Name
+		}
+	}
+	if _, err := e.ReadFile("/etc/pve/corosync.conf"); err == nil {
+		clustered = true
+	}
+	if node == "" {
+		h, err := e.Hostname()
+		if err != nil {
+			return true, nil, err
+		}
+		node, _, _ = strings.Cut(h, ".")
+	}
+	for _, t := range []struct{ typ, label string }{{"qemu", "VM"}, {"lxc", "CT"}} {
+		var list []struct {
+			VMID   num    `json:"vmid"`
+			Name   string `json:"name"`
+			Status string `json:"status"`
+		}
+		if err := e.pvesh(ctx, &list, "get", "/nodes/"+node+"/"+t.typ); err != nil {
+			return clustered, nil, err
+		}
+		for _, g := range list {
+			if g.Status == "stopped" {
+				continue
+			}
+			s := fmt.Sprintf("%s %d", t.label, int(g.VMID))
+			if g.Name != "" {
+				s += " (" + g.Name + ")"
+			}
+			guests = append(guests, s)
+		}
+	}
+	sort.Strings(guests)
+	return clustered, guests, nil
 }
 
 // Move runs one evacuation or move-back step. A guest already where the

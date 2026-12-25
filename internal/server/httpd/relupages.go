@@ -1,6 +1,7 @@
 package httpd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -173,14 +174,11 @@ func (s *Server) handleRelupPrecheck(w http.ResponseWriter, r *http.Request) {
 		redirectFlash(w, r, back, "A release upgrade is running on this host.")
 		return
 	}
-	if open, err := s.st.HasOpenJob(ctx, a.ID, typeRelPrecheck); err != nil {
-		s.pageError(w, r, err)
-		return
-	} else if open {
+	id, err := s.st.QueueOnly(ctx, a.ID, typeRelPrecheck, nil, si.Username)
+	if errors.Is(err, store.ErrExists) {
 		redirectFlash(w, r, back, "A precheck is already queued or running.")
 		return
 	}
-	id, err := s.st.QueueJob(ctx, a.ID, typeRelPrecheck, nil, si.Username)
 	if err != nil {
 		s.pageError(w, r, err)
 		return
@@ -204,8 +202,15 @@ func (s *Server) handleRelupStart(w http.ResponseWriter, r *http.Request) {
 	back := "/hosts/" + a.ID + "/release"
 	// One start at a time, so two admins cannot both pass the
 	// one-upgrade-at-a-time check.
-	s.relupMu.Lock()
+	if !lockWithin(&s.relupMu, 15*time.Second) {
+		redirectFlash(w, r, back, "MiniRMM is busy with another release upgrade at this moment. Try again in a minute.")
+		return
+	}
 	defer s.relupMu.Unlock()
+	// What was started is recorded even if the browser is gone by then.
+	ctx = context.WithoutCancel(ctx)
+	asking, cancel := context.WithTimeout(ctx, answerWithin-15*time.Second)
+	defer cancel()
 	now := time.Now()
 	pj, rep, err := s.latestPrecheck(ctx, a.ID)
 	if err != nil {
@@ -235,7 +240,7 @@ func (s *Server) handleRelupStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	desc := fmt.Sprintf("MiniRMM: before release upgrade %s -> %s (by %s)", rep.From, rep.To, si.Username)
-	sn, refusal, err := s.startRelupSnapshot(ctx, a, desc, now)
+	sn, refusal, err := s.startRelupSnapshot(ctx, asking, a, desc, now)
 	if err != nil {
 		s.pageError(w, r, err)
 		return

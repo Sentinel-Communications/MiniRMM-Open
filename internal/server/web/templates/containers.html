@@ -6,6 +6,7 @@
 </div>
 {{range .Errors}}<p class="notice"><a href="/hosts/{{.ID}}?tab=containers">{{.Hostname}}</a>: its containers could not be read.</p>{{end}}
 {{if .Groups}}{{template "containergroups" dict "Groups" .Groups "CSRF" .CSRF "ShowHost" true}}
+{{template "pager" .Pager}}
 {{else}}<p class="muted">No containers yet. Hosts with Docker list theirs once their agent is 0.20 or later.</p>{{end}}
 <section class="card">
   <h2>Look for newer images</h2>

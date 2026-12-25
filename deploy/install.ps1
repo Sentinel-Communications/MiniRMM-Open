@@ -2,8 +2,8 @@
 #
 # From the MiniRMM server (the Enroll page gives the full command), in an
 # elevated PowerShell:
-#   curl.exe -fsSk --pinnedpubkey "sha256//PIN" -o "$env:TEMP\minirmm-install.ps1" https://SERVER:8443/dl/install.ps1
-#   powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\minirmm-install.ps1" `
+#   curl.exe -fsSk --pinnedpubkey "sha256//PIN" -o "$env:ProgramFiles\minirmm-install.ps1" https://SERVER:8443/dl/install.ps1
+#   powershell -NoProfile -ExecutionPolicy Bypass -File "$env:ProgramFiles\minirmm-install.ps1" `
 #     -BaseUrl https://SERVER:8443/dl -Pin "sha256//PIN" -Server SERVER:8444 -CaFp SHA256 -Token mre_...
 #
 # Every download goes through curl.exe (Windows' own TLS, TLS 1.3 included;
@@ -13,6 +13,10 @@
 # signed manifest, with an Ed25519 check written here in PowerShell: .NET
 # Framework has none, and letting the downloaded agent check itself would
 # prove nothing. The checker first tests itself on RFC 8032 test vectors.
+#
+# Script and downloads lie under Program Files, not in %TEMP%: there, a
+# program running without administrator rights could swap a file between its
+# check and its start.
 param(
     [Parameter(Mandatory = $true)][string]$BaseUrl,
     [string]$Pin = '',
@@ -26,7 +30,18 @@ $ErrorActionPreference = 'Stop'
 # by commas (a release signed by any of them passes); empty in a dev build.
 $ReleasePub = ''
 
+$Programs = [Environment]::GetFolderPath('ProgramFiles')
+$Tmp = ''
+
+# Tidy removes the downloads, and this script if it was saved as above.
+function Tidy {
+    if ($Tmp -ne '') { Remove-Item -Recurse -Force $Tmp -ErrorAction SilentlyContinue }
+    $own = Join-Path $Programs 'minirmm-install.ps1'
+    if ($PSCommandPath -eq $own) { Remove-Item -Force $own -ErrorAction SilentlyContinue }
+}
+
 function Die($msg) {
+    Tidy
     Write-Host "minirmm install: $msg" -ForegroundColor Red
     exit 1
 }
@@ -46,11 +61,11 @@ switch ($env:PROCESSOR_ARCHITECTURE) {
     'ARM64' { Write-Host 'ARM64 Windows: installing the x64 agent, which Windows runs under emulation' }
     default { Die "unsupported architecture $($env:PROCESSOR_ARCHITECTURE)" }
 }
-$curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+$curl = Join-Path ([Environment]::SystemDirectory) 'curl.exe'
 if (-not (Test-Path $curl)) { Die "curl.exe not found ($curl); it ships with Windows 10 1803 and later" }
 $Name = 'minirmm-agent-windows-amd64.exe'
 
-$Tmp = Join-Path $env:TEMP ('minirmm-' + [Guid]::NewGuid().ToString('N'))
+$Tmp = Join-Path $Programs ('minirmm-install-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $Tmp | Out-Null
 
 function Fetch($file) {
@@ -209,5 +224,5 @@ Remove-Item Env:\MINIRMM_ENROLL_TOKEN
 if ($code -ne 0) { Die "enrollment failed (exit $code)" }
 & $exe service install
 if ($LASTEXITCODE -ne 0) { Die "installing the service failed (exit $LASTEXITCODE)" }
-Remove-Item -Recurse -Force $Tmp -ErrorAction SilentlyContinue
+Tidy
 Write-Host 'Done. Log: C:\ProgramData\MiniRMM\agent.log'

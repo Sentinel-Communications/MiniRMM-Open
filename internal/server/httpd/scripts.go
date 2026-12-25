@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -415,12 +416,26 @@ func (s *Server) handleScriptRun(w http.ResponseWriter, r *http.Request) {
 			open++
 		}
 	}
+	if len(jobs) > hostsPerPage { // what went wrong comes first
+		rank := func(j *store.JobRow) int {
+			switch {
+			case j.Status == api.JobDone:
+				return 2
+			case j.Open():
+				return 1
+			}
+			return 0
+		}
+		slices.SortStableFunc(jobs, func(a, b *store.JobRow) int { return rank(a) - rank(b) })
+	}
+	shown, pages := pageOf(r, jobs, hostsPerPage)
 	s.ui.Render(w, http.StatusOK, "scriptrun", "", struct {
 		page
-		R    *store.ScriptRun
-		Jobs []jobView
-		Open int
-	}{p, run, viewJobs(jobs), open})
+		R     *store.ScriptRun
+		Jobs  []jobView
+		Pager pager
+		Open  int
+	}{p, run, viewJobs(shown), pages, open})
 }
 
 // --- settings ---

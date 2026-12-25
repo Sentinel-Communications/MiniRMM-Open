@@ -30,7 +30,10 @@ agent_listen: ":8444"
 # checkin_interval: 60s
 # scan_interval: 6h           # agents scan packages this often (15m to 168h)
 # offline_after_missed: 3
-# session_lifetime: 12h
+# session_lifetime: 12h        # 5m to 2160h
+# history_days: 90            # finished jobs, runs and release upgrades (at
+#                             # least 7; each host keeps its last 10 jobs)
+# audit_days: 365             # audit log entries (at least 30; 0: for good)
 # log_level: info
 
 # Tunnel listener for agents in tunnel mode (milestone 2). Off by default.

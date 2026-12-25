@@ -118,16 +118,25 @@ func (s *Server) handleAgentUpdate(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, fmt.Errorf("release binary %s %s is damaged on the server (size differs from its manifest)", rel.Version, rel.Platform))
 		return
 	}
-	// The listener's 60-second write timeout is too short for a binary
-	// over a slow link or the tunnel.
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(10 * time.Minute))
-	h := w.Header()
+	h, size := w.Header(), rel.Size
+	// Compressed it is less than half the size: agents before 0.21 give up
+	// after 60 seconds, and every agent downloads it. They all ask for gzip
+	// and unpack it (net/http does); the signed checksum is of the binary.
+	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		if gz, n, err := releases.Compressed(s.cfg.DataDir, rel.SHA256); err != nil {
+			s.log.Warn("compressing a release binary; sending it as it is", "version", rel.Version, "platform", rel.Platform, "err", err)
+		} else {
+			defer gz.Close()
+			f, size = gz, n
+			h.Set("Content-Encoding", "gzip")
+		}
+	}
 	h.Set("Content-Type", "application/octet-stream")
-	h.Set("Content-Length", strconv.FormatInt(rel.Size, 10))
+	h.Set("Content-Length", strconv.FormatInt(size, 10))
 	h.Set(api.HeaderUpdateManifest, base64.StdEncoding.EncodeToString(rel.Manifest))
 	h.Set(api.HeaderUpdateSignature, strings.TrimSpace(rel.Signature))
 	w.WriteHeader(http.StatusOK)
-	if _, err := io.Copy(w, f); err != nil {
+	if _, err := io.Copy(downloadTo(w), f); err != nil {
 		s.log.Warn("agent update download interrupted", "agent", a.ID, "err", err)
 		return
 	}
@@ -335,12 +344,4 @@ func shortRefusal(s string) string {
 		return "predate self-update; re-run the install one-liner on them once"
 	}
 	return s
-}
-
-func limitBody(n int64, h http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(10 * time.Minute))
-		r.Body = http.MaxBytesReader(w, r.Body, n)
-		h.ServeHTTP(w, r)
-	})
 }

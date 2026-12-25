@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -36,6 +37,49 @@ func TestOutputKeepsHeadAndTail(t *testing.T) {
 	}
 	if tail := o.Tail(10); !strings.HasSuffix(tail, "last line\n") || len(tail) > 15 {
 		t.Fatalf("tail %q", tail)
+	}
+}
+
+// TestOutputPieces (P9): whatever the size of the pieces, the start and the
+// end are kept exactly, and a long output isn't copied for every line.
+func TestOutputPieces(t *testing.T) {
+	for _, size := range []int{1, 7, 41, 4096, maxTail - 1, maxTail, maxTail + 1, 3 * maxTail} {
+		for _, total := range []int{maxHead, maxHead + 1, MaxOutput, MaxOutput + 1, MaxOutput + maxTail, MaxOutput + maxTail + 1, 3 * MaxOutput} {
+			full := make([]byte, total)
+			for i := range full {
+				full[i] = "abcdefghijklmnopqrstuvwxyz0123456789\n"[(i+i/997)%37]
+			}
+			var o Output
+			for p := full; len(p) > 0; {
+				n := min(size, len(p))
+				_, _ = o.Write(p[:n])
+				p = p[n:]
+			}
+			want := string(full)
+			if total > MaxOutput {
+				want = string(full[:maxHead]) + fmt.Sprintf("\n[… %d bytes of output omitted …]\n", total-MaxOutput) + string(full[total-maxTail:])
+			}
+			if got := o.String(); got != want {
+				t.Errorf("%d bytes in pieces of %d: %d bytes kept, not %d as expected", total, size, len(got), len(want))
+			}
+			if o.Written() != int64(total) {
+				t.Errorf("%d bytes counted as %d", total, o.Written())
+			}
+		}
+	}
+	var o Output
+	line := []byte("a line of script output, forty characters\n")
+	start := time.Now()
+	for range 100_000 {
+		_, _ = o.Write(line)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("100,000 lines took %s", d)
+	}
+	o = Output{}
+	o.Printf("%s", strings.Repeat("é", 100))
+	if s := o.Tail(10); s != "…"+"éééé\n" {
+		t.Errorf("cut inside a character: %q", s)
 	}
 }
 
@@ -78,6 +122,26 @@ func TestProgressAndSummary(t *testing.T) {
 	defer mu.Unlock()
 	if len(seen) == 0 || seen[0] != "step 1\n" {
 		t.Fatalf("progress %q", seen)
+	}
+}
+
+// TestQuietProgress: a job without new output only says now and then that
+// it still runs.
+func TestQuietProgress(t *testing.T) {
+	oldEvery, oldQuiet := ProgressEvery, ProgressQuiet
+	ProgressEvery, ProgressQuiet = 5*time.Millisecond, 100*time.Millisecond
+	defer func() { ProgressEvery, ProgressQuiet = oldEvery, oldQuiet }()
+	r, _ := newRunner(t, false)
+	n := 0
+	r.OnProgress(func(api.Job, string) { n++ })
+	r.Register(TypeScan, time.Minute, func(_ context.Context, _ api.Job, out *Output) (string, string) {
+		out.Printf("step 1")
+		time.Sleep(350 * time.Millisecond)
+		return api.JobDone, ""
+	})
+	r.Run(context.Background(), api.Job{ID: "p1", Type: TypeScan, Attempt: 1})
+	if n < 2 || n > 5 {
+		t.Errorf("%d reports in 350 ms without new output", n)
 	}
 }
 

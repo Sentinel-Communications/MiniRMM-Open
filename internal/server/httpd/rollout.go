@@ -209,7 +209,7 @@ func (s *Server) advanceRollout(ctx context.Context, r *store.Run, now time.Time
 	if err != nil {
 		return err
 	}
-	stopping := strings.HasPrefix(r.Summary, stoppedBy)
+	stopping := r.StoppedBy != ""
 	// Results first.
 	failures, updating := 0, 0
 	for _, h := range hosts {

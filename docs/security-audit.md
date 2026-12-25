@@ -1,10 +1,38 @@
 # MiniRMM security audits
 
-1. [Audit 5: the whole code base (2026-12-24)](#audit-5-the-whole-code-base-2026-12-24)
-2. [Audit 4: the whole code base (2026-12-22)](#audit-4-the-whole-code-base-2026-12-22)
-3. [Audit 3: before the public release (2026-12-20)](#audit-3-before-the-public-release-2026-12-20): everything since the milestone 12 audit, 0.13 to 0.17.
-4. [Milestone 12 audit (2026-12-13)](#milestone-12-audit-2026-12-13): everything since the milestone 10 audit, plus every trust boundary checked again.
-5. [Milestone 10 audit (2026-12-12)](#minirmm-security-audit-milestone-10): the whole code base, read package by package.
+1. [Audit 6: the whole code base, also under load (2026-12-25)](#audit-6-the-whole-code-base-also-under-load-2026-12-25)
+2. [Audit 5: the whole code base (2026-12-24)](#audit-5-the-whole-code-base-2026-12-24)
+3. [Audit 4: the whole code base (2026-12-22)](#audit-4-the-whole-code-base-2026-12-22)
+4. [Audit 3: before the public release (2026-12-20)](#audit-3-before-the-public-release-2026-12-20): everything since the milestone 12 audit, 0.13 to 0.17.
+5. [Milestone 12 audit (2026-12-13)](#milestone-12-audit-2026-12-13): everything since the milestone 10 audit, plus every trust boundary checked again.
+6. [Milestone 10 audit (2026-12-12)](#minirmm-security-audit-milestone-10): the whole code base, read package by package.
+
+## Audit 6: the whole code base, also under load (2026-12-25)
+
+Audit of 0.20.0, fixed in 0.21.0. All 362 files were read, line by line except the bundled terminal library (compared with its checksums) and the license texts. It looked at security and also at what goes wrong at bad moments: requests at the same time, networks that hang, answers that are incomplete, thousands of hosts. Each fix has a test, except the one for the Windows installer.
+
+| # | Severity | Finding | State |
+|---|---|---|---|
+| L1 | High (reliability) | A rolling Proxmox node update took a missing guest list, or a guest of unknown status, for "nothing is running" and could restart the node under its guests. Ceph health that couldn't be read counted as healthy | Fixed: the run stops when facts are incomplete, and the agent looks for running guests right before the restart |
+| L2 | High (reliability) | A package manager still at work after 60 minutes, or when the agent stopped, was killed in the middle of the installation. Later updates failed until someone repaired the host | Fixed: an installation always finishes, and the next patch first repairs what an interrupted one left |
+| L3 | Medium (needs the password or a stolen session) | Authenticator codes sent at the same moment were checked before they were counted, so hundreds got past the limit | Fixed: a guess counts before it is checked |
+| L4 | Medium | Nothing limited how much one agent sends. A hacked host could fill the disk with history, flood the admins with alerts and bury the audit log under certificate renewals | Fixed: limits per host |
+| L5 | Medium | A job result the server refused for good kept its agent from ever checking in again | Fixed: it is sent again without its output, then given up |
+| L6 | Medium | A program left running by a script or an update could freeze the agent | Fixed: a time limit ends the whole group of processes |
+| L7 | Medium | An alert channel that didn't answer delayed all others. An ntfy server behind a redirect counted as delivered though nothing arrived | Fixed: every channel on its own; a redirect is an error |
+| L8 | Medium | Many unreachable devices kept the others from being checked | Fixed: devices that don't answer wait in a queue of their own |
+| L9 | Low | Wrong passwords counted per address only, and every IPv6 address on its own | Fixed: per user too, and an IPv6 network counts as one address |
+| L10 | Low | User names that differ only in upper and lower case could be two accounts | Fixed: refused |
+| L11 | Low | Two clicks at the same moment could queue a job twice, and a check for new releases could undo a setting changed meanwhile | Fixed |
+| L12 | Low | Failed logins and refused enrollments could flood the audit log, and jobs, audit entries and old agent programs were kept forever | Fixed: a limit per minute, a clean-up once a day |
+| L13 | Low | The Windows installer checked the agent and then ran it from the user's TEMP folder, where that user's other programs could swap it in between | Fixed: it works in Program Files |
+| L14 | Low | `minirmm-server` commands with a misplaced or mistyped `-config` worked on the installed server without saying so, and an older server started on the database of a newer one | Fixed: both are refused |
+
+**Load:** a test with thousands of simulated agents (`internal/loadtest`) found what slowed the server down. How many hosts it handles now: docs/install.md, "How many hosts a server handles".
+
+**Checked:** fuzzing of the parsers for command output and other foreign text; the race detector on the whole code; connections, memory and open files stay level over many consoles, check-ins and pages; known vulnerabilities (OSV) in the modules and Go 1.26.12: none.
+
+**Not covered:** the Windows installer on a real host, the new code on a real Proxmox cluster, Docker or Alpine, the dashboard in a browser, and the source of third-party modules.
 
 ## Audit 5: the whole code base (2026-12-24)
 

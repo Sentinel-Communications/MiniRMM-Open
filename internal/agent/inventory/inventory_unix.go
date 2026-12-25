@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sentinel-communications/minirmm-open/internal/agent/command"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/facts"
 	"github.com/sentinel-communications/minirmm-open/internal/api"
 )
@@ -89,8 +90,8 @@ func hasPrefix(s string, ps ...string) bool {
 
 func software(ctx context.Context) (string, []api.Software, error) {
 	run := func(name string, args ...string) (string, error) {
-		out, err := exec.CommandContext(ctx, name, args...).Output()
-		return string(out), err
+		out, err := command.New(ctx, name, args...).Output()
+		return string(out), command.OK(err)
 	}
 	switch {
 	case have("dpkg-query"):

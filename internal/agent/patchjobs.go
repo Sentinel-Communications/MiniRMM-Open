@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sentinel-communications/minirmm-open/internal/agent/command"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/inventory"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/jobs"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/patcher"
@@ -49,7 +50,11 @@ func (a *Agent) patchJob(ctx context.Context, job api.Job, out *jobs.Output) (st
 		return api.JobFailed, ref.Error()
 	}
 	summary := ""
-	if o != nil && len(o.Transaction) > 0 {
+	var left *command.LeftRunning
+	if errors.As(err, &left) {
+		// It goes on by itself: a scan now would show it half-way.
+		summary = a.scanLater()
+	} else if o != nil && len(o.Transaction) > 0 {
 		// Something may have been installed (even on failure): scan again
 		// so the dashboard is current. The job's own deadline may have
 		// passed, so the rescan gets its own.
@@ -68,6 +73,16 @@ func (a *Agent) patchJob(ctx context.Context, job api.Job, out *jobs.Output) (st
 		return api.JobFailed, "patch failed: " + err.Error() + summary
 	}
 	return api.JobDone, patcher.SummaryLine(o) + summary
+}
+
+// scanLater has the packages scanned once the installation that is still
+// running has ended.
+func (a *Agent) scanLater() string {
+	if err := a.scanner.MarkStale(); err != nil {
+		a.log.Error("saving scan state", "err", err)
+	}
+	a.packagesChanged()
+	return "\nThe packages are scanned again when it has ended."
 }
 
 // packagesChanged has the next round send the inventory again.
@@ -109,6 +124,14 @@ func (a *Agent) rebootJob(ctx context.Context, job api.Job, out *jobs.Output) (s
 		}
 		out.Printf("reboot required: %s", strings.Join(rb.Reasons, "; "))
 	}
+	if why := a.waitForInstaller(ctx, out); why != "" {
+		return api.JobFailed, "refused, not rebooting: " + why + "; a reboot would cut it off half-way. Try again when it has ended, or end it on the host"
+	}
+	if a.pve != nil {
+		if why := a.pveGuestsLeft(ctx); why != "" {
+			return api.JobFailed, "refused, not rebooting: " + why
+		}
+	}
 	if err := a.journal.MarkRebooting(job.ID); err != nil {
 		return api.JobFailed, "journal write failed; not rebooting: " + err.Error()
 	}
@@ -120,6 +143,29 @@ func (a *Agent) rebootJob(ctx context.Context, job api.Job, out *jobs.Output) (s
 	}
 	a.rebootJobID, a.rebootSince = job.ID, time.Now()
 	return jobs.StatusRebooting, ""
+}
+
+// InstallerPoll is how often waitForInstaller looks again.
+var InstallerPoll = 5 * time.Second
+
+// waitForInstaller waits until no program installs packages any more, and
+// says which one still does after patcher.LockWait.
+func (a *Agent) waitForInstaller(ctx context.Context, out *jobs.Output) string {
+	deadline := time.Now().Add(patcher.LockWait)
+	for told := false; ; told = true {
+		why := a.installing()
+		if why == "" || time.Now().After(deadline) {
+			return why
+		}
+		if !told {
+			out.Printf("waiting: %s", why)
+		}
+		select {
+		case <-ctx.Done():
+			return why
+		case <-time.After(InstallerPoll):
+		}
+	}
 }
 
 // rebootPending reports whether the agent is waiting for its own reboot.
@@ -134,7 +180,7 @@ func (a *Agent) rebootPending(ctx context.Context) bool {
 	a.log.Error("the reboot did not happen; taking jobs again", "job", a.rebootJobID, "waited", rebootWait)
 	_ = a.journal.Finish(a.rebootJobID, api.JobFailed, "the reboot command succeeded but the machine did not reboot within "+rebootWait.String())
 	a.rebootJobID = ""
-	_ = a.flushResults(ctx)
+	_, _ = a.flushResults(ctx)
 	return false
 }
 
@@ -160,6 +206,10 @@ func (a *Agent) nodePatch(ctx context.Context, job api.Job, out *jobs.Output) (s
 	}
 	out.Printf("apt-get dist-upgrade")
 	perr := du.DistUpgrade(ctx, out)
+	var left *command.LeftRunning
+	if errors.As(perr, &left) {
+		return api.JobFailed, "dist-upgrade failed: " + perr.Error() + a.scanLater()
+	}
 	out.Printf("\nScanning again...")
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Minute)
 	rep, serr := a.scanner.Run(sctx, job.ID)

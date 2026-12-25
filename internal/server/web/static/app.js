@@ -96,6 +96,7 @@ function setupHosts() {
           updateBulkCount();
         }
         swap(document.getElementById("summary"), tpl.content.querySelector("#summary"));
+        swap(document.getElementById("pages"), tpl.content.querySelector("#pages"));
       })
       .catch(function () {});
   }
@@ -238,6 +239,18 @@ function setupConfirmIn(root) {
   });
 }
 
+// A second click on a button before the answer is there sends nothing.
+// This runs after the questions above: a form that wasn't sent (the answer
+// was "cancel") can be sent right away.
+function setupOnce() {
+  document.addEventListener("submit", function (e) {
+    var f = e.target, now = Date.now();
+    if (e.defaultPrevented || (f.getAttribute("method") || "").toLowerCase() !== "post") return;
+    if (now - (f.dataset.sent || 0) < 5000) { e.preventDefault(); return; }
+    f.dataset.sent = now;
+  });
+}
+
 // Click a pre.copy to copy its text.
 function setupCopy() {
   document.querySelectorAll("pre.copy").forEach(function (pre) {
@@ -260,6 +273,7 @@ document.addEventListener("DOMContentLoaded", function () {
   setupCheckAll();
   setupAutosubmit();
   setupConfirm();
+  setupOnce();
   setupCopy();
   setupPoll();
   setupBulk();

@@ -152,7 +152,7 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 		s.pageError(w, r, err)
 		return
 	}
-	up, err := s.st.DeviceAverages(ctx, "up", time.Now().Add(-24*time.Hour))
+	up, err := s.st.DeviceAverages(ctx, "", "up", time.Now(), 24*time.Hour)
 	if err != nil {
 		s.pageError(w, r, err)
 		return
@@ -254,7 +254,7 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("range") == x.id {
 			rng = x
 		}
-		up, err := s.st.DeviceAverages(ctx, "up", now.Add(-x.span))
+		up, err := s.st.DeviceAverages(ctx, dev.ID, "up", now, x.span)
 		if err != nil {
 			s.pageError(w, r, err)
 			return

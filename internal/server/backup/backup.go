@@ -63,14 +63,14 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 	}
 	// The database copy is plaintext for a moment: it lives in the backup
 	// directory (0700, same owner) and is removed whatever happens.
-	dbCopy := filepath.Join(o.Dir, fmt.Sprintf(".vacuum-%d.db", o.Now.UnixNano()))
+	dbCopy := filepath.Join(o.Dir, fmt.Sprintf("%s%d.db", tempDB, o.Now.UnixNano()))
 	defer os.Remove(dbCopy)
 	if _, err := o.DB.ExecContext(ctx, `VACUUM INTO ?`, dbCopy); err != nil {
 		return nil, fmt.Errorf("copy the database: %w", err)
 	}
 	name := Prefix + o.Now.UTC().Format("20060102-150405") + Suffix
 	final := filepath.Join(o.Dir, name)
-	tmp, err := os.OpenFile(final+".part", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	tmp, err := os.OpenFile(final+unfinished, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -106,6 +106,17 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 	res := &Result{Path: final, Size: fi.Size(), Files: files}
 	res.Pruned, err = prune(o.Dir, max(o.Keep, 1))
 	return res, err
+}
+
+const (
+	tempDB     = ".vacuum-"
+	unfinished = ".part"
+)
+
+// Leftovers are the files that a crash during a backup leaves in dir, as
+// patterns: the plaintext copy of the database is one.
+func Leftovers(dir string) []string {
+	return []string{filepath.Join(dir, tempDB+"*"), filepath.Join(dir, Prefix+"*"+Suffix+unfinished)}
 }
 
 // writeTar writes minirmm.db (the copy), secret.key, pki/ and the console

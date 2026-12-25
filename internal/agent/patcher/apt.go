@@ -21,8 +21,13 @@ func aptLocked(out string) bool {
 	return strings.Contains(out, "Could not get lock") ||
 		strings.Contains(out, "Unable to lock") ||
 		strings.Contains(out, "Unable to acquire the dpkg frontend lock") ||
-		strings.Contains(out, "is another process using it")
+		strings.Contains(out, "is another process using it") ||
+		dpkgLocked.MatchString(out)
 }
+
+// "dpkg: error: dpkg frontend lock was locked by another process with pid
+// 123", "… is locked by another process", "… by apt-get process with pid 1"
+var dpkgLocked = regexp.MustCompile(`(?m)^dpkg: error: .* locked by .*process`)
 
 // Refresh runs apt-get update. apt exits 0 even when some sources fail, so
 // W: and E: lines are collected as warnings either way.
@@ -197,11 +202,72 @@ func (a *Apt) Simulate(ctx context.Context, names []string) ([]api.PackageUpdate
 	return ParseAptSimulate(out), nil
 }
 
+// keepConf makes dpkg keep config files that were changed on the host.
+var keepConf = []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold"}
+
+// cutOff reports whether an installation on this host was cut off, by a
+// power failure for example: dpkg's own journal is not empty, or packages
+// are neither installed nor removed.
+func (a *Apt) cutOff(ctx context.Context) bool {
+	if ents, err := os.ReadDir(a.env.path("/var/lib/dpkg/updates")); err == nil {
+		for _, e := range ents {
+			if strings.Trim(e.Name(), "0123456789") == "" {
+				return true
+			}
+		}
+	}
+	out, _, code, err := a.env.Run(ctx, "dpkg-query", "-W", "-f", "${db:Status-Abbrev}\n")
+	return err == nil && code == 0 && halfInstalled(out)
+}
+
+// halfInstalled reads dpkg's status letters: wanted, status, error. Status
+// H, U, F, W and t are the stages of an installation; error R wants the
+// package installed again.
+func halfInstalled(out []byte) bool {
+	for _, l := range lines(out) {
+		if len(l) >= 2 && strings.IndexByte("HUFWt", l[1]) >= 0 || len(l) >= 3 && l[2] == 'R' {
+			return true
+		}
+	}
+	return false
+}
+
+// Repair finishes an installation that was cut off: until then apt refuses
+// every other. Where that fails, a note goes to out and the patch goes on:
+// one broken package need not keep the others from their updates. The
+// error is for a repair that could not run, or is still running.
+func (a *Apt) Repair(ctx context.Context, out io.Writer) error {
+	if !a.cutOff(ctx) {
+		return nil
+	}
+	fmt.Fprintln(out, "An earlier installation on this host did not finish; finishing it first (dpkg --configure -a)...")
+	code, err := streamWithLock(ctx, a.env, out, "dpkg --configure -a", aptLocked, "dpkg", "--force-confdef", "--force-confold", "--configure", "-a")
+	if err != nil {
+		return err
+	}
+	if code == 0 && !a.cutOff(ctx) {
+		return nil
+	}
+	fmt.Fprintln(out, "That was not enough; adding what it still needs (apt-get -f install)...")
+	code, err = streamWithLock(ctx, a.env, out, "apt-get -f install", aptLocked, "apt-get",
+		append(append([]string{"-y", "-q"}, keepConf...), "--no-remove", "-f", "install")...)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		fmt.Fprintf(out, "warning: the earlier installation could not be finished (apt-get -f install exited %d); its packages need a repair on the host\n", code)
+	}
+	return nil
+}
+
 // DistUpgrade runs `apt-get dist-upgrade` non-interactively, keeping
 // changed config files. Proxmox VE nodes are always upgraded this way.
 func (a *Apt) DistUpgrade(ctx context.Context, out io.Writer) error {
-	code, err := streamWithLock(ctx, a.env, out, "apt-get dist-upgrade", aptLocked, "apt-get", "-y", "-q",
-		"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "dist-upgrade")
+	if err := a.Repair(ctx, out); err != nil {
+		return err
+	}
+	code, err := streamWithLock(ctx, a.env, out, "apt-get dist-upgrade", aptLocked, "apt-get",
+		append(append([]string{"-y", "-q"}, keepConf...), "dist-upgrade")...)
 	if err != nil {
 		return err
 	}
@@ -215,7 +281,7 @@ func (a *Apt) DistUpgrade(ctx context.Context, out io.Writer) error {
 // files (--force-confdef --force-confold). --no-remove makes apt abort
 // rather than remove anything, unless removals were approved.
 func (a *Apt) Apply(ctx context.Context, names []string, allowRemove bool, out io.Writer) error {
-	args := []string{"-y", "-q", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold"}
+	args := append([]string{"-y", "-q"}, keepConf...)
 	if !allowRemove {
 		args = append(args, "--no-remove")
 	}

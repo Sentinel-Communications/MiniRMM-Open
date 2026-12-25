@@ -26,6 +26,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -259,6 +260,12 @@ func cmdServe(args []string) error {
 	if err != nil {
 		return err
 	}
+	// With many agents most of the memory is idle connections. Collecting
+	// garbage twice as often as usual keeps the whole a quarter smaller, for
+	// next to no CPU time. GOGC in the environment still decides.
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(50)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	err = srv.Run(ctx)
@@ -266,10 +273,36 @@ func cmdServe(args []string) error {
 	return err
 }
 
+// parse reads a command's options, before or after its arguments, and returns
+// the arguments. Too many are an error: package flag stops at the first one,
+// so a -config behind it would be ignored and the command would work on the
+// installed server's database.
+func parse(fs *flag.FlagSet, args []string, names ...string) ([]string, error) {
+	var got []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, err
+		}
+		if fs.NArg() == 0 {
+			break
+		}
+		got, args = append(got, fs.Arg(0)), fs.Args()[1:]
+	}
+	switch {
+	case len(got) < len(names):
+		return nil, fmt.Errorf("minirmm-server %s: %s is missing", fs.Name(), names[len(got)])
+	case len(got) > len(names):
+		return nil, fmt.Errorf("minirmm-server %s: unexpected argument %q", fs.Name(), got[len(names)])
+	}
+	return got, nil
+}
+
 func cmdFingerprint(args []string) error {
 	fs := flag.NewFlagSet("fingerprint", flag.ExitOnError)
 	cfgPath := fs.String("config", config.DefaultPath, "config file")
-	_ = fs.Parse(args)
+	if _, err := parse(fs, args); err != nil {
+		return err
+	}
 	e, err := open(*cfgPath, false)
 	if err != nil {
 		return err
@@ -289,7 +322,9 @@ func cmdEnrollToken(args []string) error {
 	label := fs.String("label", "", "label shown in the UI")
 	uses := fs.Int("uses", 1, "number of uses; 0 = unlimited until expiry")
 	ttl := fs.Duration("ttl", 24*time.Hour, "lifetime")
-	_ = fs.Parse(args)
+	if _, err := parse(fs, args); err != nil {
+		return err
+	}
 	e, err := open(*cfgPath, false)
 	if err != nil {
 		return err
@@ -321,9 +356,11 @@ func cmdAdmin(args []string) error {
 	}
 	sub := args[0]
 	if sub == "setup-link" || sub == "list" {
-		fs := flag.NewFlagSet("admin", flag.ExitOnError)
+		fs := flag.NewFlagSet("admin "+sub, flag.ExitOnError)
 		cfgPath := fs.String("config", config.DefaultPath, "config file")
-		_ = fs.Parse(args[1:])
+		if _, err := parse(fs, args[1:]); err != nil {
+			return err
+		}
 		e, err := open(*cfgPath, false)
 		if err != nil {
 			return err
@@ -364,13 +401,16 @@ func cmdAdmin(args []string) error {
 		fmt.Fprintln(os.Stderr, "Works once, for 24 hours. Any earlier first-admin link no longer works.")
 		return nil
 	}
-	if len(args) < 2 {
+	if sub != "add-user" && sub != "reset" {
 		return errors.New(usageAdmin)
 	}
-	name := args[1]
-	fs := flag.NewFlagSet("admin", flag.ExitOnError)
+	fs := flag.NewFlagSet("admin "+sub, flag.ExitOnError)
 	cfgPath := fs.String("config", config.DefaultPath, "config file")
-	_ = fs.Parse(args[2:])
+	names, err := parse(fs, args[1:], "NAME")
+	if err != nil {
+		return err
+	}
+	name := names[0]
 	if !validUsername(name) {
 		return errors.New("usernames are 1-32 characters: letters, digits, . _ -")
 	}
@@ -399,8 +439,6 @@ func cmdAdmin(args []string) error {
 			return err
 		}
 		_ = e.st.Audit(ctx, "cli", "user.reset", "", "user="+name, "")
-	default:
-		return fmt.Errorf("unknown admin command %q", sub)
 	}
 	fmt.Printf("user:     %s\npassword: %s\n", name, pw)
 	fmt.Fprintln(os.Stderr, "Store this password now; it is not shown again. The user sets up an authenticator app at their next login.")
@@ -424,17 +462,16 @@ func cmdAgent(args []string) error {
 		return errors.New("usage: minirmm-server agent list|revoke ID [-config path]")
 	}
 	sub := args[0]
-	rest := args[1:]
-	var id string
+	var names []string
 	if sub == "revoke" {
-		if len(rest) < 1 {
-			return errors.New("usage: minirmm-server agent revoke ID")
-		}
-		id, rest = rest[0], rest[1:]
+		names = []string{"ID"}
 	}
-	fs := flag.NewFlagSet("agent", flag.ExitOnError)
+	fs := flag.NewFlagSet("agent "+sub, flag.ExitOnError)
 	cfgPath := fs.String("config", config.DefaultPath, "config file")
-	_ = fs.Parse(rest)
+	given, err := parse(fs, args[1:], names...)
+	if err != nil {
+		return err
+	}
 	e, err := open(*cfgPath, false)
 	if err != nil {
 		return err
@@ -460,8 +497,10 @@ func cmdAgent(args []string) error {
 			}
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", a.ID, a.Hostname, a.OSPretty, seen, a.CertNotAfter.Format(time.DateOnly), state)
 		}
+		fmt.Fprintf(os.Stderr, "A running server writes check-ins every %d minutes: LAST SEEN can be that far behind the dashboard.\n", store.FlushEvery/time.Minute)
 		return tw.Flush()
 	case "revoke":
+		id := given[0]
 		if err := e.st.RevokeAgent(ctx, id); errors.Is(err, store.ErrNotFound) {
 			return fmt.Errorf("no agent %q", id)
 		} else if err != nil {
@@ -476,17 +515,20 @@ func cmdAgent(args []string) error {
 }
 
 func cmdRelease(args []string) error {
-	if len(args) < 1 || (args[0] == "import" && len(args) < 2) {
+	if len(args) < 1 {
 		return errors.New("usage: minirmm-server release import DIR | release list [-config path]")
 	}
-	sub, rest := args[0], args[1:]
-	var dir string
+	sub := args[0]
+	var names []string
 	if sub == "import" {
-		dir, rest = rest[0], rest[1:]
+		names = []string{"DIR"}
 	}
-	fs := flag.NewFlagSet("release", flag.ExitOnError)
+	fs := flag.NewFlagSet("release "+sub, flag.ExitOnError)
 	cfgPath := fs.String("config", config.DefaultPath, "config file")
-	_ = fs.Parse(rest)
+	given, err := parse(fs, args[1:], names...)
+	if err != nil {
+		return err
+	}
 	e, err := open(*cfgPath, false)
 	if err != nil {
 		return err
@@ -495,7 +537,7 @@ func cmdRelease(args []string) error {
 	ctx := context.Background()
 	switch sub {
 	case "import":
-		added, skipped, err := releases.ImportDir(ctx, e.st, e.cfg.DataDir, string(e.cfg.ReleasePubKey), dir, "cli")
+		added, skipped, err := releases.ImportDir(ctx, e.st, e.cfg.DataDir, string(e.cfg.ReleasePubKey), given[0], "cli")
 		for _, r := range added {
 			_ = e.st.Audit(ctx, "cli", "release.import", "", fmt.Sprintf("version=%s platform=%s sha256=%s", r.Version, r.Platform, r.SHA256), "")
 			fmt.Printf("imported %s %s (signature OK)\n", r.Version, r.Platform)

@@ -22,6 +22,7 @@ import (
 	"github.com/sentinel-communications/minirmm-open/internal/agent/patcher"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/relup"
 	"github.com/sentinel-communications/minirmm-open/internal/api"
+	"github.com/sentinel-communications/minirmm-open/internal/server/httpd"
 	"github.com/sentinel-communications/minirmm-open/internal/server/store"
 )
 
@@ -95,6 +96,7 @@ func (h *relupHost) agent(t *testing.T, e *m7env) *agent.Agent {
 	t.Helper()
 	opts := []agent.Option{
 		agent.WithPatcher(func(context.Context) (patcher.Patcher, error) { return e.fake, nil }),
+		agent.WithInstalling(func() string { return "" }),
 		agent.WithReboot(func(context.Context) error { return nil }),
 		agent.WithFacts(func(f *api.Facts) {
 			osr := map[string]string{}
@@ -219,6 +221,21 @@ func TestReleaseUpgrade(t *testing.T) {
 	}
 	if _, body := b.get("/hosts"); !strings.Contains(body, ">upgrading<") {
 		t.Error("hosts list upgrading tag")
+	}
+
+	// Proxmox hangs: the pass gives up soon and asks again later (audit 6).
+	restore, answer := httpd.SetSlowPass(300*time.Millisecond), make(chan bool)
+	e.pve.Do(func() { e.pve.OnCall = func(string) { <-answer } })
+	began := time.Now()
+	e.ts.srv.RelupOnce(ctx, time.Now())
+	if d := time.Since(began); d > 5*time.Second {
+		t.Errorf("a pass waited %s for Proxmox", d)
+	}
+	close(answer)
+	e.pve.Do(func() { e.pve.OnCall = nil })
+	restore()
+	if rel, _ := e.ts.st.GetRelup(ctx, open[0].ID); rel.State != store.RelupSnapshotting {
+		t.Fatalf("after a pass without an answer: %s %s", rel.State, rel.Detail)
 	}
 
 	// Snapshot done → job queued → the agent prepares and starts the unit.

@@ -2,9 +2,12 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -31,7 +34,7 @@ type Inventory struct {
 // SaveInventory replaces a host's inventory. hash identifies the content:
 // the same hash only moves the collection time.
 func (s *Store) SaveInventory(ctx context.Context, agentID, hash string, inv *api.Inventory, now time.Time) (changed bool, err error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -50,25 +53,19 @@ func (s *Store) SaveInventory(ctx context.Context, agentID, hash string, inv *ap
 		return false, tx.Commit()
 	}
 	hw, _ := json.Marshal(inv.Hardware)
-	if _, err := tx.ExecContext(ctx, `INSERT INTO inventory (agent_id, hardware, manager, error, software_n, hash, collected_at, changed_at, sources, docker, containers_error) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+	software := sha256.New()
+	for _, sw := range inv.Software {
+		fmt.Fprintf(software, "%q %q\n", sw.Name, sw.Version)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO inventory (agent_id, hardware, manager, error, software_n, hash, collected_at, changed_at, sources, docker, containers_error, software_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(agent_id) DO UPDATE SET hardware = excluded.hardware, manager = excluded.manager, error = excluded.error,
 		software_n = excluded.software_n, hash = excluded.hash, collected_at = excluded.collected_at, changed_at = excluded.changed_at, sources = excluded.sources,
-		docker = excluded.docker, containers_error = excluded.containers_error`,
-		agentID, string(hw), inv.Manager, inv.Error, len(inv.Software), hash, inv.CollectedAt.Unix(), now.Unix(), boolInt(inv.Sources), boolInt(inv.Docker), inv.ContainersError); err != nil {
+		docker = excluded.docker, containers_error = excluded.containers_error, software_hash = excluded.software_hash`,
+		agentID, string(hw), inv.Manager, inv.Error, len(inv.Software), hash, inv.CollectedAt.Unix(), now.Unix(), boolInt(inv.Sources), boolInt(inv.Docker), inv.ContainersError, hex.EncodeToString(software.Sum(nil)[:16])); err != nil {
 		return false, err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM software WHERE agent_id = ?`, agentID); err != nil {
+	if err := saveSoftwareTx(ctx, tx, agentID, inv.Software); err != nil {
 		return false, err
-	}
-	st, err := tx.PrepareContext(ctx, `INSERT OR IGNORE INTO software (agent_id, name, version, publisher, source, source_version) VALUES (?,?,?,?,?,?)`)
-	if err != nil {
-		return false, err
-	}
-	defer st.Close()
-	for _, sw := range inv.Software {
-		if _, err := st.ExecContext(ctx, agentID, sw.Name, sw.Version, sw.Publisher, sw.Source, sw.SourceVersion); err != nil {
-			return false, err
-		}
 	}
 	if inv.ContainersError == "" { // else keep what is known
 		if _, err := tx.ExecContext(ctx, `DELETE FROM containers WHERE agent_id = ?`, agentID); err != nil {
@@ -83,6 +80,54 @@ func (s *Store) SaveInventory(ctx context.Context, agentID, hash string, inv *ap
 		}
 	}
 	return true, tx.Commit()
+}
+
+// saveSoftwareTx replaces a host's software list, writing only what changed:
+// a few updated packages, not the thousand that stayed.
+func saveSoftwareTx(ctx context.Context, tx *dbTx, agentID string, list []api.Software) error {
+	type key struct{ name, version string }
+	type val struct{ publisher, source, sourceVersion string }
+	rows, err := tx.QueryContext(ctx, `SELECT name, version, publisher, source, source_version FROM software WHERE agent_id = ?`, agentID)
+	if err != nil {
+		return err
+	}
+	old := map[key]val{}
+	for rows.Next() {
+		var k key
+		var v val
+		if err := rows.Scan(&k.name, &k.version, &v.publisher, &v.source, &v.sourceVersion); err != nil {
+			rows.Close()
+			return err
+		}
+		old[k] = v
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	seen := map[key]bool{}
+	for _, sw := range list {
+		k, v := key{sw.Name, sw.Version}, val{sw.Publisher, sw.Source, sw.SourceVersion}
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		if o, ok := old[k]; ok && o == v {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO software (agent_id, name, version, publisher, source, source_version) VALUES (?,?,?,?,?,?)`,
+			agentID, k.name, k.version, v.publisher, v.source, v.sourceVersion); err != nil {
+			return err
+		}
+	}
+	for k := range old {
+		if seen[k] {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM software WHERE agent_id = ? AND name = ? AND version = ?`, agentID, k.name, k.version); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 const invSelect = `SELECT agent_id, hardware, manager, error, software_n, hash, collected_at, changed_at, sources, docker, containers_error FROM inventory`
@@ -169,11 +214,11 @@ func (s *Store) Software(ctx context.Context, agentID, q string, limit int) ([]S
 
 // clipHardware keeps what the agent says about its hardware short.
 func clipHardware(h *api.Hardware) {
-	h.Vendor, h.Model, h.Serial = clipTo(h.Vendor, maxName), clipTo(h.Model, maxName), clipTo(h.Serial, maxName)
-	h.BIOS, h.CPU = clipTo(h.BIOS, maxName), clipTo(h.CPU, maxName)
+	h.Vendor, h.Model, h.Serial = api.Clip(h.Vendor, maxName), api.Clip(h.Model, maxName), api.Clip(h.Serial, maxName)
+	h.BIOS, h.CPU = api.Clip(h.BIOS, maxName), api.Clip(h.CPU, maxName)
 	h.Disks = slices.Clone(h.Disks[:min(len(h.Disks), 64)])
 	for i := range h.Disks {
 		d := &h.Disks[i]
-		d.Name, d.Model, d.Serial = clipTo(d.Name, maxName), clipTo(d.Model, maxName), clipTo(d.Serial, maxName)
+		d.Name, d.Model, d.Serial = api.Clip(d.Name, maxName), api.Clip(d.Model, maxName), api.Clip(d.Serial, maxName)
 	}
 }

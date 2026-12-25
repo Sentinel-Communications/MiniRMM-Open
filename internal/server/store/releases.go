@@ -133,3 +133,15 @@ func (s *Store) WithdrawRelease(ctx context.Context, version string) (int64, err
 	}
 	return res.RowsAffected()
 }
+
+// DeleteRelease removes a release's record. Its files are the caller's.
+func (s *Store) DeleteRelease(ctx context.Context, version, platform string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM releases WHERE version = ? AND platform = ?`, version, platform)
+	return err
+}
+
+// VersionsInUse lists the versions that open update jobs (of this type)
+// install.
+func (s *Store) VersionsInUse(ctx context.Context, typ string) ([]string, error) {
+	return s.ids(ctx, `SELECT DISTINCT coalesce(json_extract(params, '$.version'), '') FROM jobs WHERE type = ? AND `+openJob, typ)
+}

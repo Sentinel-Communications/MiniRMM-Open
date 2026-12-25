@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/sentinel-communications/minirmm-open/internal/api"
 )
 
 // Ntfy publishes to an ntfy server with the JSON API (POST to the server's
@@ -60,7 +62,7 @@ type ntfyBody struct {
 func (n *Ntfy) Send(ctx context.Context, m Message) error {
 	msg := m.Body
 	if len(msg) > 3900 {
-		msg = msg[:3900] + "\n…"
+		msg = api.Clip(msg, 3900) + "\n…"
 	}
 	body := ntfyBody{
 		Topic:    n.Topic,
@@ -91,14 +93,21 @@ func (n *Ntfy) Send(ctx context.Context, m Message) error {
 	if c == nil {
 		c = &http.Client{Timeout: 20 * time.Second}
 	}
-	resp, err := c.Do(req)
+	// net/http follows a 301 or 302 with a GET that has no body: the page
+	// there answers 200, and the message is lost.
+	noRedirect := *c
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := noRedirect.Do(req)
 	if err != nil {
 		return fmt.Errorf("ntfy: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode/100 == 3 {
+		return &statusError{resp.StatusCode, fmt.Sprintf("ntfy: %s: the server's address is now %s; enter that one", resp.Status, oneLine(resp.Header.Get("Location")))}
+	}
 	if resp.StatusCode/100 != 2 {
 		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
-		return fmt.Errorf("ntfy: %s: %s", resp.Status, strings.TrimSpace(string(detail)))
+		return &statusError{resp.StatusCode, fmt.Sprintf("ntfy: %s: %s", resp.Status, oneLine(string(detail)))}
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	return nil

@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/sentinel-communications/minirmm-open/internal/agent/command"
 )
 
 // What Docker Compose writes on the containers it makes.
@@ -263,14 +265,28 @@ func (p *project) args(cmd ...string) []string {
 
 // Run runs docker with its output to w (tests replace it).
 var Run = func(ctx context.Context, w io.Writer, dir string, args ...string) error {
-	c := exec.CommandContext(ctx, "docker", args...)
-	c.Dir, c.Stdin, c.Stdout, c.Stderr = dir, strings.NewReader(""), w, w
-	// The variables an admin's shell may have had are not here: Update
-	// refuses when Compose misses one.
-	c.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "LANG=C.UTF-8",
-		"COMPOSE_ANSI=never", "COMPOSE_PROGRESS=plain", "COMPOSE_MENU=false"}
-	return c.Run()
+	c := command.New(ctx, "docker", args...)
+	c.Stdin, c.Stdout, c.Stderr = strings.NewReader(""), w, w
+	c.Dir, c.Env = dir, dockerEnv
+	return command.OK(c.Run())
 }
+
+// RunToEnd is Run for a command that replaces containers: cut off
+// half-way, it leaves a service stopped.
+var RunToEnd = func(ctx context.Context, w io.Writer, dir string, args ...string) error {
+	c := exec.Command("docker", args...)
+	c.Dir, c.Env = dir, dockerEnv
+	_, code, err := command.Finish(ctx, c, w)
+	if err == nil && code != 0 {
+		err = fmt.Errorf("exit status %d", code)
+	}
+	return err
+}
+
+// The variables an admin's shell may have had are not here: Update refuses
+// when Compose misses one.
+var dockerEnv = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "LANG=C.UTF-8",
+	"COMPOSE_ANSI=never", "COMPOSE_PROGRESS=plain", "COMPOSE_MENU=false"}
 
 // Settle is how long the containers get to stay up after an update.
 var Settle = 45 * time.Second
@@ -340,7 +356,7 @@ func Update(ctx context.Context, name string, out io.Writer) error {
 		return fmt.Errorf("pulling failed; nothing was changed: %w", err)
 	}
 	fmt.Fprintf(out, "\nStarting what changed...\n")
-	if err := Run(ctx, out, p.dir, p.args(append([]string{"up", "--detach"}, p.services...)...)...); err != nil {
+	if err := RunToEnd(ctx, out, p.dir, p.args(append([]string{"up", "--detach"}, p.services...)...)...); err != nil {
 		return fmt.Errorf("docker compose up failed; the project may be partly updated: %w", err)
 	}
 	fmt.Fprintf(out, "\nWatching the containers for %s...\n", Settle)

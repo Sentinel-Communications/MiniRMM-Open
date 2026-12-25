@@ -4,6 +4,7 @@ package httpd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -182,10 +183,9 @@ func (s *Server) handleClusterRefresh(w http.ResponseWriter, r *http.Request) {
 		if a.Role != api.RolePVENode || a.Revoked() || v.isStandalone(a.ID) {
 			continue
 		}
-		if open, _ := s.st.HasOpenJob(ctx, a.ID, jobs.TypePVEPrecheck); open {
+		if _, err := s.st.QueueOnly(ctx, a.ID, jobs.TypePVEPrecheck, map[string]string{api.ParamScope: "full"}, user); errors.Is(err, store.ErrExists) {
 			continue
-		}
-		if _, err := s.st.QueueJob(ctx, a.ID, jobs.TypePVEPrecheck, map[string]string{api.ParamScope: "full"}, user); err != nil {
+		} else if err != nil {
 			s.pageError(w, r, err)
 			return
 		}
@@ -214,12 +214,12 @@ func (s *Server) handleNodeMaintenance(w http.ResponseWriter, r *http.Request) {
 		redirectFlash(w, r, "/cluster", "A rolling node update is running; it handles maintenance itself.")
 		return
 	}
-	if open, _ := s.st.HasOpenJob(ctx, a.ID, jobs.TypePVEMaintenance); open {
+	user := sessionFrom(r).Username
+	id, err := s.st.QueueOnly(ctx, a.ID, jobs.TypePVEMaintenance, map[string]string{api.ParamAction: act}, user)
+	if errors.Is(err, store.ErrExists) {
 		redirectFlash(w, r, "/cluster", "A maintenance job is already open on that node.")
 		return
 	}
-	user := sessionFrom(r).Username
-	id, err := s.st.QueueJob(ctx, a.ID, jobs.TypePVEMaintenance, map[string]string{api.ParamAction: act}, user)
 	if err != nil {
 		s.pageError(w, r, err)
 		return

@@ -169,7 +169,7 @@ func (s *Server) relupActive(ctx context.Context, agentID string) (bool, error) 
 
 // startRelupSnapshot starts the snapshot that must precede the upgrade.
 // refusal: why it cannot be taken (nothing was started).
-func (s *Server) startRelupSnapshot(ctx context.Context, a *store.Agent, desc string, now time.Time) (*store.Snapshot, string, error) {
+func (s *Server) startRelupSnapshot(ctx, asking context.Context, a *store.Agent, desc string, now time.Time) (*store.Snapshot, string, error) {
 	c, err := s.pveSettings(ctx)
 	if err != nil {
 		return nil, "", err
@@ -216,9 +216,9 @@ func (s *Server) startRelupSnapshot(ctx context.Context, a *store.Agent, desc st
 	if cl == nil {
 		return nil, "Proxmox is not set up (Settings → Proxmox)", nil
 	}
-	g, err := cl.Find(ctx, a.PVEVMID)
+	g, err := cl.Find(asking, a.PVEVMID)
 	if err == nil {
-		err = cl.LoadConfig(ctx, g)
+		err = cl.LoadConfig(asking, g)
 	}
 	if err != nil {
 		return nil, "cannot reach the guest in Proxmox: " + err.Error(), nil
@@ -226,18 +226,18 @@ func (s *Server) startRelupSnapshot(ctx context.Context, a *store.Agent, desc st
 	if g.Lock != "" {
 		return nil, "the guest is locked (" + g.Lock + "); try again later", nil
 	}
-	can, err := cl.CanSnapshot(ctx, g)
+	can, err := cl.CanSnapshot(asking, g)
 	if err != nil {
 		return nil, "cannot check snapshot support: " + err.Error(), nil
 	}
 	if !can {
 		return nil, "the guest's storage cannot take snapshots, and a release upgrade needs one; upgrade it by hand", nil
 	}
-	if snaps, err := cl.Snapshots(ctx, g); err == nil {
+	if snaps, err := cl.Snapshots(asking, g); err == nil {
 		taken = append(taken, snaps...)
 	}
 	name := pve.RelupSnapName(now.In(time.Local), taken)
-	upid, err := cl.Snapshot(ctx, g, name, desc)
+	upid, err := cl.Snapshot(asking, g, name, desc)
 	if err != nil {
 		return nil, "snapshot failed: " + err.Error(), nil
 	}
@@ -246,7 +246,7 @@ func (s *Server) startRelupSnapshot(ctx context.Context, a *store.Agent, desc st
 }
 
 // snapTask reads a snapshot's task, through the API or the node agent job.
-func (s *Server) snapTask(ctx context.Context, sn *store.Snapshot) (pve.Task, error) {
+func (s *Server) snapTask(ctx, asking context.Context, sn *store.Snapshot) (pve.Task, error) {
 	if strings.HasPrefix(sn.UPID, "job:") {
 		return s.snapJobStatus(ctx, sn)
 	}
@@ -257,12 +257,32 @@ func (s *Server) snapTask(ctx context.Context, sn *store.Snapshot) (pve.Task, er
 	if cl == nil {
 		return pve.Task{}, errors.New("Proxmox settings removed")
 	}
-	return cl.TaskStatus(ctx, sn.UPID)
+	return cl.TaskStatus(asking, sn.UPID)
 }
 
-// RelupOnce moves release upgrades on (the job sweeper calls it every
-// minute; tests call it directly).
+func (s *Server) relupWorker(ctx context.Context) {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		s.safely("release upgrades", func() { s.RelupOnce(ctx, time.Now()) })
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// RelupOnce moves release upgrades on, and deletes the snapshots that are
+// past their time.
 func (s *Server) RelupOnce(ctx context.Context, now time.Time) {
+	s.followRelups(ctx, now)
+	if now.Sub(s.relupPrunedAt) >= relupPruneEvery && s.pruneRelups(ctx, now) {
+		s.relupPrunedAt = now
+	}
+}
+
+func (s *Server) followRelups(ctx context.Context, now time.Time) {
 	s.relupMu.Lock()
 	defer s.relupMu.Unlock()
 	open, err := s.st.OpenRelups(ctx)
@@ -270,18 +290,18 @@ func (s *Server) RelupOnce(ctx context.Context, now time.Time) {
 		s.log.Error("release upgrades", "err", err)
 		return
 	}
+	// If Proxmox hangs, the others are asked about in a minute: an admin
+	// may be waiting for the lock.
+	asking, cancel := context.WithTimeout(ctx, slowPass)
+	defer cancel()
 	for _, r := range open {
-		if err := s.followRelup(ctx, r, now); err != nil {
+		if err := s.followRelup(ctx, asking, r, now); err != nil {
 			s.log.Error("release upgrade", "id", r.ID, "err", err)
 		}
 	}
-	if now.Sub(s.relupPrunedAt) >= relupPruneEvery {
-		s.relupPrunedAt = now
-		s.pruneRelups(ctx, now)
-	}
 }
 
-func (s *Server) followRelup(ctx context.Context, r *store.Relup, now time.Time) error {
+func (s *Server) followRelup(ctx, asking context.Context, r *store.Relup, now time.Time) error {
 	a, err := s.st.GetAgent(ctx, r.AgentID)
 	if err != nil {
 		r.State, r.Detail, r.FinishedAt = store.RelupFailed, "host no longer exists", now
@@ -293,7 +313,7 @@ func (s *Server) followRelup(ctx context.Context, r *store.Relup, now time.Time)
 		if err != nil {
 			return err
 		}
-		t, err := s.snapTask(ctx, sn)
+		t, err := s.snapTask(ctx, asking, sn)
 		late := now.Sub(sn.CreatedAt) > snapTimeout
 		if err != nil || t.Running {
 			if !late {
@@ -383,19 +403,24 @@ func (s *Server) finishRelup(ctx context.Context, r *store.Relup, a *store.Agent
 
 // pruneRelups deletes release-upgrade snapshots past their retention: the
 // configured days after a finished upgrade, or after an admin cleared a
-// failed one.
-func (s *Server) pruneRelups(ctx context.Context, now time.Time) {
+// failed one. It reports whether it got through them all; it stops after a
+// few minutes, as the upgrades that are going on wait for it.
+func (s *Server) pruneRelups(ctx context.Context, now time.Time) bool {
 	c, err := s.pveSettings(ctx)
 	if err != nil {
-		return
+		return true
 	}
 	keep := time.Duration(c.RelupRetentionDays) * 24 * time.Hour
 	rs, err := s.st.FinishedRelups(ctx)
 	if err != nil {
 		s.log.Warn("release upgrade retention", "err", err)
-		return
+		return true
 	}
+	began := time.Now()
 	for _, r := range rs {
+		if time.Since(began) > 3*time.Minute {
+			return false
+		}
 		base := r.FinishedAt
 		if r.State == store.RelupFailed {
 			if r.RecoveredAt.IsZero() {
@@ -416,6 +441,7 @@ func (s *Server) pruneRelups(ctx context.Context, now time.Time) {
 		}
 		s.deleteRelupSnapshot(ctx, c, a, sn, now)
 	}
+	return true
 }
 
 func (s *Server) deleteRelupSnapshot(ctx context.Context, c *pveSettings, a *store.Agent, sn *store.Snapshot, now time.Time) {

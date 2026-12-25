@@ -55,3 +55,41 @@ func TestReleaseKeys(t *testing.T) {
 		}
 	}
 }
+
+// TestBounds: values that would lock everyone out or delete too much.
+func TestBounds(t *testing.T) {
+	dir := t.TempDir()
+	for y, ok := range map[string]bool{
+		"":                          true,
+		"history_days: 7\n":         true,
+		"history_days: 6\n":         false,
+		"history_days: -1\n":        false,
+		"audit_days: 0\n":           true,
+		"audit_days: 30\n":          true,
+		"audit_days: 29\n":          false,
+		"session_lifetime: 5m\n":    true,
+		"session_lifetime: 1m\n":    false,
+		"session_lifetime: 2160h\n": true,
+		"session_lifetime: 2161h\n": false,
+	} {
+		p := filepath.Join(dir, "server.yaml")
+		if err := os.WriteFile(p, []byte("data_dir: "+dir+"\n"+y), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := Load(p)
+		if (err == nil) != ok {
+			t.Errorf("%q: %v", y, err)
+		}
+		if y == "" && (c.HistoryDays != 90 || c.AuditDays != 365) {
+			t.Errorf("defaults: %d and %d days", c.HistoryDays, c.AuditDays)
+		}
+	}
+}
+
+// TestMissingFile: a wrong path must not lead to the defaults, which are the
+// installed server's.
+func TestMissingFile(t *testing.T) {
+	if c, err := Load(filepath.Join(t.TempDir(), "server.yaml")); err == nil {
+		t.Errorf("a file that isn't there was accepted, with data in %s", c.DataDir)
+	}
+}

@@ -6,9 +6,10 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/sentinel-communications/minirmm-open/internal/agent/command"
 )
 
 // systemReboot restarts Windows in 30 seconds, with a notice for anyone
@@ -20,9 +21,9 @@ func systemReboot(ctx context.Context) error {
 		root = `C:\Windows`
 	}
 	exe := filepath.Join(root, "System32", "shutdown.exe")
-	out, err := exec.CommandContext(ctx, exe, "/r", "/t", "30", "/d", "p:0:0",
+	out, err := command.New(ctx, exe, "/r", "/t", "30", "/d", "p:0:0",
 		"/c", "MiniRMM: restart requested from the dashboard").CombinedOutput()
-	if err != nil {
+	if err = command.OK(err); err != nil {
 		return errors.New(strings.TrimSpace(string(out)) + " (" + err.Error() + ")")
 	}
 	return nil

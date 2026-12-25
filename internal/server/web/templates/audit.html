@@ -22,7 +22,7 @@
 <tbody>
 {{range .Audit}}
 <tr><td>{{date .At}}</td><td>{{$actor := .Actor}}{{if and (gt (len $actor) 6) (eq (slice $actor 0 6) "agent:")}}{{$id := slice $actor 6}}{{with index $.Names $id}}<a href="/hosts/{{$id}}">{{.}}</a> <span class="muted">(agent)</span>{{else}}{{$actor}}{{end}}{{else}}{{$actor}}{{end}}</td><td>{{.Action}}</td>
-<td class="mono">{{if .Target}}<a href="/hosts/{{.Target}}">{{.Target}}</a>{{end}}</td>
+<td class="mono">{{$t := .Target}}{{with index $.Names $t}}<a href="/hosts/{{$t}}">{{.}}</a>{{else}}{{$t}}{{end}}</td>
 <td class="mono">{{.Detail}}</td><td class="mono">{{.IP}}</td></tr>
 {{end}}
 </tbody>

@@ -1,6 +1,7 @@
 package vulns
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/sentinel-communications/minirmm-open/internal/debver"
@@ -61,58 +62,89 @@ func Codename(osID, version string) string {
 // UbuntuRelease reports whether a codename is an Ubuntu one.
 func UbuntuRelease(c string) bool { return c == "jammy" || c == "noble" || c == "resolute" }
 
-type installed struct {
-	host    string
+// group is every host with the same version of one source package. Hosts of
+// a fleet are much alike: comparing and keeping matches per group instead
+// of per host makes the check of a thousand hosts cost little more than
+// that of ten.
+type group struct {
+	source  string
 	version string // the oldest installed; for a kernel, the running one
 	newest  string // kernels: the newest installed
+	hosts   []int32
+	hits    []hit
+}
+
+type hit struct{ cve, fixed, state string }
+
+type groupKey struct {
+	kernel                           bool
+	release, source, version, newest string
 }
 
 // Matcher compares entries with the hosts' packages.
 type Matcher struct {
-	pkgs, kernels map[[2]string][]installed // by release and source
-	Matches       []Match
-	seen          map[[3]string]bool
+	ids           []string // the hosts
+	of            [][]*group
+	groups        map[groupKey]*group
+	pkgs, kernels map[[2]string][]*group // by release and source
 }
 
-// NewMatcher indexes the hosts' packages.
-func NewMatcher(hosts []Host) *Matcher {
-	m := &Matcher{pkgs: map[[2]string][]installed{}, kernels: map[[2]string][]installed{}, seen: map[[3]string]bool{}}
-	for _, h := range hosts {
-		oldest, newestK := map[string]string{}, map[string]string{}
-		runSource, runVersion := "", ""
-		for _, p := range h.Packages {
-			src, ver := p.Source, p.SourceVersion
-			if src == "" {
-				src = p.Name
-			}
-			if ver == "" {
-				ver = p.Version
-			}
-			if name, ok := strings.CutPrefix(p.Name, "linux-image-"); ok {
-				src = kernelSource(src)
-				// The signed images' source has its own numbers.
-				if v, ok := newestK[src]; !ok || debver.Compare(p.Version, v) > 0 {
-					newestK[src] = p.Version
-				}
-				if strings.TrimPrefix(name, "unsigned-") == h.Kernel {
-					runSource, runVersion = src, p.Version
-				}
-				continue
-			}
-			if v, ok := oldest[src]; !ok || debver.Compare(ver, v) < 0 {
-				oldest[src] = ver
-			}
+// NewMatcher returns a matcher without hosts.
+func NewMatcher() *Matcher {
+	return &Matcher{groups: map[groupKey]*group{}, pkgs: map[[2]string][]*group{}, kernels: map[[2]string][]*group{}}
+}
+
+func (m *Matcher) join(k groupKey) {
+	g := m.groups[k]
+	if g == nil {
+		g = &group{source: k.source, version: k.version, newest: k.newest}
+		m.groups[k] = g
+		idx := m.pkgs
+		if k.kernel {
+			idx = m.kernels
 		}
-		for src, v := range oldest {
-			k := [2]string{h.Release, src}
-			m.pkgs[k] = append(m.pkgs[k], installed{host: h.ID, version: v})
+		at := [2]string{k.release, k.source}
+		idx[at] = append(idx[at], g)
+	}
+	host := len(m.ids) - 1
+	g.hosts = append(g.hosts, int32(host))
+	m.of[host] = append(m.of[host], g)
+}
+
+// AddHost adds a host with its packages.
+func (m *Matcher) AddHost(h Host) {
+	m.ids, m.of = append(m.ids, h.ID), append(m.of, nil)
+	oldest, newestK := map[string]string{}, map[string]string{}
+	runSource, runVersion := "", ""
+	for _, p := range h.Packages {
+		src, ver := p.Source, p.SourceVersion
+		if src == "" {
+			src = p.Name
 		}
-		if runSource != "" && !h.Container {
-			k := [2]string{h.Release, runSource}
-			m.kernels[k] = append(m.kernels[k], installed{host: h.ID, version: runVersion, newest: newestK[runSource]})
+		if ver == "" {
+			ver = p.Version
+		}
+		if name, ok := strings.CutPrefix(p.Name, "linux-image-"); ok {
+			src = kernelSource(src)
+			// The signed images' source has its own numbers.
+			if v, ok := newestK[src]; !ok || debver.Compare(p.Version, v) > 0 {
+				newestK[src] = p.Version
+			}
+			if strings.TrimPrefix(name, "unsigned-") == h.Kernel {
+				runSource, runVersion = src, p.Version
+			}
+			continue
+		}
+		if v, ok := oldest[src]; !ok || debver.Compare(ver, v) < 0 {
+			oldest[src] = ver
 		}
 	}
-	return m
+	for src, v := range oldest {
+		m.join(groupKey{release: h.Release, source: src, version: v})
+	}
+	if runSource != "" && !h.Container {
+		m.join(groupKey{kernel: true, release: h.Release, source: runSource, version: runVersion, newest: newestK[runSource]})
+	}
 }
 
 // kernelSource is the kernel's own source package: Debian's
@@ -136,38 +168,120 @@ func (m *Matcher) Add(e Entry) bool {
 		idx = m.kernels
 	}
 	found := false
-	for _, p := range idx[[2]string{e.Release, e.Source}] {
-		if e.Fixed != "" && debver.Compare(p.version, e.Fixed) >= 0 {
+	for _, g := range idx[[2]string{e.Release, e.Source}] {
+		if e.Fixed != "" && debver.Compare(g.version, e.Fixed) >= 0 {
 			continue
 		}
 		state := StateFix
 		switch {
 		case e.Fixed == "":
 			state = StateNone
-		case e.Kernel && debver.Compare(p.newest, e.Fixed) >= 0:
+		case e.Kernel && debver.Compare(g.newest, e.Fixed) >= 0:
 			state = StateRestart
 		case e.Pro:
 			state = StatePro
 		}
 		found = true
-		k := [3]string{p.host, e.CVE, e.Source}
-		if m.seen[k] {
-			continue
+		if !slices.ContainsFunc(g.hits, func(h hit) bool { return h.cve == e.CVE }) {
+			g.hits = append(g.hits, hit{cve: e.CVE, fixed: e.Fixed, state: state})
 		}
-		m.seen[k] = true
-		m.Matches = append(m.Matches, Match{Host: p.host, CVE: e.CVE, Source: e.Source, Version: p.version, Fixed: e.Fixed, State: state})
 	}
 	return found
 }
 
-// KernelCovered reports whether the feeds cover a host's running kernel.
-func (m *Matcher) KernelCovered(h Host) bool {
-	for k, l := range m.kernels {
-		for _, p := range l {
-			if k[0] == h.Release && p.host == h.ID {
-				return true
+// Found calls f with every host and what was found on it.
+func (m *Matcher) Found(f func(host string, found []Match) error) error {
+	var out []Match
+	for i, id := range m.ids {
+		out = out[:0]
+		for _, g := range m.of[i] {
+			for _, h := range g.hits {
+				out = append(out, Match{Host: id, CVE: h.cve, Source: g.source, Version: g.version, Fixed: h.fixed, State: h.state})
 			}
 		}
+		if err := f(id, out); err != nil {
+			return err
+		}
 	}
-	return false
+	return nil
+}
+
+// Spread says where a CVE was found: in which source packages, and on how
+// many hosts, by state. A host counts once per state.
+type Spread struct {
+	Sources                 []string // sorted
+	Hosts, Todo             int      // Todo: something can be done
+	Fix, Restart, Pro, None int
+}
+
+// Spreads returns every CVE found.
+func (m *Matcher) Spreads() map[string]Spread {
+	type at struct {
+		g     *group
+		state string
+	}
+	where := map[string][]at{}
+	for _, g := range m.groups {
+		for _, h := range g.hits {
+			where[h.cve] = append(where[h.cve], at{g, h.state})
+		}
+	}
+	out := make(map[string]Spread, len(where))
+	states := make([]States, len(m.ids))
+	var touched []int32
+	for cve, l := range where {
+		var s Spread
+		for _, x := range l {
+			if !slices.Contains(s.Sources, x.g.source) {
+				s.Sources = append(s.Sources, x.g.source)
+			}
+			for _, h := range x.g.hosts {
+				if states[h] == 0 {
+					touched = append(touched, h)
+				}
+				states[h] |= StateOf(x.state)
+			}
+		}
+		slices.Sort(s.Sources)
+		for _, h := range touched {
+			s.Count(states[h], 1)
+			states[h] = 0
+		}
+		touched = touched[:0]
+		out[cve] = s
+	}
+	return out
+}
+
+// States are the states a CVE has on one host: more than one when it is in
+// several packages.
+type States uint8
+
+// StateOf is the set with one state.
+func StateOf(state string) States {
+	switch state {
+	case StateFix:
+		return 1
+	case StateRestart:
+		return 2
+	case StatePro:
+		return 4
+	}
+	return 8
+}
+
+// Count adds n hosts with these states.
+func (s *Spread) Count(st States, n int) {
+	if st == 0 {
+		return
+	}
+	s.Hosts += n
+	if st&7 != 0 {
+		s.Todo += n
+	}
+	for i, p := range []*int{&s.Fix, &s.Restart, &s.Pro, &s.None} {
+		if st&(1<<i) != 0 {
+			*p += n
+		}
+	}
 }

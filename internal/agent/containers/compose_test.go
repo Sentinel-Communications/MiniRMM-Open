@@ -53,7 +53,22 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(404)
 }
 
-func (f *fakeDocker) run(_ context.Context, w io.Writer, dir string, args ...string) error {
+// runToEnd: only what replaces containers must not be cut off.
+func (f *fakeDocker) runToEnd(ctx context.Context, w io.Writer, dir string, args ...string) error {
+	if !slices.Contains(args, "up") {
+		return errors.New("only up runs to its end")
+	}
+	return f.docker(ctx, w, dir, args...)
+}
+
+func (f *fakeDocker) run(ctx context.Context, w io.Writer, dir string, args ...string) error {
+	if slices.Contains(args, "up") {
+		return errors.New("up can be cut off")
+	}
+	return f.docker(ctx, w, dir, args...)
+}
+
+func (f *fakeDocker) docker(_ context.Context, w io.Writer, dir string, args ...string) error {
 	f.calls = append(f.calls, strings.Join(args, " "))
 	cmd := ""
 	for _, c := range []string{"config", "pull", "up"} {
@@ -77,8 +92,8 @@ func (f *fakeDocker) run(_ context.Context, w io.Writer, dir string, args ...str
 
 func setup(t *testing.T) *fakeDocker {
 	t.Helper()
-	oldS, oldR, oldT := Sockets, Run, Settle
-	t.Cleanup(func() { Sockets, Run, Settle = oldS, oldR, oldT })
+	oldS, oldR, oldE, oldT := Sockets, Run, RunToEnd, Settle
+	t.Cleanup(func() { Sockets, Run, RunToEnd, Settle = oldS, oldR, oldE, oldT })
 	f := &fakeDocker{dir: t.TempDir(), image: map[string]string{"gluetun": "sha256:" + strings.Repeat("1", 64), "sonarr": "sha256:" + strings.Repeat("2", 64), "old": "sha256:" + strings.Repeat("3", 64)},
 		state: map[string]string{"gluetun": "running", "sonarr": "running", "old": "exited"}}
 	if err := os.WriteFile(filepath.Join(f.dir, "compose.yaml"), nil, 0o644); err != nil {
@@ -92,7 +107,7 @@ func setup(t *testing.T) *fakeDocker {
 	srv := &http.Server{Handler: f}
 	go srv.Serve(ln)
 	t.Cleanup(func() { srv.Close() })
-	Sockets, Run, Settle = []string{sock}, f.run, time.Millisecond
+	Sockets, Run, RunToEnd, Settle = []string{sock}, f.run, f.runToEnd, time.Millisecond
 	return f
 }
 
@@ -155,8 +170,8 @@ func TestUpdateRefuses(t *testing.T) {
 // A container that doesn't stay up after the update makes the job fail.
 func TestUpdateNotRunning(t *testing.T) {
 	f := setup(t)
-	run := Run
-	Run = func(ctx context.Context, w io.Writer, dir string, args ...string) error {
+	run := RunToEnd
+	RunToEnd = func(ctx context.Context, w io.Writer, dir string, args ...string) error {
 		if slices.Contains(args, "up") {
 			f.state["sonarr"] = "exited"
 		}

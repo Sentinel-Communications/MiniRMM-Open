@@ -1,9 +1,9 @@
 // Package store is MiniRMM's SQLite persistence layer.
 //
-// One database file, WAL mode, a busy timeout, foreign keys on, and a single
-// connection so every write is serialized (plenty for ~40 agents and avoids
-// SQLITE_BUSY between goroutines). Schema changes are numbered migrations
-// tracked in PRAGMA user_version and applied on open.
+// One database file, WAL mode, a busy timeout, foreign keys on, a single
+// connection that writes (so nobody gets SQLITE_BUSY from another goroutine)
+// and a few that read. Schema changes are numbered migrations tracked in
+// PRAGMA user_version and applied on open.
 package store
 
 import (
@@ -15,8 +15,6 @@ import (
 	"errors"
 	"fmt"
 	"time"
-
-	_ "modernc.org/sqlite"
 )
 
 // ErrNotFound is returned when a row does not exist.
@@ -24,43 +22,44 @@ var ErrNotFound = errors.New("store: not found")
 
 // Store wraps the database handle.
 type Store struct {
-	db *sql.DB
+	db   *handle
+	live *live
 }
 
 // Open opens (creating if needed) the database at path and applies migrations.
 func Open(path string) (*Store, error) {
-	dsn := "file:" + path +
-		"?_pragma=journal_mode(WAL)" +
-		"&_pragma=busy_timeout(10000)" +
-		"&_pragma=foreign_keys(1)" +
-		"&_pragma=synchronous(NORMAL)"
-	db, err := sql.Open("sqlite", dsn)
+	h, err := openHandle(path)
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
-	db.SetConnMaxLifetime(0)
-	s := &Store{db: db}
+	s := &Store{db: h, live: newLive()}
 	if err := s.migrate(context.Background()); err != nil {
-		db.Close()
+		h.Close()
 		return nil, err
 	}
 	return s, nil
 }
 
-// Close closes the database.
-func (s *Store) Close() error { return s.db.Close() }
+// Close writes what waits in memory and closes the database.
+func (s *Store) Close() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	return errors.Join(s.Flush(ctx, time.Time{}), s.db.Close())
+}
 
-// DB exposes the handle for tests and for backups (VACUUM INTO).
-func (s *Store) DB() *sql.DB { return s.db }
+// DB exposes the writing connection for tests and for backups (VACUUM INTO).
+func (s *Store) DB() *sql.DB { return s.db.write }
 
 func (s *Store) migrate(ctx context.Context) error {
 	var v int
 	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil {
 		return err
 	}
+	if v > len(migrations) {
+		return fmt.Errorf("store: a newer MiniRMM has converted this database (schema %d, this version knows %d): install that version again, or restore the backup from before the upgrade", v, len(migrations))
+	}
 	for i := v; i < len(migrations); i++ {
-		tx, err := s.db.BeginTx(ctx, nil)
+		tx, err := s.db.write.BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
@@ -82,7 +81,7 @@ func (s *Store) migrate(ctx context.Context) error {
 // SchemaVersion returns the applied migration count.
 func (s *Store) SchemaVersion() (int, error) {
 	var v int
-	err := s.db.QueryRow("PRAGMA user_version").Scan(&v)
+	err := s.db.QueryRowContext(context.Background(), "PRAGMA user_version").Scan(&v)
 	return v, err
 }
 

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sentinel-communications/minirmm-open/internal/agent/command"
 	"github.com/sentinel-communications/minirmm-open/internal/api"
 )
 
@@ -25,12 +26,12 @@ func System(ctx context.Context, args ...string) ([]byte, int, error) {
 	if err != nil {
 		return nil, 0, errNoSmartctl
 	}
-	out, err := exec.CommandContext(ctx, path, args...).Output()
+	out, err := command.New(ctx, path, args...).Output()
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
 		return out, ee.ExitCode(), nil
 	}
-	return out, 0, err
+	return out, 0, command.OK(err)
 }
 
 var errNoSmartctl = errors.New("smartctl is not installed (package smartmontools)")

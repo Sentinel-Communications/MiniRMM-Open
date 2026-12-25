@@ -122,6 +122,9 @@ func TestSavedScripts(t *testing.T) {
 		}
 	}
 	js, _ := ts.st.ScriptRunJobs(ctx, strings.TrimPrefix(path, "/scripts/runs/"))
+	for i := range js {
+		js[i], _ = ts.st.GetJob(ctx, js[i].ID) // lists have no output
+	}
 	if len(js) != 1 || js[0].Status != api.JobFailed || !strings.Contains(js[0].Output, "hi from hello") || !strings.Contains(js[0].Output, "exit code 3") {
 		t.Fatalf("job: %+v", js)
 	}

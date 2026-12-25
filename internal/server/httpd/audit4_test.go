@@ -42,7 +42,7 @@ func TestAdminChangesNeedCode(t *testing.T) {
 		{"/users/bob/delete", url.Values{}, func() bool { _, err := ts.st.GetUser(ctx, "bob"); return err != nil }},
 		{"/settings/tunnel", url.Values{"enabled": {"on"}, "url": {"https://rogue.example"}, "client_id": {"x"}, "client_secret": {"y"}},
 			func() bool { return count(t, ts, "settings WHERE key = 'tunnel'") > 0 }},
-		{"/hosts/" + id + "/transport", url.Values{"transport": {"tunnel"}}, func() bool { v, _ := ts.st.TransportOverride(ctx, id); return v != "" }},
+		{"/hosts/" + id + "/transport", url.Values{"transport": {"tunnel"}}, func() bool { a, err := ts.st.GetAgent(ctx, id); return err != nil || a.TransportWant != "" }},
 	}
 	for i, x := range forms {
 		for _, code := range []string{"", "000000"} {

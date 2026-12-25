@@ -128,8 +128,8 @@ func TestWindowsScan(t *testing.T) {
 	}
 }
 
-// TestWindowsJobLimits: patch and reboot jobs on Windows get longer before
-// the server marks them failed.
+// TestWindowsJobLimits: patch jobs, and reboots of Windows, get longer
+// before the server marks them failed.
 func TestWindowsJobLimits(t *testing.T) {
 	for _, c := range []struct {
 		os, typ string
@@ -138,7 +138,7 @@ func TestWindowsJobLimits(t *testing.T) {
 		{"windows", "patch", 4 * time.Hour},
 		{"windows", "reboot", 45 * time.Minute},
 		{"windows", "scan", 15 * time.Minute},
-		{"debian", "patch", time.Hour},
+		{"debian", "patch", 4 * time.Hour},
 		{"debian", "reboot", 15 * time.Minute},
 		{"debian", "something-else", time.Hour},
 	} {

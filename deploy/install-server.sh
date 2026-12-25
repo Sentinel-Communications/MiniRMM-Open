@@ -495,12 +495,17 @@ as_minirmm() { (cd / && sys runuser -u minirmm -- "$BIN" "$@" -config /etc/minir
 
 port_of() { sed -n "s/^$1: *\"*[^:\"]*:\([0-9][0-9]*\)\"* *$/\1/p" "$CONF" | head -n 1; }
 
-# answers PORT: wait up to a minute for the dashboard to answer.
+# answers PORT: wait for the dashboard to answer. The first start of a new
+# version may have to convert a large database, so up to 15 minutes, but not
+# for a server that keeps stopping.
 answers() {
 	[ -z "$R" ] || return 0
 	i=0
-	while [ $i -lt 60 ]; do
+	while [ $i -lt 900 ]; do
 		curl -fsk -o /dev/null "https://127.0.0.1:$1/login" && return 0
+		n=$(systemctl show -p NRestarts --value minirmm-server 2>/dev/null || true)
+		[ "${n:-0}" -lt 3 ] || return 1
+		[ $i -ne 30 ] || say "Still waiting: the server may be converting its database"
 		i=$((i + 1))
 		sleep 1
 	done

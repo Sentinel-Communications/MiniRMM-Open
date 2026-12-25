@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"strings"
 	"time"
 )
 
@@ -28,15 +27,46 @@ var ErrUserExists = errors.New("store: user already exists")
 
 // CreateUser adds an admin account with an already-hashed password.
 func (s *Store) CreateUser(ctx context.Context, username, passwordHash string) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?)`,
-		username, passwordHash, time.Now().Unix())
-	if err != nil && strings.Contains(err.Error(), "UNIQUE") {
-		return ErrUserExists
-	}
+	_, err := insertUser(ctx, s.db, username, passwordHash)
 	return err
 }
 
-func (s *Store) userID(ctx context.Context, tx *sql.Tx, username string) (int64, error) {
+// insertUser adds a user. Names that differ only in upper and lower case
+// count as the same: Admin next to admin would only fool people.
+func insertUser(ctx context.Context, db interface {
+	ExecContext(ctx context.Context, q string, args ...any) (sql.Result, error)
+}, username, passwordHash string) (int64, error) {
+	res, err := db.ExecContext(ctx, `INSERT INTO users (username, password_hash, created_at) SELECT ?1, ?2, ?3
+		WHERE NOT EXISTS (SELECT 1 FROM users WHERE username = ?1 COLLATE NOCASE)`, username, passwordHash, time.Now().Unix())
+	if err != nil {
+		return 0, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return 0, ErrUserExists
+	}
+	return res.LastInsertId()
+}
+
+// UserLike returns the user whose name differs from username at most in
+// upper and lower case; "" if there is none.
+func (s *Store) UserLike(ctx context.Context, username string) (string, error) {
+	var name string
+	err := s.db.QueryRowContext(ctx, `SELECT username FROM users WHERE username = ? COLLATE NOCASE LIMIT 1`, username).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return name, err
+}
+
+// LoggedInFrom reports whether a user has completed a login from this
+// address (in the audit log).
+func (s *Store) LoggedInFrom(ctx context.Context, username, ip string) (bool, error) {
+	var ok bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM audit WHERE actor = ? AND action = 'login' AND ip = ?)`, username, ip).Scan(&ok)
+	return ok, err
+}
+
+func (s *Store) userID(ctx context.Context, tx *dbTx, username string) (int64, error) {
 	var id int64
 	err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE username = ?`, username).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -47,7 +77,7 @@ func (s *Store) userID(ctx context.Context, tx *sql.Tx, username string) (int64,
 
 // SetPassword replaces a user's password hash and ends their sessions.
 func (s *Store) SetPassword(ctx context.Context, username, passwordHash string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx)
 	if err != nil {
 		return err
 	}
@@ -68,7 +98,7 @@ func (s *Store) SetPassword(ctx context.Context, username, passwordHash string) 
 // ResetUser sets a new password and clears TOTP, recovery codes and sessions:
 // the user sets up TOTP again on next login.
 func (s *Store) ResetUser(ctx context.Context, username, passwordHash string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx)
 	if err != nil {
 		return err
 	}
@@ -150,7 +180,7 @@ func (s *Store) CountUsers(ctx context.Context) (int, error) {
 
 // dropLinksByTx ends the unused setup links an admin made, when the account
 // is deleted or reset: they would let whoever made them back in.
-func dropLinksByTx(ctx context.Context, tx *sql.Tx, username string) error {
+func dropLinksByTx(ctx context.Context, tx *dbTx, username string) error {
 	_, err := tx.ExecContext(ctx, `DELETE FROM setup_links WHERE created_by = ? COLLATE NOCASE AND used_at IS NULL`, username)
 	return err
 }
@@ -160,7 +190,7 @@ var ErrLastUser = errors.New("store: cannot delete the last admin account")
 
 // DeleteUser removes an account (sessions and recovery codes cascade).
 func (s *Store) DeleteUser(ctx context.Context, username string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx)
 	if err != nil {
 		return err
 	}
@@ -193,7 +223,7 @@ func (s *Store) DeleteUser(ctx context.Context, username string) error {
 // EnableTOTP stores a sealed secret (confirmed by a code at step) and
 // replaces the recovery codes with the given hashes.
 func (s *Store) EnableTOTP(ctx context.Context, userID int64, sealed string, step int64, codeHashes []string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx)
 	if err != nil {
 		return err
 	}
@@ -223,7 +253,7 @@ func (s *Store) UseTOTPStep(ctx context.Context, userID, step int64) (bool, erro
 
 // ReplaceRecoveryCodes swaps in a new set of code hashes.
 func (s *Store) ReplaceRecoveryCodes(ctx context.Context, userID int64, codeHashes []string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx)
 	if err != nil {
 		return err
 	}
@@ -234,7 +264,7 @@ func (s *Store) ReplaceRecoveryCodes(ctx context.Context, userID int64, codeHash
 	return tx.Commit()
 }
 
-func replaceCodesTx(ctx context.Context, tx *sql.Tx, userID int64, hashes []string) error {
+func replaceCodesTx(ctx context.Context, tx *dbTx, userID int64, hashes []string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM recovery_codes WHERE user_id = ?`, userID); err != nil {
 		return err
 	}
@@ -363,7 +393,7 @@ type SetupLink struct {
 func (s *Store) CreateSetupLink(ctx context.Context, username, purpose, createdBy string, ttl time.Duration) (string, error) {
 	tok := NewSecret("mrs_")
 	now := time.Now()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -406,7 +436,7 @@ func (s *Store) GetSetupLink(ctx context.Context, tok string) (*SetupLink, error
 // It returns the user's ID. TOTP is set up afterwards, on the user's first
 // login.
 func (s *Store) CompleteSetupLink(ctx context.Context, tok, username, passwordHash string) (int64, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -453,14 +483,9 @@ func (s *Store) CompleteSetupLink(ctx context.Context, tok, username, passwordHa
 			return 0, err
 		}
 	} else {
-		res, err := tx.ExecContext(ctx, `INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?)`, username, passwordHash, now)
-		if err != nil {
-			if strings.Contains(err.Error(), "UNIQUE") {
-				return 0, ErrUserExists
-			}
+		if id, err = insertUser(ctx, tx, username, passwordHash); err != nil {
 			return 0, err
 		}
-		id, _ = res.LastInsertId()
 	}
 	return id, tx.Commit()
 }

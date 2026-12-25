@@ -21,9 +21,9 @@
   {{end}}
 </section>
 {{if .Recording}}
-<link rel="stylesheet" href="/static/vendor/xterm/xterm.css">
-<script src="/static/vendor/xterm/xterm.js" defer></script>
-<script src="/static/console.js" defer></script>
+<link rel="stylesheet" href="{{static "vendor/xterm/xterm.css"}}">
+<script src="{{static "vendor/xterm/xterm.js"}}" defer></script>
+<script src="{{static "console.js"}}" defer></script>
 <h2>Recording</h2>
 <p class="muted small">What the terminal showed, not what was typed. Every viewing and download is in the audit log.{{if .Cut}} <span class="warn">It reached its size limit, so the end is missing.</span>{{end}}</p>
 <div class="actions">

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sentinel-communications/minirmm-open/internal/agent/command"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/health"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/inventory"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/jobs"
@@ -75,7 +76,7 @@ func (a *Agent) scriptJob(ctx context.Context, job api.Job, out *jobs.Output) (s
 	cmd.WaitDelay = 10 * time.Second
 	a.log.Info("running saved script", "job", job.ID, "script", job.Params[api.ParamScriptName], "timeout", timeout)
 	start := time.Now()
-	err := cmd.Run()
+	err := command.OK(cmd.Run()) // what it left in the background doesn't make it a failure
 	took := time.Since(start).Round(100 * time.Millisecond)
 	var ee *exec.ExitError
 	switch {

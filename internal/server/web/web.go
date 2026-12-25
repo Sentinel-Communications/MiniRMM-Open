@@ -20,11 +20,16 @@ var files embed.FS
 // UI renders pages.
 type UI struct {
 	pages  map[string]*template.Template
-	static http.Handler
+	assets map[string]asset
 }
 
 // New parses every page together with the shared layout.
 func New() (*UI, error) {
+	assets, err := loadAssets()
+	if err != nil {
+		return nil, err
+	}
+	ui := &UI{pages: map[string]*template.Template{}, assets: assets}
 	funcs := template.FuncMap{
 		"ago":      Ago,
 		"until":    Until,
@@ -80,10 +85,10 @@ func New() (*UI, error) {
 			}
 			return v
 		},
-		"sub": func(a, b int64) int64 { return a - b },
-		"add": func(a, b int) int { return a + b },
+		"static": ui.staticURL,
+		"sub":    func(a, b int64) int64 { return a - b },
+		"add":    func(a, b int) int { return a + b },
 	}
-	ui := &UI{pages: map[string]*template.Template{}}
 	names, err := fs.Glob(files, "templates/*.html")
 	if err != nil {
 		return nil, err
@@ -99,21 +104,11 @@ func New() (*UI, error) {
 		}
 		ui.pages[base] = t
 	}
-	sub, _ := fs.Sub(files, "static")
-	fsrv := http.StripPrefix("/static/", http.FileServer(http.FS(sub)))
-	// Files only: no directory listings.
-	ui.static = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/") {
-			http.NotFound(w, r)
-			return
-		}
-		fsrv.ServeHTTP(w, r)
-	})
 	return ui, nil
 }
 
 // Static serves /static/*.
-func (ui *UI) Static() http.Handler { return ui.static }
+func (ui *UI) Static() http.Handler { return http.HandlerFunc(ui.serveStatic) }
 
 // Render executes a page with the layout ("layout.html"), or only the named
 // block when block is not empty (for partial refreshes).

@@ -240,7 +240,7 @@ func TestDevicePages(t *testing.T) {
 	// Two stretches with a gap between them: two lines.
 	for _, ago := range []time.Duration{10 * time.Hour, 10*time.Hour - 15*time.Minute, 5 * time.Hour, 5*time.Hour - 15*time.Minute} {
 		d, _ := e.ts.st.GetDevice(ctx, e.id)
-		if err := e.ts.st.SaveDeviceCheck(ctx, e.id, d.State, time.Now().Add(-ago), map[string]float64{"rtt": 2}); err != nil {
+		if err := e.ts.st.SaveDeviceCheck(ctx, e.id, d.State, false, time.Now().Add(-ago), map[string]float64{"rtt": 2}); err != nil {
 			t.Fatal(err)
 		}
 	}

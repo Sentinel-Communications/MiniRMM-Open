@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,6 +20,9 @@ import (
 )
 
 func redirectFlash(w http.ResponseWriter, r *http.Request, path, msg string) {
+	if short := api.Clip(msg, 2000); short != msg { // a long list of hosts: it travels in the address
+		msg = short + "…"
+	}
 	sep := "?"
 	if strings.Contains(path, "?") {
 		sep = "&"
@@ -346,7 +350,7 @@ func (s *Server) handleHostGroup(w http.ResponseWriter, r *http.Request) {
 type approvalRow struct {
 	A        *store.Agent
 	Scan     *store.Scan
-	Packages []store.Package
+	Packages []store.Package // only of the rows that are shown
 	Hash     string
 	Decision *store.Approval
 	Status   string // needs-approval, changed, needs-reapproval, approved, rejected
@@ -357,7 +361,8 @@ type approvalGroup struct {
 	G      store.Group
 	Mode   string
 	Rows   []approvalRow
-	Review int // rows needing a decision
+	N      int // rows on all pages
+	Review int // rows needing a decision, on all pages
 }
 
 // approvalStatus compares a host's latest decision with its current scan.
@@ -428,7 +433,7 @@ func (s *Server) approvalGroups(r *http.Request) ([]approvalGroup, error) {
 			if err != nil {
 				return nil, err
 			}
-			row := approvalRow{A: a, Scan: sc, Packages: pkgs, Hash: store.PackagesHash(pkgs), Decision: decs[a.ID]}
+			row := approvalRow{A: a, Scan: sc, Hash: store.PackagesHash(pkgs), Decision: decs[a.ID]}
 			for _, pk := range pkgs {
 				switch {
 				case pk.Channel == api.ChannelDefinitions:
@@ -459,6 +464,7 @@ func (s *Server) approvalGroups(r *http.Request) ([]approvalGroup, error) {
 			ag.Rows = append(ag.Rows, row)
 		}
 		sort.SliceStable(ag.Rows, func(i, j int) bool { return statusOrder(ag.Rows[i].Status) < statusOrder(ag.Rows[j].Status) })
+		ag.N = len(ag.Rows)
 		out = append(out, ag)
 	}
 	return out, nil
@@ -474,12 +480,46 @@ func (s *Server) handleApprovals(w http.ResponseWriter, r *http.Request) {
 		s.pageError(w, r, err)
 		return
 	}
+	shown, err := s.approvalPage(r, groups)
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
 	pg := s.basePage(r, "approvals")
 	pg.Flash = r.URL.Query().Get("flash")
 	s.ui.Render(w, http.StatusOK, "approvals", "", struct {
 		page
 		Groups []approvalGroup
-	}{pg, groups})
+		Pager  pager
+	}{pg, groups, shown})
+}
+
+const approvalsPerPage = 100
+
+// approvalPage leaves in the groups only the rows of the page that is asked
+// for, and gets their packages.
+func (s *Server) approvalPage(r *http.Request, groups []approvalGroup) (pager, error) {
+	type at struct{ g, row int }
+	var all []at
+	for g := range groups {
+		for i := range groups[g].Rows {
+			all = append(all, at{g, i})
+		}
+	}
+	shown, p := pageOf(r, all, approvalsPerPage)
+	rows := make([][]approvalRow, len(groups))
+	for _, x := range shown {
+		row := groups[x.g].Rows[x.row]
+		var err error
+		if row.Packages, err = s.st.ListPackages(r.Context(), row.A.ID); err != nil {
+			return p, err
+		}
+		rows[x.g] = append(rows[x.g], row)
+	}
+	for g := range groups {
+		groups[g].Rows = rows[g]
+	}
+	return p, nil
 }
 
 // decide records an approval decision for one host against the package
@@ -630,6 +670,10 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		s.pageError(w, r, err)
 		return
 	}
+	if len(hosts) > hostsPerPage { // what needs a look comes first
+		slices.SortStableFunc(hosts, func(a, b *store.RunHost) int { return hostRank(a.State) - hostRank(b.State) })
+	}
+	shown, pages := pageOf(r, hosts, hostsPerPage)
 	pg := s.basePage(r, "runs")
 	pg.Flash = r.URL.Query().Get("flash")
 	var ro *store.Rolling
@@ -663,13 +707,29 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		page
 		R        *store.Run
 		Hosts    []*store.RunHost
+		Pager    pager
 		When     string
 		Rolling  *store.Rolling
 		Events   []store.RunEvent
 		StepName string
 		NodeName string
 		Rollout  *store.Rollout
-	}{pg, run, hosts, policy.Describe(run.Policy), ro, events, stepName, nodeName, rollout})
+	}{pg, run, shown, pages, policy.Describe(run.Policy), ro, events, stepName, nodeName, rollout})
+}
+
+// hostRank orders the hosts of a big run.
+func hostRank(state string) int {
+	switch state {
+	case store.HostFailed:
+		return 0
+	case store.HostNeedsReapproval, store.HostWaitingApproval:
+		return 1
+	case store.HostSnapshotting, store.HostPatching, store.HostRebooting:
+		return 2
+	case store.HostPending:
+		return 3
+	}
+	return 4
 }
 
 // handleRollingAction: POST /runs/{id}/continue and /runs/{id}/resume.
@@ -741,6 +801,16 @@ func (s *Server) handleStopRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := sessionFrom(r).Username
+	if err := s.st.StopRun(ctx, run.ID, user); err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	// The engine may be asking Proxmox for a snapshot of one of these hosts.
+	// It sees the stop when it has its answer, and ends the run itself.
+	idle := s.engineMu.TryLock()
+	if idle {
+		defer s.engineMu.Unlock()
+	}
 	busy := 0
 	for _, h := range hosts {
 		switch h.State {
@@ -754,14 +824,16 @@ func (s *Server) handleStopRun(w http.ResponseWriter, r *http.Request) {
 			busy++
 		}
 	}
-	if busy == 0 {
+	if busy == 0 && idle {
 		_ = s.st.FinishRun(ctx, run.ID, store.RunStopped, stoppedBy+user)
-	} else {
+	} else if busy > 0 {
 		_ = s.st.SetRunSummary(ctx, run.ID, fmt.Sprintf("%s%s; %d host%s still finishing", stoppedBy, user, busy, plural(busy)))
 	}
 	_ = s.st.Audit(ctx, user, "run.stop", "", "run="+run.ID, remoteIP(r))
 	msg := "Run stopped."
-	if busy > 0 {
+	if busy == 0 && !idle {
+		msg = "Run stopping: no new hosts start."
+	} else if busy > 0 {
 		msg = fmt.Sprintf("Run stopping: no new hosts start; %d already patching or rebooting finish first.", busy)
 	}
 	redirectFlash(w, r, "/runs/"+run.ID, msg)

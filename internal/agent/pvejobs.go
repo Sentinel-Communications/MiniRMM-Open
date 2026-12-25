@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sentinel-communications/minirmm-open/internal/agent/jobs"
@@ -47,12 +48,28 @@ func (a *Agent) registerPVE(r *jobs.Runner) {
 	r.Register(jobs.TypePVESnapshot, 35*time.Minute, a.pveSnapshotJob)
 }
 
+// pveRetries and pveRetryWait: how often, and how long after, something
+// that Proxmox did not answer is asked again before a job gives up.
+const (
+	pveRetries   = 3
+	pveRetryWait = 15 * time.Second
+)
+
 // pvePrecheckJob reads the cluster's state and returns it at the end of
 // the output, after api.PVEFactsMarker, for the server to check.
-// scope=health skips the guest configs.
+// scope=health skips the guest configs; the server repeats that one itself.
 func (a *Agent) pvePrecheckJob(ctx context.Context, job api.Job, out *jobs.Output) (string, string) {
 	full := job.Params[api.ParamScope] != "health"
 	f := pvenode.Collect(ctx, *a.pve, full)
+	for try := 1; full && try < pveRetries && incomplete(f); try++ {
+		// The server stops the run on incomplete facts: a hiccup should
+		// not cost a night's window.
+		out.Printf("the facts are not complete (%s); reading them again", strings.Join(append(f.Errors, unknownGuests(f)...), "; "))
+		if a.pve.Sleep(ctx, pveRetryWait) != nil {
+			break
+		}
+		f = pvenode.Collect(ctx, *a.pve, full)
+	}
 	b, err := json.Marshal(f)
 	if err != nil {
 		return api.JobFailed, err.Error()
@@ -66,6 +83,39 @@ func (a *Agent) pvePrecheckJob(ctx context.Context, job api.Job, out *jobs.Outpu
 		status = api.JobFailed
 	}
 	return status, fmt.Sprintf("node %s, cluster %q, %d nodes, %d guests\n%s%s", f.Node, f.Cluster, len(f.Nodes), len(f.Guests), api.PVEFactsMarker, b)
+}
+
+func incomplete(f *api.PVEFacts) bool { return len(f.Errors) > 0 || len(unknownGuests(f)) > 0 }
+
+// unknownGuests lists this node's guests of which Proxmox can't say whether
+// they run.
+func unknownGuests(f *api.PVEFacts) []string {
+	var out []string
+	for _, g := range f.Guests {
+		if g.Node == f.Node && !g.Template && g.Status != "running" && g.Status != "stopped" {
+			out = append(out, fmt.Sprintf("guest %d: status %q", g.VMID, g.Status))
+		}
+	}
+	return out
+}
+
+// pveGuestsLeft says why this node must not be rebooted now: guests still
+// run on it, or that can't be told. The server planned the evacuation from
+// facts that are minutes (in guided mode hours) old by now. On a node
+// outside any cluster the guests stop with the reboot; the admin confirmed
+// that in the policy.
+func (a *Agent) pveGuestsLeft(ctx context.Context) string {
+	for try := 1; ; try++ {
+		clustered, guests, err := a.pve.RunningGuests(ctx)
+		switch {
+		case err == nil && (!clustered || len(guests) == 0):
+			return ""
+		case err == nil:
+			return fmt.Sprintf("still running on this node: %s. Move or stop them, then resume the run", strings.Join(guests, ", "))
+		case try == pveRetries || a.pve.Sleep(ctx, pveRetryWait) != nil:
+			return "could not check that no guest runs on this node: " + err.Error()
+		}
+	}
 }
 
 func (a *Agent) pveNode(ctx context.Context) string {

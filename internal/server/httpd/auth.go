@@ -157,23 +157,44 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		p.Error = msg
 		s.ui.Render(w, http.StatusUnauthorized, "login", "", loginData{p, false, next})
 	}
-	if !s.loginLimit.Allow(ip) {
+	if !s.loginLimit.Allow(addressKey(r)) {
 		fail("Too many login attempts. Wait a minute and try again.")
 		return
 	}
 	username := printable(strings.TrimSpace(r.PostFormValue("username")), 64) // it goes into the logs
 	password := r.PostFormValue("password")
+	// Guesses at one user from many addresses. Someone who guesses must not
+	// lock the admin out: an address the user logged in from may go on.
+	g := take(budget{s.loginUser, strings.ToLower(username)})
+	if g == nil {
+		if known, err := s.st.LoggedInFrom(ctx, username, ip); err != nil || !known {
+			s.log.Warn("login refused: too many wrong passwords for this user", "user", username, "ip", ip)
+			fail("Too many failed logins for this user. Try again in an hour, or from an address you logged in from before.")
+			return
+		}
+		g = &guess{}
+	}
+	defer g.done()
 	u, err := s.st.GetUser(ctx, username)
 	if err != nil {
-		auth.CheckDummy(password)
+		if auth.CheckDummy(password) != nil {
+			fail(busyLogin)
+			return
+		}
+		g.wrong = true
 		s.log.Warn("login failed", "user", username, "ip", ip)
-		_ = s.st.Audit(ctx, username, "login.fail", "", "step=password", ip)
+		s.auditStranger(ctx, username, "login.fail", "step=password", ip)
 		fail("Wrong username or password.")
 		return
 	}
-	if ok, err := auth.CheckPassword(u.PasswordHash, password); err != nil || !ok {
+	switch ok, err := auth.CheckPassword(u.PasswordHash, password); {
+	case errors.Is(err, auth.ErrBusy):
+		fail(busyLogin)
+		return
+	case err != nil || !ok:
+		g.wrong = true
 		s.log.Warn("login failed", "user", username, "ip", ip)
-		_ = s.st.Audit(ctx, u.Username, "login.fail", "", "step=password", ip)
+		s.auditStranger(ctx, u.Username, "login.fail", "step=password", ip)
 		fail("Wrong username or password.")
 		return
 	}
@@ -186,6 +207,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	s.setSessionCookie(w, id, pendingTTL)
 	http.Redirect(w, r, "/login/totp?next="+url.QueryEscape(safeNext(next)), http.StatusSeeOther)
 }
+
+const busyLogin = "The server is busy with other logins. Try again in a moment."
 
 // --- TOTP step ---
 
@@ -248,29 +271,24 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, method stri
 	return true
 }
 
-// mfaBlocked reports whether a user or address has too many recent TOTP
-// failures. Limits are per user as well as per IP, so spreading guesses over
-// addresses does not help.
-func (s *Server) mfaBlocked(r *http.Request, user string) bool {
-	return s.mfaUserMin.Blocked(user) || s.mfaUserHour.Blocked(user) || s.mfaIP.Blocked(remoteIP(r))
-}
-
+// mfaFailed notes a wrong code that used up the user's budget for the hour.
 func (s *Server) mfaFailed(r *http.Request, user string) {
-	s.mfaUserMin.Fail(user)
-	s.mfaUserHour.Fail(user)
-	s.mfaIP.Fail(remoteIP(r))
 	if s.mfaUserHour.Blocked(user) {
 		s.log.Warn("TOTP locked for an hour after repeated failures: someone may have this user's password", "user", user, "ip", remoteIP(r))
 		_ = s.st.Audit(r.Context(), user, "login.totp-locked", "", "", remoteIP(r))
 	}
 }
 
-func (s *Server) mfaAllowed(w http.ResponseWriter, r *http.Request) bool {
-	if s.mfaBlocked(r, sessionFrom(r).Username) {
+// mfaTake counts a code of the login; nil (and the answer is given) when
+// there were too many. Limits are per user as well as per address, so
+// spreading guesses over addresses does not help.
+func (s *Server) mfaTake(w http.ResponseWriter, r *http.Request) *guess {
+	user := sessionFrom(r).Username
+	g := take(budget{s.mfaUserMin, user}, budget{s.mfaUserHour, user}, budget{s.mfaIP, addressKey(r)})
+	if g == nil {
 		s.totpPage(w, r, http.StatusTooManyRequests, "Too many wrong codes. Wait and try again later.")
-		return false
 	}
-	return true
+	return g
 }
 
 func (s *Server) handleTOTP(w http.ResponseWriter, r *http.Request) {
@@ -280,9 +298,11 @@ func (s *Server) handleTOTP(w http.ResponseWriter, r *http.Request) {
 		s.totpPage(w, r, http.StatusBadRequest, "Set up your authenticator first.")
 		return
 	}
-	if !s.mfaAllowed(w, r) {
+	g := s.mfaTake(w, r)
+	if g == nil {
 		return
 	}
+	defer g.done()
 	u, err := s.st.GetUserByID(ctx, si.UserID)
 	if err != nil {
 		s.pageError(w, r, err)
@@ -317,6 +337,7 @@ func (s *Server) handleTOTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if method == "" {
+		g.wrong = true
 		s.log.Warn("login failed", "user", u.Username, "ip", remoteIP(r), "step", "totp")
 		_ = s.st.Audit(ctx, u.Username, "login.fail", "", "step=totp", remoteIP(r))
 		s.mfaFailed(r, u.Username)
@@ -348,9 +369,11 @@ func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
 		s.totpPage(w, r, http.StatusBadRequest, "TOTP is already set up.")
 		return
 	}
-	if !s.mfaAllowed(w, r) {
+	g := s.mfaTake(w, r)
+	if g == nil {
 		return
 	}
+	defer g.done()
 	secret, err := s.box.Open(r.PostFormValue("setup"), fmt.Sprintf("%s%d", totpSetupAAD, si.UserID))
 	if err != nil {
 		s.totpPage(w, r, http.StatusBadRequest, "The setup form expired. Scan the new code below.")
@@ -358,6 +381,7 @@ func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	step, ok := auth.VerifyTOTP(secret, r.PostFormValue("code"), time.Now(), 0)
 	if !ok {
+		g.wrong = true
 		s.mfaFailed(r, si.Username)
 		s.totpPage(w, r, http.StatusUnauthorized, "That code did not match. Check the time on your phone and scan the new code below.")
 		return
@@ -428,7 +452,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	ip := remoteIP(r)
 	tok := r.PathValue("token")
 	// Setup tokens are 256-bit secrets; this only bounds password hashing.
-	if !s.setupLimit.Allow(ip) {
+	if !s.setupLimit.Allow(addressKey(r)) {
 		http.Error(w, "too many attempts; wait a minute", http.StatusTooManyRequests)
 		return
 	}
@@ -517,16 +541,29 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	si := sessionFrom(r)
 	ctx := r.Context()
-	if !s.loginLimit.Allow(remoteIP(r)) {
+	if !s.loginLimit.Allow(addressKey(r)) {
 		s.accountPage(w, r, http.StatusTooManyRequests, "", "Too many attempts. Wait a minute.", nil)
 		return
 	}
+	// A stolen session must not find out the password.
+	g := s.sessionTake(r)
+	if g == nil {
+		s.accountPage(w, r, http.StatusTooManyRequests, "", "Too many wrong passwords or codes in this session. Wait, or log out and in again.", nil)
+		return
+	}
+	defer g.done()
 	u, err := s.st.GetUserByID(ctx, si.UserID)
 	if err != nil {
 		s.pageError(w, r, err)
 		return
 	}
-	if ok, _ := auth.CheckPassword(u.PasswordHash, r.PostFormValue("current")); !ok {
+	switch ok, err := auth.CheckPassword(u.PasswordHash, r.PostFormValue("current")); {
+	case errors.Is(err, auth.ErrBusy):
+		s.accountPage(w, r, http.StatusServiceUnavailable, "", busyLogin, nil)
+		return
+	case !ok:
+		g.wrong = true
+		s.sessionFailed(r)
 		s.accountPage(w, r, http.StatusUnauthorized, "", "Current password is wrong.", nil)
 		return
 	}
@@ -625,12 +662,19 @@ func (s *Server) handleCreateSetupLink(w http.ResponseWriter, r *http.Request) {
 	}
 	_, err := s.st.GetUser(ctx, username)
 	exists := err == nil
+	twin, terr := s.st.UserLike(ctx, username)
 	switch {
 	case err != nil && !errors.Is(err, store.ErrNotFound):
 		s.pageError(w, r, err)
 		return
+	case terr != nil:
+		s.pageError(w, r, terr)
+		return
 	case kind == store.SetupNewUser && exists:
 		fail("That user already exists. Use Reset instead.")
+		return
+	case kind == store.SetupNewUser && twin != "":
+		fail("The user " + twin + " already exists, and names that differ only in upper and lower case get mixed up.")
 		return
 	case kind == store.SetupReset && !exists:
 		fail("No such user.")

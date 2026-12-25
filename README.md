@@ -67,13 +67,13 @@ MiniRMM is a self-hosted tool for monitoring and patching the machines in a smal
 **Security**
 - TOTP for every admin, with recovery codes. One-time setup links, CSRF protection, a strict content security policy and an audit log with CSV export.
 - Secrets encrypted at rest. Encrypted backups (age format) on a nightly timer.
-- Three security audits so far, the latest before the public release: [docs/security-audit.md](docs/security-audit.md).
+- Regular security audits of the whole code, each with its report: [docs/security-audit.md](docs/security-audit.md).
 
 The dashboard works on phones and tablets.
 
 ## Quick start
 
-The server runs on Debian 12 or 13, or Ubuntu 24.04 or 26.04, on amd64 or arm64. A small container is enough: 1 CPU, 512 MB of memory.
+The server runs on Debian 12 or 13, or Ubuntu 24.04 or 26.04, on amd64 or arm64. A small container is enough: 1 CPU and 512 MB of memory look after [well over a thousand hosts](docs/install.md#how-many-hosts-a-server-handles).
 
 **On Proxmox VE:** run this on a node, as root. It creates an unprivileged Debian 13 container and installs the server in it:
 

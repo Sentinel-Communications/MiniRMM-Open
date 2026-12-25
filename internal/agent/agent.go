@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
@@ -70,6 +71,7 @@ type Agent struct {
 	pveSentAt time.Time
 
 	reboot      func(context.Context) error // tests replace it
+	installing  func() string               // which package manager is at work, "" = none (tests replace it)
 	bootTime    time.Time                   // when the system booted (tests replace it)
 	rebootJobID string                      // a reboot this agent started
 	rebootSince time.Time
@@ -110,6 +112,9 @@ func WithPatcher(detect func(context.Context) (patcher.Patcher, error)) Option {
 // WithBootTime replaces the system's boot time.
 func WithBootTime(t time.Time) Option { return func(a *Agent) { a.bootTime = t } }
 
+// WithInstalling replaces the check for a package manager at work.
+func WithInstalling(f func() string) Option { return func(a *Agent) { a.installing = f } }
+
 // WithReboot replaces the system reboot.
 func WithReboot(f func(context.Context) error) Option { return func(a *Agent) { a.reboot = f } }
 
@@ -146,7 +151,7 @@ func New(cfg *config.Config, log *slog.Logger, version string, opts ...Option) (
 		return patcher.Detect(ctx, env)
 	})
 	a := &Agent{cfg: cfg, log: log, client: c, journal: j, scanner: sc, version: version,
-		scanInterval: scan.DefaultInterval, reboot: systemReboot, bootTime: facts.BootTime()}
+		scanInterval: scan.DefaultInterval, reboot: systemReboot, installing: patcher.Installing, bootTime: facts.BootTime()}
 	if runtime.GOOS == "linux" {
 		a.smartRun = health.System
 	}
@@ -175,11 +180,11 @@ func New(cfg *config.Config, log *slog.Logger, version string, opts ...Option) (
 	a.registerPVE(r)
 	a.updateDefaults()
 	a.updateWatch = true // look for an update left by the previous binary
-	// Timeouts from the plan's job-timeout table.
+	// Timeouts from the plan's job-timeout table, and patchLimit.
 	r.Register(jobs.TypeScan, 15*time.Minute, a.scanJob)
-	r.Register(jobs.TypePatch, 60*time.Minute, a.patchJob)
+	r.Register(jobs.TypePatch, patchLimit, a.patchJob)
 	r.Register(jobs.TypeReboot, 15*time.Minute, a.rebootJob)
-	r.Register(jobs.TypeUpdateAgent, 10*time.Minute, a.updateJob)
+	r.Register(jobs.TypeUpdateAgent, time.Hour, a.updateJob) // a slow line; a download that stands still ends sooner
 	r.Register(jobs.TypeScript, api.MaxScriptTimeout+time.Minute, a.scriptJob)
 	r.Register(jobs.TypeContainers, 60*time.Minute, a.containersJob)
 	r.Register(jobs.TypeInventory, 10*time.Minute, a.inventoryJob)
@@ -208,9 +213,14 @@ func (a *Agent) scanJob(ctx context.Context, job api.Job, _ *jobs.Output) (strin
 	return api.JobDone, scan.Summary(rep)
 }
 
+// patchLimit is how long a patch job may take. Installing the updates of a
+// slow machine, or Windows' cumulative ones, can take hours; one that is
+// stuck is noticed sooner, by its silence (command.Quiet).
+const patchLimit = 4 * time.Hour
+
 // scheduledScan runs a scan when one is due.
 func (a *Agent) scheduledScan(ctx context.Context) {
-	if !a.scanner.Due(time.Now(), a.scanInterval, jitter) {
+	if !a.scanner.Due(time.Now(), a.scanInterval, jitter) && !(a.scanner.Stale() && a.installing() == "") {
 		return
 	}
 	if a.scanner.StaleSinceBoot() {
@@ -309,7 +319,8 @@ func (a *Agent) step(ctx context.Context) (time.Duration, error) {
 			a.updating = false // rolled back without a restart: carry on
 		}
 	}
-	if err := a.flushResults(ctx); err != nil {
+	refused, err := a.flushResults(ctx)
+	if err != nil {
 		return 0, err
 	}
 	a.flushScan(ctx)
@@ -344,6 +355,7 @@ func (a *Agent) step(ctx context.Context) (time.Duration, error) {
 	if a.confirmJob != "" {
 		a.confirmUpdate(ctx)
 	}
+	a.dropRefused(ctx, refused)
 	a.relupBusy = a.followRelups(ctx)
 	for _, job := range resp.Jobs {
 		if ctx.Err() != nil || a.rebootPending(ctx) || a.updating || a.relupBusy {
@@ -380,18 +392,58 @@ func (a *Agent) step(ctx context.Context) (time.Duration, error) {
 }
 
 // flushResults resends results the server has not confirmed. It stops at
-// the first network error so a down server is not hammered.
-func (a *Agent) flushResults(ctx context.Context) error {
+// the first network error so a down server is not hammered. It returns the
+// results the server said no to: they must not keep the agent from
+// checking in.
+func (a *Agent) flushResults(ctx context.Context) (refused []api.JobResult, err error) {
 	pending, err := a.journal.Unacked()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, e := range pending {
-		if err := a.sendErr(ctx, *e.Result); err != nil {
-			return err
+		err := a.sendErr(ctx, *e.Result)
+		if saysNo(err) {
+			a.log.Warn("the server refuses this job's result", "job", e.Result.JobID, "err", err)
+			refused = append(refused, *e.Result)
+			continue
+		}
+		if err != nil {
+			return refused, err
 		}
 	}
-	return nil
+	return refused, nil
+}
+
+// saysNo reports whether an answer refuses what was sent: too large, not
+// readable, or not to the liking of a filter on the way. Errors with one of
+// our codes are about the agent, and 408 and 429 pass.
+func saysNo(err error) bool {
+	var ae *client.APIError
+	return errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 && ae.Code == "" &&
+		ae.Status != http.StatusTooManyRequests && ae.Status != http.StatusRequestTimeout
+}
+
+// dropRefused settles results the server refused although it answers
+// check-ins: sending the same again would never succeed. It gets them
+// without their output, which is what it can have taken offence at. If it
+// refuses that too, they are given up; the server's own time limit then
+// closes the job.
+func (a *Agent) dropRefused(ctx context.Context, results []api.JobResult) {
+	for _, r := range results {
+		r.Output = fmt.Sprintf("[the server refused this job's result with its output (%d bytes); the output is in the agent's journal on the host]", len(r.Output))
+		err := a.sendErr(ctx, r)
+		if err == nil {
+			continue
+		}
+		if !saysNo(err) {
+			a.log.Warn("result not delivered; will resend", "job", r.JobID, "err", err)
+			continue
+		}
+		a.log.Error("the server refuses this job's result even without its output; not resending", "job", r.JobID, "err", err)
+		if err := a.journal.Ack(r.JobID); err != nil {
+			a.log.Error("journal ack failed", "job", r.JobID, "err", err)
+		}
+	}
 }
 
 func (a *Agent) send(ctx context.Context, r api.JobResult) {

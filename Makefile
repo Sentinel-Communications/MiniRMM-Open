@@ -109,4 +109,4 @@ vet-windows:
 	GOOS=windows GOARCH=amd64 go vet ./cmd/minirmm-agent ./internal/agent/...
 
 clean:
-	rm -rf $(DIST)
+	rm -rf dist

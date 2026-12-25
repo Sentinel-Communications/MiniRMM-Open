@@ -65,9 +65,11 @@ func findAction(key string) (jobAction, bool) {
 // Job timeouts from the plan (per type), plus grace for the network and
 // the agent's own timeout to fire first.
 var (
-	// update-agent: 10 minutes to download and install, 5 for the new
-	// binary to check in, and the restart.
-	jobTimeouts = map[string]time.Duration{"scan": 15 * time.Minute, "patch": 60 * time.Minute, "reboot": 15 * time.Minute, "update-agent": 20 * time.Minute,
+	// update-agent: up to an hour to download over a slow line, 5 minutes
+	// for the new binary to check in, and the restart.
+	// patch: installing is never cut off, and can take hours on a slow
+	// machine or with Windows' cumulative updates.
+	jobTimeouts = map[string]time.Duration{"scan": 15 * time.Minute, "patch": 4 * time.Hour, "reboot": 15 * time.Minute, "update-agent": 70 * time.Minute,
 		// Node jobs: the agent's own timeouts, plus room. Evacuations carry
 		// a timeout per move; 12 hours bounds the whole job.
 		"pve-precheck": 10 * time.Minute, "pve-maintenance": 30 * time.Minute, "pve-evacuate": 12 * time.Hour,
@@ -80,9 +82,12 @@ var (
 		api.TypeContainerUpdate: 61 * time.Minute}
 	jobTimeout = 60 * time.Minute // other types
 	jobGrace   = 10 * time.Minute
-	// Windows: cumulative updates take long to download and install, and
-	// the restart after them can take 10 minutes or more.
-	windowsJobTimeouts = map[string]time.Duration{"patch": 4 * time.Hour, "reboot": 45 * time.Minute}
+	// Windows: the restart after cumulative updates can take 10 minutes or
+	// more.
+	windowsJobTimeouts = map[string]time.Duration{"reboot": 45 * time.Minute}
+	// jobSilence: a running job that reported nothing for so long is over,
+	// however long its type may take: the host is off, or its agent gone.
+	jobSilence = map[string]time.Duration{"patch": time.Hour, "update-agent": 20 * time.Minute}
 )
 
 // jobLimit is a job's timeout: per type, longer on Windows.
@@ -127,13 +132,6 @@ func (s *Server) queueAction(ctx context.Context, a *store.Agent, act jobAction,
 	} else if busy && act.Type != "scan" {
 		return "", "a release upgrade is running on it", nil
 	}
-	open, err := s.st.HasOpenJob(ctx, a.ID, act.Type)
-	if err != nil {
-		return "", "", err
-	}
-	if open {
-		return "", "a " + act.Type + " job is already queued or running", nil
-	}
 	if act.Type == typeUpdateAgent {
 		params, refusal, err := s.updateParams(ctx, a, "")
 		if err != nil || refusal != "" {
@@ -141,7 +139,10 @@ func (s *Server) queueAction(ctx context.Context, a *store.Agent, act jobAction,
 		}
 		act.Params = params // act is a copy; jobActions is not changed
 	}
-	jobID, err = s.st.QueueJob(ctx, a.ID, act.Type, act.Params, user)
+	jobID, err = s.st.QueueOnly(ctx, a.ID, act.Type, act.Params, user)
+	if errors.Is(err, store.ErrExists) {
+		return "", "a " + act.Type + " job is already queued or running", nil
+	}
 	if err != nil {
 		return "", "", err
 	}
@@ -483,9 +484,7 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The agent is busy with this job, not offline.
-	if err := s.st.TouchAgent(r.Context(), a.ID, time.Now()); err != nil {
-		s.log.Error("recording agent activity", "agent", a.ID, "err", err)
-	}
+	s.st.TouchAgent(a.ID, time.Now())
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -495,7 +494,8 @@ func (s *Server) jobSweeper(ctx context.Context) {
 	defer t.Stop()
 	for {
 		s.safely("job sweeper", func() {
-			closed, err := s.st.TimeOutJobs(ctx, time.Now(), jobLimit, jobGrace)
+			limits := func(j *store.JobRow) (limit, silence time.Duration) { return jobLimit(j), jobSilence[j.Type] }
+			closed, err := s.st.TimeOutJobs(ctx, time.Now(), limits, jobGrace)
 			if err != nil && ctx.Err() == nil {
 				s.log.Error("job timeouts", "err", err)
 			}
@@ -504,7 +504,6 @@ func (s *Server) jobSweeper(ctx context.Context) {
 				_ = s.st.Audit(ctx, "system", "job.timeout", j.AgentID, "type="+j.Type+" job="+j.ID, "")
 				s.jobFinished(ctx, j.ID)
 			}
-			s.RelupOnce(ctx, time.Now())
 		})
 		select {
 		case <-ctx.Done():

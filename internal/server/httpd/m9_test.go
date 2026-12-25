@@ -258,6 +258,9 @@ func TestRollout(t *testing.T) {
 	}
 	// g5 goes offline: it is updated later, while the rollout is open.
 	guests[5].offline = true
+	if err := ts.st.Flush(ctx, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := ts.st.DB().ExecContext(ctx, `UPDATE agents SET last_seen = last_seen - 3600 WHERE id = ?`, guests[5].id); err != nil {
 		t.Fatal(err)
 	}

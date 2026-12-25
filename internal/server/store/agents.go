@@ -1,11 +1,14 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/sentinel-communications/minirmm-open/internal/api"
@@ -107,7 +110,7 @@ type Enrollment struct {
 // returns the certificate serial and expiry to store; if it fails nothing is
 // recorded.
 func (s *Store) EnrollAgent(ctx context.Context, e Enrollment, finish func(agentID string) (serial string, notAfter time.Time, err error)) (agentID string, reenrolled bool, err error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx)
 	if err != nil {
 		return "", false, err
 	}
@@ -155,9 +158,10 @@ func (s *Store) EnrollAgent(ctx context.Context, e Enrollment, finish func(agent
 	if err != nil {
 		return "", false, err
 	}
-	if err := updateFactsTx(ctx, tx, agentID, e.Facts, e.RemoteIP, e.Transport, false); err != nil {
+	if err := newReport(e.Facts, e.RemoteIP, e.Transport, time.Now()).saveTx(ctx, tx, agentID, false); err != nil {
 		return "", false, err
 	}
+	s.live.forget(agentID)
 	return agentID, reenrolled, tx.Commit()
 }
 
@@ -167,14 +171,16 @@ type AgentAuth struct {
 	CertSerial     string
 	PrevCertSerial string
 	Revoked        bool
+	Protocol       int    // it last spoke
+	TransportWant  string // like Agent.TransportWant
 }
 
 // GetAgentAuth loads authentication data for an agent.
 func (s *Store) GetAgentAuth(ctx context.Context, agentID string) (*AgentAuth, error) {
 	var a AgentAuth
 	var revoked sql.NullInt64
-	err := s.db.QueryRowContext(ctx, `SELECT token_hash, cert_serial, prev_cert_serial, revoked_at FROM agents WHERE id = ?`, agentID).
-		Scan(&a.TokenHash, &a.CertSerial, &a.PrevCertSerial, &revoked)
+	err := s.db.QueryRowContext(ctx, `SELECT token_hash, cert_serial, prev_cert_serial, revoked_at, protocol, transport_override FROM agents WHERE id = ?`, agentID).
+		Scan(&a.TokenHash, &a.CertSerial, &a.PrevCertSerial, &revoked, &a.Protocol, &a.TransportWant)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -195,84 +201,6 @@ func (s *Store) SerialRevoked(ctx context.Context, serial string) (bool, error) 
 	var n int
 	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM revoked_serials WHERE serial = ?`, serial).Scan(&n)
 	return n > 0, err
-}
-
-// RecordCheckin stores the facts from a check-in.
-func (s *Store) RecordCheckin(ctx context.Context, agentID string, f api.Facts, remoteIP, transport string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := updateFactsTx(ctx, tx, agentID, f, remoteIP, transport, true); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-func updateFactsTx(ctx context.Context, tx *sql.Tx, agentID string, f api.Facts, remoteIP, transport string, seen bool) error {
-	for _, v := range []*string{&f.Hostname, &f.Role, &f.OSID, &f.OSVersion, &f.OSPretty, &f.Kernel, &f.Arch, &f.Virt, &f.MachineID, &f.SMBIOSUUID, &f.AgentVersion} {
-		*v = clipTo(*v, maxFact)
-	}
-	f.IPs, f.MACs = clipList(f.IPs, 256), clipList(f.MACs, 256)
-	ips, _ := json.Marshal(nonNil(f.IPs))
-	macs, _ := json.Marshal(nonNil(f.MACs))
-	now := time.Now()
-	var offsetMS int64
-	if !f.AgentTime.IsZero() {
-		offsetMS = now.Sub(f.AgentTime).Milliseconds()
-	}
-	role := f.Role
-	if role == "" {
-		role = api.RoleGuest
-	}
-	container := 0
-	if f.Container {
-		container = 1
-	}
-	console := f.Console
-	if len(console) > 64 {
-		console = console[:64]
-	}
-	mode := f.ConsoleMode
-	switch mode {
-	case "", api.ConsoleOn, api.ConsoleAuto:
-	default: // off, or something newer: refuse
-		mode, console = api.ConsoleOff, ""
-	}
-	smode := f.ScriptsMode
-	switch smode {
-	case "", api.ScriptsOn, api.ScriptsAuto:
-	default:
-		smode = api.ScriptsOff
-	}
-	var lastSeen any
-	if seen {
-		lastSeen = now.Unix()
-	}
-	_, err := tx.ExecContext(ctx, `UPDATE agents SET hostname = ?, role = ?, os_id = ?, os_version = ?, os_pretty = ?, kernel = ?,
-		arch = ?, virt = ?, container = ?, machine_id = ?, smbios_uuid = ?, ips = ?, macs = ?, last_transport = ?,
-		last_seen = coalesce(?, last_seen), last_ip = ?, clock_offset_ms = ?, agent_version = ?, console = ?, console_mode = ?, scripts_mode = ?,
-		pve_confirmed_at = CASE WHEN ? = 'pve-node' THEN pve_confirmed_at END WHERE id = ?`,
-		f.Hostname, role, f.OSID, f.OSVersion, f.OSPretty, f.Kernel, f.Arch, f.Virt, container, f.MachineID, f.SMBIOSUUID,
-		string(ips), string(macs), transport, lastSeen, remoteIP, offsetMS, f.AgentVersion, console, mode, smode, role, agentID)
-	if err != nil {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO facts (agent_id, updated_at, uptime_sec, load1, load5, load15, mem_total_kb, mem_avail_kb, disk_total_kb, disk_avail_kb)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(agent_id) DO UPDATE SET updated_at = excluded.updated_at, uptime_sec = excluded.uptime_sec,
-			load1 = excluded.load1, load5 = excluded.load5, load15 = excluded.load15,
-			mem_total_kb = excluded.mem_total_kb, mem_avail_kb = excluded.mem_avail_kb,
-			disk_total_kb = excluded.disk_total_kb, disk_avail_kb = excluded.disk_avail_kb`,
-		agentID, now.Unix(), f.UptimeSec, f.Load1, f.Load5, f.Load15, f.MemTotalKB, f.MemAvailKB, f.DiskTotalKB, f.DiskAvailKB)
-	if err != nil {
-		return err
-	}
-	if !seen {
-		return nil // enrollment: no history from its first facts
-	}
-	return saveHealthTx(ctx, tx, agentID, f, now)
 }
 
 // maxFact is the longest text kept of one fact an agent reports.
@@ -308,7 +236,7 @@ var ErrInRun = errors.New("store: agent is part of a running run")
 // certificates stay revoked and its history stays on record. It returns the
 // hostname for the audit entry.
 func (s *Store) DeleteAgent(ctx context.Context, agentID string) (string, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -333,17 +261,21 @@ func (s *Store) DeleteAgent(ctx context.Context, agentID string) (string, error)
 	if inRun > 0 {
 		return host, ErrInRun
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM alert_state WHERE key = ?`, "offline:"+agentID); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM alert_state WHERE key IN ('offline:' || ?1, 'health:' || ?1)`, agentID); err != nil {
+		return host, err
+	}
+	if err := dropHostVulnsTx(ctx, tx, agentID, func(string, string) bool { return true }); err != nil {
 		return host, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM agents WHERE id = ?`, agentID); err != nil {
 		return host, err
 	}
+	s.live.forget(agentID)
 	return host, tx.Commit()
 }
 
 func (s *Store) RevokeAgent(ctx context.Context, agentID string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx)
 	if err != nil {
 		return err
 	}
@@ -416,7 +348,8 @@ func scanAgent(sc interface{ Scan(...any) error }) (*Agent, error) {
 
 // ListAgents returns all agents, revoked ones last, then by hostname.
 func (s *Store) ListAgents(ctx context.Context) ([]*Agent, error) {
-	rows, err := s.db.QueryContext(ctx, agentSelect+` ORDER BY a.revoked_at IS NOT NULL, a.hostname COLLATE NOCASE, a.id`)
+	newer := s.live.all()
+	rows, err := s.db.QueryContext(ctx, agentSelect)
 	if err != nil {
 		return nil, err
 	}
@@ -427,18 +360,36 @@ func (s *Store) ListAgents(ctx context.Context) ([]*Agent, error) {
 		if err != nil {
 			return nil, err
 		}
+		newer[a.ID].agent(a)
 		out = append(out, a)
 	}
+	// Sorted here: SQLite would write thousands of these rows to a
+	// temporary file for it.
+	name := make(map[*Agent]string, len(out))
+	for _, a := range out {
+		name[a] = strings.ToLower(a.Hostname)
+	}
+	slices.SortFunc(out, func(a, b *Agent) int {
+		if a.Revoked() != b.Revoked() {
+			return boolInt(a.Revoked()) - boolInt(b.Revoked())
+		}
+		return cmp.Or(cmp.Compare(name[a], name[b]), cmp.Compare(a.ID, b.ID))
+	})
 	return out, rows.Err()
 }
 
 // GetAgent returns one agent.
 func (s *Store) GetAgent(ctx context.Context, id string) (*Agent, error) {
+	newer := s.live.one(id)
 	a, err := scanAgent(s.db.QueryRowContext(ctx, agentSelect+` WHERE a.id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
-	return a, err
+	if err != nil {
+		return nil, err
+	}
+	newer.agent(a)
+	return a, nil
 }
 
 // SetTransportOverride sets the transport the server asks the agent to use:
@@ -452,16 +403,6 @@ func (s *Store) SetTransportOverride(ctx context.Context, agentID, transport str
 		return ErrNotFound
 	}
 	return nil
-}
-
-// TransportOverride returns the server-side transport setting for an agent.
-func (s *Store) TransportOverride(ctx context.Context, agentID string) (string, error) {
-	var t string
-	err := s.db.QueryRowContext(ctx, `SELECT transport_override FROM agents WHERE id = ?`, agentID).Scan(&t)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrNotFound
-	}
-	return t, err
 }
 
 // SetAgentProtocol records the protocol an agent last spoke.

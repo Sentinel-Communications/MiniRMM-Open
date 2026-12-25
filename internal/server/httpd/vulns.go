@@ -8,8 +8,6 @@ package httpd
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -101,11 +99,10 @@ func (s *Server) VulnsOnce(ctx context.Context, now time.Time, force bool) error
 	if err != nil || !v.Enabled {
 		return err
 	}
-	hosts, err := s.st.VulnHosts(ctx)
+	hosts, sum, err := s.st.VulnHosts(ctx)
 	if err != nil {
 		return err
 	}
-	sum := vulnHostsHash(hosts)
 	fetch := force || now.Sub(v.CheckedAt) >= vulnEvery && now.Sub(v.TriedAt) >= vulnRetry
 	if !fetch && (v.CheckedAt.IsZero() || sum == v.Hosts || now.Sub(v.FoundAt) < vulnRecheck) {
 		return nil
@@ -143,23 +140,10 @@ func (s *Server) VulnsOnce(ctx context.Context, now time.Time, force bool) error
 	return s.tellExploited(ctx, now)
 }
 
-func vulnHostsHash(hosts []vulns.Host) string {
-	h := sha256.New()
-	l := slices.Clone(hosts)
-	slices.SortFunc(l, func(a, b vulns.Host) int { return strings.Compare(a.ID, b.ID) })
-	for _, x := range l {
-		fmt.Fprintf(h, "%s\t%s\t%s\n", x.ID, x.Release, x.Kernel)
-		ps := make([]string, len(x.Packages))
-		for i, p := range x.Packages {
-			ps[i] = p.Name + "\t" + p.Version
-		}
-		slices.Sort(ps)
-		for _, p := range ps {
-			fmt.Fprintln(h, p)
-		}
-	}
-	return hex.EncodeToString(h.Sum(nil)[:16])
-}
+const vulnTemp = ".download-"
+
+// vulnDir is where the downloaded lists are.
+func (s *Server) vulnDir() string { return filepath.Join(s.cfg.DataDir, "vulns") }
 
 func (s *Server) vulnListURL(name string) string {
 	if s.vulnURL != nil {
@@ -193,7 +177,7 @@ func (s *Server) checkVulns(ctx context.Context, v *vulnSettings, hosts []vulns.
 	for r := range ubuntu {
 		names = append(names, r+".xml.bz2")
 	}
-	dir := filepath.Join(s.cfg.DataDir, "vulns")
+	dir := s.vulnDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
@@ -237,7 +221,14 @@ func (s *Server) checkVulns(ctx context.Context, v *vulnSettings, hosts []vulns.
 	if err := read(exploitedFeed, func(r io.Reader) (err error) { exploited, err = vulns.Exploited(r); return err }); err != nil {
 		return "", err
 	}
-	m := vulns.NewMatcher(hosts)
+	m := vulns.NewMatcher()
+	for _, h := range hosts {
+		var err error
+		if h.Packages, err = s.st.VulnPackages(ctx, h.ID); err != nil {
+			return "", err
+		}
+		m.AddHost(h)
+	}
 	info := map[string]vulns.Info{}
 	if len(debian) > 0 {
 		if err := read(debianFeed, func(r io.Reader) error {
@@ -268,13 +259,24 @@ func (s *Server) checkVulns(ctx context.Context, v *vulnSettings, hosts []vulns.
 			return "", err
 		}
 	}
-	for cve, i := range info {
+	var list []*store.Vuln
+	for cve, sp := range m.Spreads() {
+		i := info[cve]
 		if x, ok := exploited[cve]; ok {
 			i.Exploited, i.ExploitName, i.ExploitedFrom = true, x.ExploitName, x.ExploitedFrom
-			info[cve] = i
 		}
+		list = append(list, &store.Vuln{CVE: cve, Info: i, Sources: strings.Join(sp.Sources, ","),
+			Hosts: sp.Hosts, Todo: sp.Todo, Fix: sp.Fix, Restart: sp.Restart, Pro: sp.Pro, None: sp.None})
 	}
-	if err := s.st.SaveVulns(ctx, info, m.Matches, now); err != nil {
+	if err := s.st.SaveVulns(ctx, list); err != nil {
+		return "", err
+	}
+	if err := m.Found(func(host string, found []vulns.Match) error {
+		return s.st.SaveHostVulns(ctx, host, found, store.CountOf(found, func(cve string) bool { _, ok := exploited[cve]; return ok }), now)
+	}); err != nil {
+		return "", err
+	}
+	if err := s.st.DropOtherVulns(ctx, hosts); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("%d hosts checked", len(hosts)), nil
@@ -311,7 +313,7 @@ func (s *Server) fetchVulnList(ctx context.Context, url, path string, old vulnLi
 	if resp.StatusCode != http.StatusOK {
 		return old, fmt.Errorf("%s: %s", req.URL.Host, resp.Status)
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".download-")
+	tmp, err := os.CreateTemp(filepath.Dir(path), vulnTemp)
 	if err != nil {
 		return old, err
 	}
@@ -374,8 +376,8 @@ func (s *Server) tellExploited(ctx context.Context, now time.Time) error {
 	}
 	var cves, lines []string
 	hosts := map[string]bool{}
-	for _, x := range l {
-		if !slices.Contains(cves, x.CVE) {
+	for i, x := range l {
+		if i == 0 || l[i-1].CVE != x.CVE { // they are in order
 			cves = append(cves, x.CVE)
 		}
 		hosts[x.Host] = true
@@ -455,11 +457,12 @@ func (s *Server) handleVulns(w http.ResponseWriter, r *http.Request) {
 		List   []*store.Vuln
 		More   bool
 		Hosts  []vulnHostRow
+		Pager  pager
 		NoRule bool
 	}{page: s.basePage(r, "vulns"), V: v, Busy: s.vulnBusy.Load(), Q: q, Show: show}
 	d.Flash = r.URL.Query().Get("flash")
 	if v.Enabled {
-		if d.Counts, err = s.st.CountVulns(ctx, ""); err != nil {
+		if d.Counts, err = s.st.CountVulns(ctx); err != nil {
 			s.pageError(w, r, err)
 			return
 		}
@@ -480,16 +483,18 @@ func (s *Server) handleVulns(w http.ResponseWriter, r *http.Request) {
 			s.pageError(w, r, err)
 			return
 		}
+		counts, err := s.st.HostVulnCounts(ctx, "")
+		if err != nil {
+			s.pageError(w, r, err)
+			return
+		}
 		for _, a := range agents {
 			if a.Revoked() {
 				continue
 			}
 			row := vulnHostRow{A: a, Why: s.vulnCovered(a, invs[a.ID])}
 			if row.Why == "" {
-				if row.Counts, err = s.st.CountVulns(ctx, a.ID); err != nil {
-					s.pageError(w, r, err)
-					return
-				}
+				row.Counts = counts[a.ID]
 			}
 			d.Hosts = append(d.Hosts, row)
 		}
@@ -499,6 +504,7 @@ func (s *Server) handleVulns(w http.ResponseWriter, r *http.Request) {
 			}
 			return b.Counts.Todo() - a.Counts.Todo()
 		})
+		d.Hosts, d.Pager = pageOf(r, d.Hosts, hostsPerPage)
 		if c, err := s.alertSettings(ctx); err == nil {
 			t, _ := alertTypeOf(alertVuln)
 			d.NoRule = len(c.targets(alertVuln, "", 0, t.Priority)) == 0
@@ -534,12 +540,14 @@ func (s *Server) handleVuln(w http.ResponseWriter, r *http.Request) {
 		s.pageError(w, r, err)
 		return
 	}
+	shown, pages := pageOf(r, l, hostsPerPage)
 	s.ui.Render(w, http.StatusOK, "vuln", "", struct {
 		page
 		CVE   string
 		I     vulns.Info
 		Hosts []store.HostVuln
-	}{s.basePage(r, "vulns"), cve, i, l})
+		Pager pager
+	}{s.basePage(r, "vulns"), cve, i, shown, pages})
 }
 
 // handleVulnSettings: POST /vulns (enabled, or check=1 to check now).
@@ -602,7 +610,8 @@ func (s *Server) hostVulns(ctx context.Context, a *store.Agent, open bool, show 
 		return t, err
 	}
 	t.On, t.CheckedAgo, t.Show = true, v.CheckedAt, vulnShow(show)
-	if t.VulnCounts, err = s.st.CountVulns(ctx, a.ID); err != nil || !open {
+	counts, err := s.st.HostVulnCounts(ctx, a.ID)
+	if t.VulnCounts = counts[a.ID]; err != nil || !open {
 		return t, err
 	}
 	inv, err := s.st.GetInventory(ctx, a.ID)

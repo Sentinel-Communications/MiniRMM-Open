@@ -315,6 +315,19 @@ func (c *Client) send(ctx context.Context, via, path string, body []byte, out an
 	if err != nil {
 		return err
 	}
+	dl, big := out.(*download)
+	if big {
+		// The 60-second limit is for a whole answer: too little for a
+		// binary over a slow line. Here only silence ends it.
+		slow := *hc
+		slow.Timeout = 0
+		hc = &slow
+		var cancel context.CancelCauseFunc
+		ctx, cancel = context.WithCancelCause(ctx)
+		defer cancel(nil)
+		dl.quiet = time.AfterFunc(downloadQuiet, func() { cancel(errQuiet) })
+		defer dl.quiet.Stop()
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path, bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -323,11 +336,11 @@ func (c *Client) send(ctx context.Context, via, path string, body []byte, out an
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := hc.Do(req)
 	if err != nil {
-		return err
+		return quietErr(ctx, err)
 	}
 	defer resp.Body.Close()
-	if dl, ok := out.(*download); ok && resp.StatusCode/100 == 2 {
-		return dl.receive(resp)
+	if big && resp.StatusCode/100 == 2 {
+		return quietErr(ctx, dl.receive(resp))
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
@@ -580,6 +593,34 @@ type download struct {
 	f         *os.File
 	manifest  []byte
 	signature []byte
+	quiet     *time.Timer // ends the download when nothing arrives
+}
+
+// downloadQuiet is how long a download may stand still.
+var downloadQuiet = 60 * time.Second
+
+var errQuiet = errors.New("the download stood still for too long")
+
+// quietErr names the reason of a download that was given up.
+func quietErr(ctx context.Context, err error) error {
+	if err != nil && errors.Is(context.Cause(ctx), errQuiet) {
+		return errQuiet
+	}
+	return err
+}
+
+// Read passes on what arrives and starts the wait again.
+type arriving struct {
+	r     io.Reader
+	quiet *time.Timer
+}
+
+func (a arriving) Read(p []byte) (int, error) {
+	n, err := a.r.Read(p)
+	if n > 0 {
+		a.quiet.Reset(downloadQuiet)
+	}
+	return n, err
 }
 
 func (d *download) receive(resp *http.Response) error {
@@ -595,7 +636,7 @@ func (d *download) receive(resp *http.Response) error {
 	if err := d.f.Truncate(0); err != nil {
 		return err
 	}
-	n, err := io.Copy(d.f, io.LimitReader(resp.Body, MaxUpdateSize+1))
+	n, err := io.Copy(d.f, io.LimitReader(arriving{resp.Body, d.quiet}, MaxUpdateSize+1))
 	if err != nil {
 		return err
 	}

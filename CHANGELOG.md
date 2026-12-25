@@ -2,6 +2,44 @@
 
 Each version's section is also its release notes on GitHub. MiniRMM is alpha software: any version may change settings, the database or the agent protocol. The server upgrades its own database, and agents too old for the server are told to update.
 
+## 0.21.0 (2026-12-25)
+
+Fixes from a sixth audit of the whole code (docs/security-audit.md), and a server that looks after thousands of agents on small hardware.
+
+**Upgrading:** upgrade the server, then roll the new agents out. The first start converts the database: seconds for a few dozen hosts, minutes for thousands. Going back to 0.20 needs the backup the installer takes first (docs/install.md, Backups).
+
+**What changes for you:**
+
+- **Old history is deleted once a day.** Finished jobs, runs and release upgrades after 90 days, audit entries after 365. To keep them longer, set `history_days` and `audit_days` in `server.yaml` and restart the server within a day of the upgrade; the first clean-up comes after that. Only the three newest agent versions per platform are kept.
+- **Installations are never cut off.** The 60-minute limit on patch jobs could stop apt in the middle, and so could restarting the agent. Now the package manager always finishes. The next patch first repairs what an interrupted one left, and a reboot waits for a running installation.
+- **Many alerts at once** come as one message per channel instead of hundreds.
+- On Windows, the installer works in `Program Files` instead of the `TEMP` folder. Take the new command from the Enroll page.
+
+**Many hosts** (how many a server handles: docs/install.md, "How many hosts a server handles"):
+
+- Check-ins are collected in memory and written every few minutes, which takes nearly all the load off the disk. Stopping or restarting the server loses nothing. After a crash or power cut a host's last values can be five minutes old, and its graphs may lack the last fifteen.
+- Long lists of hosts come in pages. Pages, scripts and agent downloads are sent compressed.
+- Graphs take a tenth of the space, and the vulnerability check compares hosts that are alike only once.
+
+**Fixed:**
+
+- A rolling Proxmox node update could restart a node whose guests were still running, if Proxmox answered incompletely. It stops now, and the agent checks once more right before the restart.
+- An agent whose job result the server refused never checked in again.
+- A program left running in the background by a script or an update could freeze the agent.
+- Agent updates failed on lines slower than about 1 Mbit/s.
+- One alert channel that didn't answer delayed all others. An ntfy server behind a redirect counted as delivered though nothing arrived.
+- Many unreachable devices delayed the checks of the others.
+- **Stop run** waited for Proxmox, and a click at the wrong moment was forgotten.
+- Two clicks at the same moment could queue a job twice, and a check for new releases could undo a setting changed meanwhile.
+- **Sync now** works when Proxmox data comes from the node agents.
+- `minirmm-server` commands take `-config` in any place, and refuse a file that doesn't exist. Until now both could silently lead to the installed server.
+
+**Security:**
+
+- Wrong authenticator codes sent at the same moment could get past the limit. Wrong passwords now also count per user, whatever address they come from.
+- What one agent can send is limited, so a hacked host can't fill the disk or flood you with alerts.
+- User names that differ only in upper and lower case can no longer be two accounts.
+
 ## 0.20.0 (2026-12-24)
 
 **Upgrading:** upgrade the server, then roll the new agents out: containers need agents from this version.

@@ -78,7 +78,26 @@ type hostsQuery struct {
 	Show string // a hostFilters key
 	Q    string
 	Sort string // a hostSorts key, "-" in front: descending
+	Page int    // 0 and 1: the first
+	Many bool   // more hosts on a page, to select them all at once
 }
+
+const (
+	hostsPerPage = 200
+	hostsMany    = 1000 // with Many; a bulk action takes maxBulk
+)
+
+// cut returns the page of the matching hosts that is asked for.
+func (q hostsQuery) cut(hosts []hostView) ([]hostView, pager) {
+	size := hostsPerPage
+	if q.Many {
+		size = hostsMany
+	}
+	return cut(hosts, q.Page, size, func(n int) string { q.Page = n; return q.URL() })
+}
+
+// Size is the address with the other page size.
+func (q hostsQuery) Size(many bool) string { q.Many, q.Page = many, 0; return q.URL() }
 
 type hostFilter struct {
 	Key, Label string
@@ -163,6 +182,9 @@ func parseHostsQuery(v url.Values) hostsQuery {
 			q.Sort = s
 		}
 	}
+	q.Page, _ = strconv.Atoi(v.Get("page"))
+	q.Page = max(0, min(q.Page, 1_000_000))
+	q.Many = v.Get("per") == strconv.Itoa(hostsMany)
 	return q
 }
 
@@ -174,14 +196,14 @@ func (q hostsQuery) URL() string {
 			v.Set(k, s)
 		}
 	}
-	if len(v) == 0 {
-		return "/hosts"
+	if q.Many {
+		v.Set("per", strconv.Itoa(hostsMany))
 	}
-	return "/hosts?" + v.Encode()
+	return pageLink("/hosts", v, q.Page)
 }
 
 // Filter is the address with another filter.
-func (q hostsQuery) Filter(show string) string { q.Show = show; return q.URL() }
+func (q hostsQuery) Filter(show string) string { q.Show, q.Page = show, 0; return q.URL() }
 
 // SortBy is where a column's heading leads: it sorts by the column, or
 // turns the order around.
@@ -193,7 +215,7 @@ func (q hostsQuery) SortBy(key string) string {
 	if q.current() == first {
 		first = other
 	}
-	q.Sort = first
+	q.Sort, q.Page = first, 0
 	if first == "host" {
 		q.Sort = ""
 	}

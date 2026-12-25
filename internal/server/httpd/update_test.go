@@ -117,7 +117,11 @@ func (e *updEnv) lastJob(t *testing.T) *store.JobRow {
 	if err != nil || len(js) == 0 {
 		t.Fatalf("no update job: %v", err)
 	}
-	return js[0]
+	j, err := e.ts.st.GetJob(context.Background(), js[0].ID) // lists have no output
+	if err != nil {
+		t.Fatal(err)
+	}
+	return j
 }
 
 func read(t *testing.T, p string) string {

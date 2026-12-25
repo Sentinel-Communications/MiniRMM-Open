@@ -69,6 +69,8 @@ func Guided(f *api.PVEFacts, o Options) bool {
 type Baseline struct {
 	CephChecks []string `json:"ceph_checks,omitempty"`
 	Ceph       bool     `json:"ceph"`
+	CephNodes  []string `json:"ceph_nodes,omitempty"` // nodes that reported Ceph
+	CephPGs    bool     `json:"ceph_pgs,omitempty"`   // it had placement groups
 	ZFS        []string `json:"zfs,omitempty"`
 }
 
@@ -80,6 +82,8 @@ func TakeBaseline(all []*api.PVEFacts) (Baseline, []string) {
 	for _, f := range all {
 		if f.Ceph != nil {
 			b.Ceph = true
+			b.CephNodes = union(b.CephNodes, []string{f.Node})
+			b.CephPGs = b.CephPGs || f.Ceph.PGs > 0
 			if f.Ceph.Health == "HEALTH_ERR" {
 				problems = append(problems, "Ceph is in HEALTH_ERR ("+strings.Join(f.Ceph.Checks, ", ")+")")
 			}
@@ -97,35 +101,61 @@ func TakeBaseline(all []*api.PVEFacts) (Baseline, []string) {
 
 // Health compares the cluster with the baseline: quorate, every node
 // online, no new Ceph check or ZFS problem, every PG active+clean. It
-// returns what is still wrong (empty: healthy).
+// returns what is still wrong (empty: healthy). What a node could not read
+// is not healthy either.
 func Health(b Baseline, all []*api.PVEFacts) []string {
 	var why []string
 	for _, f := range all {
-		if !f.Quorum.Quorate {
-			why = append(why, f.Node+" reports no quorum")
-		}
-		for _, n := range f.Nodes {
-			if !n.Online {
-				why = append(why, "node "+n.Name+" is offline")
+		for _, e := range f.Errors {
+			if !strings.HasPrefix(e, api.PVEGuestConfigError) {
+				why = append(why, f.Node+" could not read "+e)
 			}
 		}
-		if f.Ceph != nil {
-			for _, c := range f.Ceph.Checks {
-				if !contains(b.CephChecks, c) && c != "OSDMAP_FLAGS" { // noout itself raises OSDMAP_FLAGS
-					why = append(why, "new Ceph health check "+c)
-				}
-			}
-			if f.Ceph.PGClean < f.Ceph.PGs {
-				why = append(why, fmt.Sprintf("Ceph: %d of %d PGs active+clean", f.Ceph.PGClean, f.Ceph.PGs))
-			}
-		}
-		for _, z := range f.ZFS {
-			if !contains(b.ZFS, f.Node+": "+z) {
-				why = append(why, "ZFS on "+f.Node+": "+z)
-			}
-		}
+		why = append(why, health(b, f)...)
 	}
 	return dedupe(why)
+}
+
+// health is Health for what one node did report.
+func health(b Baseline, f *api.PVEFacts) []string {
+	var why []string
+	if !f.Quorum.Quorate {
+		why = append(why, f.Node+" reports no quorum")
+	}
+	for _, n := range f.Nodes {
+		if !n.Online {
+			why = append(why, "node "+n.Name+" is offline")
+		}
+	}
+	switch {
+	case f.Ceph == nil:
+		if contains(b.CephNodes, f.Node) {
+			why = append(why, f.Node+" no longer reports Ceph's health")
+		}
+	case f.Ceph.Health != "HEALTH_OK" && f.Ceph.Health != "HEALTH_WARN" && f.Ceph.Health != "HEALTH_ERR":
+		why = append(why, "Ceph's health could not be read on "+f.Node)
+	default:
+		if f.Ceph.Health == "HEALTH_ERR" { // never in a baseline
+			why = append(why, "Ceph is in HEALTH_ERR ("+strings.Join(f.Ceph.Checks, ", ")+")")
+		}
+		for _, c := range f.Ceph.Checks {
+			if !contains(b.CephChecks, c) && c != "OSDMAP_FLAGS" { // noout itself raises OSDMAP_FLAGS
+				why = append(why, "new Ceph health check "+c)
+			}
+		}
+		if f.Ceph.PGClean < f.Ceph.PGs {
+			why = append(why, fmt.Sprintf("Ceph: %d of %d PGs active+clean", f.Ceph.PGClean, f.Ceph.PGs))
+		}
+		if b.CephPGs && f.Ceph.PGs == 0 {
+			why = append(why, "Ceph's placement groups could not be read on "+f.Node)
+		}
+	}
+	for _, z := range f.ZFS {
+		if !contains(b.ZFS, f.Node+": "+z) {
+			why = append(why, "ZFS on "+f.Node+": "+z)
+		}
+	}
+	return why
 }
 
 // Plan is what taking one node down means.
@@ -148,6 +178,7 @@ type Cluster struct {
 	Versions   map[string]string // node → pve-manager version (from each node agent)
 	CPUs       map[string]string // node → CPU model
 	Agents     map[string]bool   // nodes with a node agent
+	Members    map[string]bool   // nodes that another node counts as a cluster member
 	ServerVMID int               // the guest running the MiniRMM server (0: not in this cluster)
 	InOurRun   map[string]bool   // nodes this run put in maintenance (a resume)
 }
@@ -157,8 +188,15 @@ func Precheck(f *api.PVEFacts, node string, o Options, c Cluster, base *Baseline
 	p := Plan{Node: node, Topology: Topology(f), Placement: map[int]string{}}
 	bad := func(format string, a ...any) { p.Problems = append(p.Problems, fmt.Sprintf(format, a...)) }
 	warn := func(format string, a ...any) { p.Warnings = append(p.Warnings, fmt.Sprintf(format, a...)) }
-	if len(f.Errors) > 0 {
-		warn("some facts could not be read: %s", strings.Join(f.Errors, "; "))
+	for _, e := range f.Errors {
+		if o.InPlace && strings.HasPrefix(e, api.PVEGuestConfigError) {
+			warn("could not read %s", e) // the guests stay where they are
+		} else {
+			bad("could not read %s", e)
+		}
+	}
+	if f.Cluster == "" && c.Members[node] {
+		bad("%s says it is in no cluster, but another node counts it as a member", node)
 	}
 	var self *api.PVENode
 	for i := range f.Nodes {
@@ -214,10 +252,8 @@ func Precheck(f *api.PVEFacts, node string, o Options, c Cluster, base *Baseline
 
 	// Health baseline.
 	if base != nil {
-		if why := Health(*base, []*api.PVEFacts{f}); len(why) > 0 {
-			for _, w := range why {
-				bad("health: %s", w)
-			}
+		for _, w := range dedupe(health(*base, f)) {
+			bad("health: %s", w)
 		}
 	}
 	if f.Ceph != nil && !o.InPlace {
@@ -299,8 +335,17 @@ func (p Plan) planMoves(f *api.PVEFacts, node string, o Options, c Cluster) Plan
 	// Guests on the node, biggest first so they get the roomiest target.
 	var mine []api.PVEVM
 	for _, g := range f.Guests {
-		if g.Node == node && !g.Template && g.Status == "running" {
+		if g.Node != node || g.Template {
+			continue
+		}
+		switch g.Status {
+		case "stopped":
+		case "running":
 			mine = append(mine, g)
+		default:
+			if p.Topology != TopoStandalone { // there every guest stops anyway
+				bad("%s may be running: Proxmox gives its status as %q (is pvestatd running on %s?)", label(g), g.Status, node)
+			}
 		}
 	}
 	sort.Slice(mine, func(i, j int) bool {

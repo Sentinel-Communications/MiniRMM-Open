@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -547,7 +548,28 @@ func (s *Server) handleSaveChannel(w http.ResponseWriter, r *http.Request) {
 	if isNew {
 		msg = "Channel added. Add it to a rule below so alerts reach it."
 	}
+	if s.sendsSecretInClear(form) {
+		msg += " Its password travels over plain http, readable for anyone on the way: use an https address if there is one."
+	}
 	redirectFlash(w, r, "/settings/alerts", msg)
+}
+
+// sendsSecretInClear reports whether a channel sends a token over http to
+// another machine.
+func (s *Server) sendsSecretInClear(ch *channel) bool {
+	to := ""
+	switch {
+	case ch.Ntfy != nil && ch.Ntfy.Token != "":
+		to = ch.Ntfy.Server
+	case ch.Webhook != nil && ch.Webhook.Auth != "":
+		to, _ = s.open(ch.ID, "url", ch.Webhook.URL)
+	}
+	u, err := url.Parse(to)
+	if err != nil || u.Scheme != "http" {
+		return false
+	}
+	ip := net.ParseIP(u.Hostname())
+	return u.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback())
 }
 
 // parseChannel reads the channel form into ch and validates it.

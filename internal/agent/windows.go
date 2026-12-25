@@ -33,10 +33,7 @@ func (a *Agent) setupWindows(r *jobs.Runner) {
 			a.log.Warn("Windows Update control", "conflict", st.Conflict)
 		}
 	}
-	// Windows Update: cumulative updates take long to download (4.8 GB at
-	// about 6 Mbit/s on the first real host: nearly 2 hours) and install,
-	// and the restart after them can take 10 minutes or more.
-	r.Register(jobs.TypePatch, 4*time.Hour, a.patchJob)
+	// The restart after cumulative updates can take 10 minutes or more.
 	rebootWait = 45 * time.Minute
 	relup := refuse("release upgrades are not available on Windows")
 	r.Register(jobs.TypeRelPrecheck, time.Minute, relup)

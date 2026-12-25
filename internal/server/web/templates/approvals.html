@@ -51,8 +51,9 @@
   {{end}}
 </section>
 {{end}}{{end}}
-{{$quiet := 0}}{{range .Groups}}{{if not .Rows}}{{$quiet = 1}}{{end}}{{end}}
-{{if $quiet}}<p class="muted">Nothing waiting in {{$first := true}}{{range .Groups}}{{if not .Rows}}{{if not $first}}, {{end}}{{$first = false}}<a href="/policies/{{.G.ID}}">{{.G.Name}}</a>{{end}}{{end}}: every host there is up to date or decided.</p>{{end}}
+{{template "pager" .Pager}}
+{{$quiet := 0}}{{range .Groups}}{{if not .N}}{{$quiet = 1}}{{end}}{{end}}
+{{if $quiet}}<p class="muted">Nothing waiting in {{$first := true}}{{range .Groups}}{{if not .N}}{{if not $first}}, {{end}}{{$first = false}}<a href="/policies/{{.G.ID}}">{{.G.Name}}</a>{{end}}{{end}}: every host there is up to date or decided.</p>{{end}}
 {{if not .Groups}}
 <p class="muted">No group uses approvals: every policy is in <code>auto</code> mode. Change a group's approval mode on Policies.</p>
 {{end}}

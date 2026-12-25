@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"time"
+
+	"github.com/sentinel-communications/minirmm-open/internal/api"
 )
 
 // maxAuditDetail has room for a script run on the most hosts allowed.
@@ -25,8 +27,8 @@ type AuditEntry struct {
 // log them rather than fail the action that was already taken.
 func (s *Store) Audit(ctx context.Context, actor, action, target, detail, ip string) error {
 	// Some of this comes from failed logins and agents: keep it bounded.
-	actor, action, target, ip = clipTo(actor, maxName), clipTo(action, maxName), clipTo(target, maxName), clipTo(ip, maxName)
-	detail = clipTo(detail, maxAuditDetail)
+	actor, action, target, ip = api.Clip(actor, maxName), api.Clip(action, maxName), api.Clip(target, maxName), api.Clip(ip, maxName)
+	detail = api.Clip(detail, maxAuditDetail)
 	_, err := s.db.ExecContext(ctx, `INSERT INTO audit (at, actor, action, target, detail, ip) VALUES (?, ?, ?, ?, ?, ?)`,
 		time.Now().Unix(), actor, action, target, detail, ip)
 	return err

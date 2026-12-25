@@ -20,8 +20,11 @@ import (
 
 const (
 	maxAgentBody = 1 << 20
-	maxHostname  = 253
-	maxScanBody  = 8 << 20 // a scan of a big host lists thousands of packages
+	// A job's output is at most 224 KiB, but JSON writes many characters as
+	// six (\u0000, \u003c).
+	maxResultBody = 2 << 20
+	maxHostname   = 253
+	maxScanBody   = 8 << 20 // a scan of a big host lists thousands of packages
 )
 
 func bodyLimit(r *http.Request) int64 {
@@ -30,6 +33,9 @@ func bodyLimit(r *http.Request) int64 {
 		return maxScanBody
 	case "/api/agent/inventory":
 		return maxInventoryBody
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/agent/jobs/") {
+		return maxResultBody
 	}
 	return maxAgentBody
 }
@@ -50,14 +56,14 @@ func (s *Server) TunnelHandler() http.Handler {
 func (s *Server) agentMux(guard func(http.HandlerFunc) http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/agent/enroll", s.handleEnroll)
-	mux.Handle("POST /api/agent/checkin", guard(s.handleCheckin))
-	mux.Handle("POST /api/agent/jobs/{id}/result", guard(s.handleJobResult))
-	mux.Handle("POST /api/agent/renew", guard(s.handleRenew))
-	mux.Handle("POST /api/agent/scan", guard(s.handleScan))
-	mux.Handle("POST /api/agent/progress", guard(s.handleProgress))
-	mux.Handle("POST /api/agent/inventory", guard(s.handleAgentInventory))
-	mux.Handle("POST /api/agent/update", guard(s.handleAgentUpdate))
-	mux.Handle("POST "+api.SignalPath, guard(s.handleSignal))
+	mux.Handle("POST /api/agent/checkin", guard(s.limited(s.checkins, s.handleCheckin)))
+	mux.Handle("POST /api/agent/jobs/{id}/result", guard(s.limited(s.reports, s.handleJobResult)))
+	mux.Handle("POST /api/agent/renew", guard(s.limited(s.renewals, s.handleRenew)))
+	mux.Handle("POST /api/agent/scan", guard(s.limited(s.reports, s.handleScan)))
+	mux.Handle("POST /api/agent/progress", guard(s.limited(s.reports, s.handleProgress)))
+	mux.Handle("POST /api/agent/inventory", guard(s.limited(s.reports, s.handleAgentInventory)))
+	mux.Handle("POST /api/agent/update", guard(s.limited(s.reports, s.handleAgentUpdate)))
+	mux.Handle("POST "+api.SignalPath, guard(s.limited(s.signals, s.handleSignal)))
 	mux.Handle("GET "+api.ConsolePath+"{id}", guard(s.handleAgentConsole))
 	return protocolGate(mux)
 }
@@ -135,6 +141,9 @@ type agentIdentity struct {
 	ID        string
 	Serial    string // certificate serial used on this connection ("" on the tunnel)
 	Transport string // lan or tunnel: the path this request came in on
+	// As stored: the protocol it last spoke, and the path it should take.
+	Protocol      int
+	TransportWant string
 }
 
 func agentFrom(ctx context.Context) agentIdentity {
@@ -192,7 +201,7 @@ func (s *Server) requireAgent(h http.HandlerFunc) http.Handler {
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, bodyLimit(r))
-		h(w, r.WithContext(context.WithValue(ctx, agentCtxKey{}, agentIdentity{ID: id, Serial: serial, Transport: api.TransportLAN})))
+		h(w, r.WithContext(context.WithValue(ctx, agentCtxKey{}, agentIdentity{id, serial, api.TransportLAN, auth.Protocol, auth.TransportWant})))
 	})
 }
 
@@ -225,16 +234,18 @@ func (s *Server) requireAgentToken(h http.HandlerFunc) http.Handler {
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, bodyLimit(r))
-		h(w, r.WithContext(context.WithValue(ctx, agentCtxKey{}, agentIdentity{ID: id, Serial: auth.CertSerial, Transport: api.TransportTunnel})))
+		h(w, r.WithContext(context.WithValue(ctx, agentCtxKey{}, agentIdentity{id, auth.CertSerial, api.TransportTunnel, auth.Protocol, auth.TransportWant})))
 	})
 }
 
 func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	ip := agentIP(r)
-	if !s.enrollLimit.Allow(ip) {
+	g := take(budget{s.enrollLimit, networkOf(ip)}) // many hosts can share an address: only wrong tokens count
+	if g == nil {
 		agentError(w, http.StatusTooManyRequests, "too many enrollment attempts", "")
 		return
 	}
+	defer g.done()
 	var req api.EnrollRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxAgentBody)).Decode(&req); err != nil {
 		agentError(w, http.StatusBadRequest, "bad request body", "")
@@ -244,8 +255,9 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	groupID, err := s.st.ConsumeEnrollToken(ctx, req.Token)
 	if errors.Is(err, store.ErrTokenInvalid) {
+		g.wrong = true
 		s.log.Warn("enrollment refused: bad token", "ip", ip, "hostname", req.Facts.Hostname)
-		_ = s.st.Audit(ctx, "agent", "agent.enroll-refused", "", "hostname="+req.Facts.Hostname, ip)
+		s.auditStranger(ctx, "agent", "agent.enroll-refused", "hostname="+req.Facts.Hostname, ip)
 		agentError(w, http.StatusForbidden, "enrollment token invalid or expired", api.CodeBadToken)
 		return
 	} else if err != nil {
@@ -318,9 +330,11 @@ func (s *Server) handleCheckin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	proto := requestProtocol(ctx)
-	if err := s.st.SetAgentProtocol(ctx, a.ID, proto); err != nil {
-		s.internalError(w, err)
-		return
+	if proto != a.Protocol {
+		if err := s.st.SetAgentProtocol(ctx, a.ID, proto); err != nil {
+			s.internalError(w, err)
+			return
+		}
 	}
 	var only []string
 	if proto < minFullProtocol() {
@@ -344,6 +358,7 @@ func (s *Server) handleCheckin(w http.ResponseWriter, r *http.Request) {
 		NextCheckinSec:  int(s.cfg.CheckinInterval / time.Second),
 		ServerTime:      time.Now().UTC(),
 		ScanIntervalSec: int(s.cfg.ScanInterval / time.Second),
+		Transport:       a.TransportWant,
 	}
 	if cc, err := s.consoleSettings(ctx); err != nil {
 		s.log.Error("console settings", "err", err)
@@ -359,10 +374,6 @@ func (s *Server) handleCheckin(w http.ResponseWriter, r *http.Request) {
 	// move on promptly (plan: 5 seconds during a run).
 	if busy, err := s.st.InActiveRun(ctx, a.ID); err == nil && busy {
 		resp.NextCheckinSec = min(resp.NextCheckinSec, 5)
-	}
-	if resp.Transport, err = s.st.TransportOverride(ctx, a.ID); err != nil {
-		s.internalError(w, err)
-		return
 	}
 	ts, err := s.tunnelSettings(ctx)
 	if err != nil {
@@ -404,9 +415,7 @@ func (s *Server) handleJobResult(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, err)
 		return
 	}
-	if err := s.st.TouchAgent(r.Context(), a.ID, time.Now()); err != nil {
-		s.log.Error("recording agent activity", "agent", a.ID, "err", err)
-	}
+	s.st.TouchAgent(a.ID, time.Now())
 	// Alert once per outcome: not for a resent result, nor for a late
 	// failure after the server had already timed the job out.
 	if before != nil && before.AgentID == a.ID && (before.Open() || before.ClosedByServer && before.Status != api.JobFailed) {

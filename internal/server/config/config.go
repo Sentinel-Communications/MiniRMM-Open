@@ -70,6 +70,11 @@ type Config struct {
 	OfflineAfterMissed int           `yaml:"offline_after_missed"`
 	SessionLifetime    time.Duration `yaml:"session_lifetime"`
 
+	// HistoryDays is how long finished jobs and runs are kept, AuditDays
+	// how long audit entries are (0: for good).
+	HistoryDays int `yaml:"history_days"`
+	AuditDays   int `yaml:"audit_days"`
+
 	// LogLevel is debug, info, warn or error.
 	LogLevel string `yaml:"log_level"`
 
@@ -100,18 +105,22 @@ func Defaults() Config {
 		ScanInterval:       6 * time.Hour,
 		OfflineAfterMissed: 3,
 		SessionLifetime:    12 * time.Hour,
+		HistoryDays:        90,
+		AuditDays:          365,
 		LogLevel:           "info",
 		BackupKeep:         14,
 	}
 }
 
 // Load reads the file at path over the defaults and resolves machine-dependent
-// defaults. A missing file is not an error: the defaults are used.
+// defaults. The file at DefaultPath may be missing: the defaults are used. Any
+// other has to be there, or a typing error would lead to the installed
+// server's data.
 func Load(path string) (*Config, error) {
 	c := Defaults()
 	b, err := os.ReadFile(path)
 	switch {
-	case errors.Is(err, os.ErrNotExist):
+	case errors.Is(err, os.ErrNotExist) && path == DefaultPath:
 	case err != nil:
 		return nil, err
 	default:
@@ -218,6 +227,15 @@ func (c *Config) Resolve() error {
 	}
 	if c.OfflineAfterMissed < 1 {
 		return errors.New("offline_after_missed must be at least 1")
+	}
+	if c.SessionLifetime < 5*time.Minute || c.SessionLifetime > 90*24*time.Hour {
+		return errors.New("session_lifetime must be between 5m and 2160h")
+	}
+	if c.HistoryDays < 7 {
+		return errors.New("history_days must be at least 7")
+	}
+	if c.AuditDays != 0 && c.AuditDays < 30 {
+		return errors.New("audit_days must be at least 30, or 0 to keep the audit log for good")
 	}
 	return nil
 }

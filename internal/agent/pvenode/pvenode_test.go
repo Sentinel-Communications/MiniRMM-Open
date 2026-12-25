@@ -2,6 +2,7 @@ package pvenode_test
 
 import (
 	"context"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -250,5 +251,127 @@ func TestMaintenanceStuck(t *testing.T) {
 	err := c.Env("pve1").Maintenance(context.Background(), "pve1", true, &out)
 	if err == nil || !strings.Contains(err.Error(), "HA guests still on pve1: vm:100") {
 		t.Fatalf("stuck maintenance: %v", err)
+	}
+}
+
+func TestParseGuestConfig(t *testing.T) {
+	cfg := pvenode.ParseGuestConfig("#backup%3A nightly\n#hostpci0: not a setting\nagent: 1\nname: web\nscsi0: local-zfs:vm-100-disk-0,size=32G\n" +
+		"smbios1: uuid=ABCD\nlxc.mount.entry: /dev/net/tun dev/net/tun none bind\n\n[PENDING]\nhostpci1: 02:00\n\n[before]\nhostpci2: 03:00\nlock: snapshot\n")
+	want := map[string]any{"agent": "1", "name": "web", "scsi0": "local-zfs:vm-100-disk-0,size=32G", "smbios1": "uuid=ABCD", "lxc.mount.entry": "/dev/net/tun dev/net/tun none bind"}
+	if !reflect.DeepEqual(cfg, want) {
+		t.Errorf("config %v", cfg)
+	}
+}
+
+// The guests' settings come from /etc/pve, not from one slow pvesh call
+// per guest; pvesh is only the way out when a file can't be read.
+func TestGuestConfigFromFile(t *testing.T) {
+	c := pvesim.New("homelab", 2)
+	c.AddGuest(&pvesim.Guest{VMID: 101, Type: "qemu", Name: "db", Node: "pve1", Config: map[string]any{"scsi0": "local-zfs:x,size=50G", "onboot": 1}})
+	c.AddGuest(&pvesim.Guest{VMID: 200, Type: "lxc", Name: "dns", Node: "pve2", Config: map[string]any{"rootfs": "local-zfs:y,size=8G", "mp0": "/mnt/data,mp=/data"}})
+	check := func(e pvenode.Env, calls int) {
+		t.Helper()
+		before := c.Count("pve1: pvesh get /nodes/")
+		f := pvenode.Collect(context.Background(), e, true)
+		if len(f.Errors) != 0 || len(f.Guests) != 2 {
+			t.Fatalf("%v %+v", f.Errors, f.Guests)
+		}
+		db, dns := f.Guests[0], f.Guests[1]
+		if !db.OnBoot || len(db.LocalDisks) != 1 || db.LocalDisks[0].Size != 50<<30 || db.Lock != "" || len(db.Passthrough) != 0 {
+			t.Errorf("db %+v", db)
+		}
+		if len(dns.LocalDisks) != 1 || len(dns.Passthrough) != 1 {
+			t.Errorf("dns %+v", dns)
+		}
+		if n := c.Count("pve1: pvesh get /nodes/") - before; n != calls {
+			t.Errorf("%d calls, want %d", n, calls)
+		}
+	}
+	e := c.Env("pve1")
+	check(e, 1) // the subscription
+	read := e.ReadFile
+	e.ReadFile = func(p string) ([]byte, error) {
+		if strings.HasPrefix(p, "/etc/pve/nodes/") {
+			return nil, os.ErrPermission
+		}
+		return read(p)
+	}
+	check(e, 3)
+}
+
+// What a node can't read must show up in Errors: a node that misses part
+// of the picture must not look empty and healthy.
+func TestCollectErrors(t *testing.T) {
+	fails := func(prefix, out string, code int) func(c *pvesim.Cluster) {
+		return func(c *pvesim.Cluster) {
+			c.Hook = func(_, call string) (string, int, bool) { return out, code, strings.HasPrefix(call, prefix) }
+		}
+	}
+	for name, x := range map[string]struct {
+		prep func(c *pvesim.Cluster)
+		want string
+	}{
+		"complete":             {func(*pvesim.Cluster) {}, ""},
+		"status fails":         {fails("pvesh get /cluster/status", "Connection refused", 111), "cluster status: "},
+		"resources fail":       {fails("pvesh get /cluster/resources", "ipcc_send_rec[1] failed", 111), "cluster resources: "},
+		"resources empty":      {fails("pvesh get /cluster/resources", "[]", 0), "cluster resources: this node is not in the list"},
+		"ha fails":             {fails("pvesh get /cluster/ha/resources", "no", 2), "ha resources: "},
+		"ceph health fails":    {fails("ceph health", "RADOS timed out", 1), "ceph health: exit 1: RADOS timed out"},
+		"ceph health garbled":  {fails("ceph health", "nothing", 0), "ceph health: the answer could not be read"},
+		"ceph pg stat fails":   {fails("ceph pg stat", "RADOS timed out", 1), "ceph pg stat: exit 1: RADOS timed out"},
+		"ceph pg stat garbled": {fails("ceph pg stat", "{", 0), "ceph pg stat: the answer could not be read"},
+	} {
+		c := pvesim.New("homelab", 3)
+		c.Ceph, c.PGs, c.PGClean = true, 128, 128
+		c.AddGuest(&pvesim.Guest{VMID: 101, Type: "qemu", Node: "pve1", HA: true})
+		x.prep(c)
+		f := pvenode.Collect(context.Background(), c.Env("pve1"), true)
+		if x.want == "" && len(f.Errors) != 0 || x.want != "" && !strings.HasPrefix(strings.Join(f.Errors, "\n"), x.want) {
+			t.Errorf("%s: errors %q", name, f.Errors)
+		}
+	}
+}
+
+func TestRunningGuests(t *testing.T) {
+	ctx := context.Background()
+	c := pvesim.New("homelab", 2)
+	c.AddGuest(&pvesim.Guest{VMID: 101, Type: "qemu", Name: "db", Node: "pve1"})
+	c.AddGuest(&pvesim.Guest{VMID: 102, Type: "qemu", Node: "pve1", Status: "stopped"})
+	c.AddGuest(&pvesim.Guest{VMID: 200, Type: "lxc", Name: "dns", Node: "pve1"})
+	c.AddGuest(&pvesim.Guest{VMID: 300, Type: "lxc", Node: "pve2"})
+	c.Unknown = true // the cluster's list doesn't know; the node does
+	cl, l, err := c.Env("pve1").RunningGuests(ctx)
+	if err != nil || !cl || !reflect.DeepEqual(l, []string{"CT 200 (dns)", "VM 101 (db)"}) {
+		t.Errorf("%v %v %v", cl, l, err)
+	}
+	c.Do(func() {
+		c.Hook = func(_, call string) (string, int, bool) {
+			return "no", 2, call == "pvesh get /nodes/pve1/lxc --output-format json"
+		}
+	})
+	if _, _, err := c.Env("pve1").RunningGuests(ctx); err == nil {
+		t.Error("an unreadable list counted as no guests")
+	}
+	s := pvesim.New("", 1)
+	s.AddGuest(&pvesim.Guest{VMID: 100, Type: "qemu", Node: "pve1"})
+	if cl, l, err := s.Env("pve1").RunningGuests(ctx); err != nil || cl || len(l) != 1 {
+		t.Errorf("standalone: %v %v %v", cl, l, err)
+	}
+}
+
+// A guest whose status the cluster doesn't know is asked about directly:
+// "unknown" is not "already shut down".
+func TestMoveUnknownStatus(t *testing.T) {
+	c := pvesim.New("homelab", 2)
+	c.Unknown = true
+	c.AddGuest(&pvesim.Guest{VMID: 101, Type: "qemu", Node: "pve1"})
+	c.AddGuest(&pvesim.Guest{VMID: 102, Type: "qemu", Node: "pve1"})
+	var out strings.Builder
+	e := c.Env("pve1")
+	if err := e.Move(context.Background(), api.PVEMove{VMID: 101, Action: "shutdown"}, &out); err != nil || c.Guest(101).Status != "stopped" {
+		t.Errorf("shutdown: %v %s\n%s", err, c.Guest(101).Status, out.String())
+	}
+	if err := e.Move(context.Background(), api.PVEMove{VMID: 102, Action: "start"}, &out); err != nil || !strings.Contains(out.String(), "102 is already running") {
+		t.Errorf("start: %v\n%s", err, out.String())
 	}
 }

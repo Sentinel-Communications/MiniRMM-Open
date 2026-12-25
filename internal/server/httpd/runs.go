@@ -36,6 +36,8 @@ func (s *Server) runEngine(ctx context.Context) {
 
 // RunEngineOnce does one scheduler and batcher pass (tests call it).
 func (s *Server) RunEngineOnce(ctx context.Context, now time.Time) {
+	s.engineMu.Lock()
+	defer s.engineMu.Unlock()
 	s.runMu.Lock()
 	defer s.runMu.Unlock()
 	if err := s.schedule(ctx, now); err != nil && ctx.Err() == nil {
@@ -52,6 +54,11 @@ func (s *Server) RunEngineOnce(ctx context.Context, now time.Time) {
 		return
 	}
 	for _, r := range runs {
+		// Its state now: while Proxmox was asked for another one, an admin
+		// may have pressed a button.
+		if r, err = s.st.GetRun(ctx, r.ID); err != nil || r.State != store.RunRunning {
+			continue
+		}
 		adv := s.advance
 		switch r.Kind {
 		case store.RunKindRolling:
@@ -64,6 +71,24 @@ func (s *Server) RunEngineOnce(ctx context.Context, now time.Time) {
 		}
 	}
 }
+
+// offLock runs f without the lock on the runs. f asks Proxmox, which may
+// take half a minute not to answer, and the buttons on the pages must not
+// wait for that. The run may have been stopped when it returns.
+func (s *Server) offLock(ctx context.Context, r *store.Run, f func()) {
+	func() {
+		s.runMu.Unlock()
+		defer s.runMu.Lock()
+		f()
+	}()
+	if by, err := s.st.RunStoppedBy(ctx, r.ID); err == nil {
+		r.StoppedBy = by
+	}
+}
+
+// slowPass is how long one run may wait for Proxmox in a pass. The rest of
+// its hosts come in the next one, after the other runs.
+var slowPass = 20 * time.Second
 
 // schedule starts runs for policies whose window has begun.
 func (s *Server) schedule(ctx context.Context, now time.Time) error {
@@ -156,17 +181,16 @@ func (s *Server) advance(ctx context.Context, r *store.Run, now time.Time) error
 		return err
 	}
 	p := r.Policy
+	began := time.Now()
+	slow := func() bool { return time.Since(began) > slowPass }
 	// 1. Active hosts: follow their jobs.
-	stopping := false
-	for _, h := range hosts {
-		if strings.HasPrefix(h.Detail, stoppedBy) {
-			stopping = true
-		}
-	}
 	for _, h := range hosts {
 		switch h.State {
 		case store.HostSnapshotting:
-			if err := s.followSnapshot(ctx, r, h, now, stopping); err != nil {
+			if slow() {
+				continue
+			}
+			if err := s.followSnapshot(ctx, r, h, now); err != nil {
 				return err
 			}
 		case store.HostPatching:
@@ -196,12 +220,15 @@ func (s *Server) advance(ctx context.Context, r *store.Run, now time.Time) error
 		if h.State != store.HostPending {
 			continue
 		}
+		before := *h
 		switch {
+		case r.StoppedBy != "":
+			h.State, h.Detail = store.HostSkipped, stoppedBy+r.StoppedBy
 		case stopped:
 			h.State, h.Detail = store.HostSkipped, fmt.Sprintf("not started: the run stopped after %d failures", failed)
 		case windowOver:
 			h.State, h.Detail = store.HostSkipped, "not started before the window ended"+waitingWhy(h.Detail)
-		case active >= p.BatchSize:
+		case active >= p.BatchSize, slow():
 			continue
 		default:
 			started, err := s.release(ctx, r, h, now)
@@ -211,12 +238,9 @@ func (s *Server) advance(ctx context.Context, r *store.Run, now time.Time) error
 			if started {
 				active++
 			}
-			if !store.HostFinal(h.State) && h.State != store.HostPatching && h.State != store.HostSnapshotting {
-				if err := s.st.UpdateRunHost(ctx, h); err != nil {
-					return err
-				}
-				continue
-			}
+		}
+		if *h == before {
+			continue // still waiting for the same thing
 		}
 		if err := s.st.UpdateRunHost(ctx, h); err != nil {
 			return err
@@ -225,25 +249,24 @@ func (s *Server) advance(ctx context.Context, r *store.Run, now time.Time) error
 	s.approvalsWaiting(ctx, r, hosts)
 	// 3. Summary, and the end of the run.
 	counts := map[string]int{}
-	done, adminStop := true, ""
+	done := true
 	for _, h := range hosts {
 		counts[h.State]++
-		if strings.HasPrefix(h.Detail, stoppedBy) {
-			adminStop = h.Detail
-		}
 		if !store.HostFinal(h.State) {
 			done = false
 		}
 	}
 	summary := runSummary(counts)
+	if r.StoppedBy != "" {
+		summary = stoppedBy + r.StoppedBy + "; " + summary
+	}
 	if !done {
 		return s.st.SetRunSummary(ctx, r.ID, summary)
 	}
 	state := store.RunDone
 	switch {
-	case adminStop != "":
+	case r.StoppedBy != "":
 		state = store.RunStopped
-		summary = adminStop + "; " + summary
 	case stopped:
 		state = store.RunStopped
 		summary = fmt.Sprintf("stopped after %d failures (threshold %d); %s", failed, p.FailureThreshold, summary)
@@ -253,7 +276,7 @@ func (s *Server) advance(ctx context.Context, r *store.Run, now time.Time) error
 	}
 	s.log.Info("patch run ended", "run", r.ID, "group", r.GroupName, "state", state, "summary", summary)
 	_ = s.st.Audit(ctx, "system", "run.end", "", fmt.Sprintf("run=%s group=%q state=%s %s", r.ID, r.GroupName, state, summary), "")
-	s.runEnded(ctx, r, state, summary, stopped && adminStop == "")
+	s.runEnded(ctx, r, state, summary, stopped && r.StoppedBy == "")
 	return nil
 }
 
@@ -332,9 +355,15 @@ func (s *Server) release(ctx context.Context, r *store.Run, h *store.RunHost, no
 		return false, nil
 	}
 	if r.Policy.Snapshot {
-		out, note, err := s.beforePatch(ctx, r, h, a, now)
+		var out snapOutcome
+		var note string
+		s.offLock(ctx, r, func() { out, note, err = s.beforePatch(ctx, r, h, a, now) })
 		if err != nil {
 			return false, err
+		}
+		if r.StoppedBy != "" && out != snapStarted && !store.HostFinal(h.State) {
+			h.State, h.Detail = store.HostSkipped, stoppedBy+r.StoppedBy
+			return false, nil
 		}
 		switch out {
 		case snapStarted:
@@ -526,7 +555,17 @@ func (s *Server) followPatch(ctx context.Context, r *store.Run, h *store.RunHost
 			h.State, h.Detail = store.HostDone, "patched; reboots are off in this policy"+ctxNote
 			break
 		}
-		jobID, err := s.st.QueueRunJob(ctx, r.ID, h.AgentID, "reboot", map[string]string{api.ParamMode: mode, api.ParamRunID: r.ID}, "run:"+r.ID)
+		// An admin may have pressed Reboot meanwhile: once is enough.
+		jobID := ""
+		open, err := s.st.ListAllJobs(ctx, store.JobFilter{AgentID: h.AgentID, Type: "reboot", Status: "open"}, 10)
+		for _, o := range open {
+			if m := o.Params[api.ParamMode]; m == api.RebootNow || m == mode {
+				jobID = o.ID
+			}
+		}
+		if err == nil && jobID == "" {
+			jobID, err = s.st.QueueRunJob(ctx, r.ID, h.AgentID, "reboot", map[string]string{api.ParamMode: mode, api.ParamRunID: r.ID}, "run:"+r.ID)
+		}
 		if err != nil {
 			return err
 		}
@@ -580,7 +619,7 @@ func lastLine(s string) string {
 		s = s[i+1:]
 	}
 	if len(s) > 300 {
-		s = s[:300] + "…"
+		s = api.Clip(s, 300) + "…"
 	}
 	return s
 }

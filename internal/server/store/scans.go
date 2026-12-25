@@ -50,12 +50,7 @@ const (
 // delayed resend); the caller treats it as accepted.
 var ErrStaleScan = errors.New("store: older than the stored scan")
 
-func clip(s string) string {
-	if len(s) > maxField {
-		return s[:maxField]
-	}
-	return s
-}
+func clip(s string) string { return api.Clip(s, maxField) }
 
 func clipList(in []string, n int) []string {
 	if len(in) > n {
@@ -75,7 +70,7 @@ func (s *Store) SaveScan(ctx context.Context, agentID string, r *api.ScanReport)
 	if len(r.Packages) > MaxScanPackages {
 		return errors.New("store: too many packages in scan")
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx)
 	if err != nil {
 		return err
 	}
@@ -246,8 +241,7 @@ func (s *Store) ListJobs(ctx context.Context, agentID string, limit int) ([]*Job
 // (so "Scan now" twice does not queue two scans).
 func (s *Store) HasOpenJob(ctx context.Context, agentID, typ string) (bool, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM jobs WHERE agent_id = ? AND type = ? AND status IN (?, ?, ?)`,
-		agentID, typ, JobQueued, JobSent, JobRunning).Scan(&n)
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM jobs WHERE agent_id = ? AND type = ? AND `+openJob, agentID, typ).Scan(&n)
 	return n > 0, err
 }
 

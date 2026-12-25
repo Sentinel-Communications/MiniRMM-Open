@@ -44,6 +44,7 @@ func (h *m5host) restart(t *testing.T) {
 	t.Helper()
 	a, err := agent.New(agentCfgs[h.c], slog.New(slog.NewTextHandler(io.Discard, nil)), "test",
 		agent.WithPatcher(func(context.Context) (patcher.Patcher, error) { return h.fake, nil }),
+		agent.WithInstalling(func() string { return "" }),
 		agent.WithReboot(func(context.Context) error { h.boot = append(h.boot, "reboot"); return nil }))
 	if err != nil {
 		t.Fatal(err)

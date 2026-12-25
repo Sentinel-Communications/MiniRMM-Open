@@ -25,7 +25,7 @@ type PVEGuest struct {
 
 // ReplaceGuests stores the result of a sync.
 func (s *Store) ReplaceGuests(ctx context.Context, gs []PVEGuest, now time.Time) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx)
 	if err != nil {
 		return err
 	}

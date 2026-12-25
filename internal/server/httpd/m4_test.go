@@ -99,6 +99,7 @@ type m4env struct {
 	boots []string // reboot calls
 	ag    *agent.Agent
 	boot  time.Time // system boot time given to new agents; zero: the real one
+	extra []agent.Option
 }
 
 func (e *m4env) newAgent(t *testing.T) *agent.Agent {
@@ -107,7 +108,9 @@ func (e *m4env) newAgent(t *testing.T) *agent.Agent {
 	opts := []agent.Option{
 		agent.WithPatcher(func(context.Context) (patcher.Patcher, error) { return e.fake, nil }),
 		agent.WithReboot(func(context.Context) error { e.boots = append(e.boots, "reboot"); return nil }),
+		agent.WithInstalling(func() string { return "" }),
 	}
+	opts = append(opts, e.extra...)
 	if !e.boot.IsZero() {
 		opts = append(opts, agent.WithBootTime(e.boot))
 	}
@@ -133,7 +136,11 @@ func (e *m4env) lastJob(t *testing.T, typ string) *store.JobRow {
 	if err != nil || len(js) == 0 {
 		t.Fatalf("no %s job: %v", typ, err)
 	}
-	return js[0]
+	j, err := e.ts.st.GetJob(context.Background(), js[0].ID) // lists have no output
+	if err != nil {
+		t.Fatal(err)
+	}
+	return j
 }
 
 func setupM4(t *testing.T) *m4env {
@@ -372,6 +379,9 @@ func TestBulkCancelTimeout(t *testing.T) {
 	// A long job: the agent does not check in while it runs, but its
 	// progress posts keep the host online (it was shown offline while the
 	// live log was streaming).
+	if err := ts.st.Flush(ctx, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := ts.st.DB().ExecContext(ctx, `UPDATE agents SET last_seen = last_seen - 3600 WHERE id = ?`, e.id); err != nil {
 		t.Fatal(err)
 	}
@@ -388,22 +398,41 @@ func TestBulkCancelTimeout(t *testing.T) {
 	if !strings.Contains(body, "data-poll") || !strings.Contains(body, "working...") {
 		t.Fatal("running job page should poll and show progress")
 	}
-	closed, err := ts.st.TimeOutJobs(ctx, time.Now().Add(3*time.Hour), func(*store.JobRow) time.Duration { return time.Hour }, 10*time.Minute)
-	if err != nil || len(closed) != 1 || closed[0].ID != patch.ID {
-		t.Fatalf("timeout: %v %d", err, len(closed))
-	}
-	j, _ := ts.st.GetJob(ctx, patch.ID)
-	if j.Status != api.JobFailed || !j.ClosedByServer || !strings.Contains(j.Output, "no result from the agent") {
-		t.Fatalf("%+v", j)
+	// Late by its limit, or silent for too long.
+	for _, c := range []struct {
+		after          time.Duration
+		limit, silence time.Duration
+		want           string // "" = not yet
+	}{
+		{65 * time.Minute, time.Hour, 0, ""},
+		{65 * time.Minute, 4 * time.Hour, time.Hour, ""},
+		{75 * time.Minute, 4 * time.Hour, time.Hour, "no sign of life from the agent for 1h10m0s"},
+		{75 * time.Minute, time.Hour, 0, "no result from the agent within 1h10m0s"},
+	} {
+		if _, err := ts.st.DB().ExecContext(ctx, `UPDATE jobs SET status = 'running', output = 'x', closed_by_server = 0, finished_at = NULL WHERE id = ?`, patch.ID); err != nil {
+			t.Fatal(err)
+		}
+		closed, err := ts.st.TimeOutJobs(ctx, time.Now().Add(c.after), func(j *store.JobRow) (time.Duration, time.Duration) {
+			if j.Type != "patch" || j.OSID == "" {
+				t.Errorf("limits asked for %+v", j)
+			}
+			return c.limit, c.silence
+		}, 10*time.Minute)
+		if err != nil || (len(closed) == 1) != (c.want != "") {
+			t.Fatalf("%+v: %v %d", c, err, len(closed))
+		}
+		if j, _ := ts.st.GetJob(ctx, patch.ID); c.want != "" && (closed[0].ID != patch.ID || j.Status != api.JobFailed || !j.ClosedByServer || !strings.Contains(j.Output, c.want)) {
+			t.Fatalf("%+v: %+v", c, j)
+		}
 	}
 	if err := e.c.SendResult(ctx, api.JobResult{JobID: patch.ID, Attempt: patch.Attempt, Status: api.JobDone, Output: "late but fine", StartedAt: time.Now(), FinishedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if j, _ = ts.st.GetJob(ctx, patch.ID); j.Status != api.JobDone || j.ClosedByServer {
+	if j, _ := ts.st.GetJob(ctx, patch.ID); j.Status != api.JobDone || j.ClosedByServer {
 		t.Fatalf("late result: %+v", j)
 	}
 	// Progress for a finished or unknown job: 410.
-	err = e.c.SendProgress(ctx, api.JobProgress{JobID: patch.ID, Attempt: patch.Attempt, Output: "x"})
+	err := e.c.SendProgress(ctx, api.JobProgress{JobID: patch.ID, Attempt: patch.Attempt, Output: "x"})
 	if !client.IsStatus(err, http.StatusGone) {
 		t.Fatalf("stale progress: %v", err)
 	}

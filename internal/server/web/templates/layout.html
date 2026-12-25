@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{block "title" .}}MiniRMM{{end}}</title>
-<link rel="stylesheet" href="/static/app.css">
-<script src="/static/app.js" defer></script>
+<link rel="stylesheet" href="{{static "app.css"}}">
+<script src="{{static "app.js"}}" defer></script>
 </head>
 <body>
 {{if .User}}
@@ -36,6 +36,8 @@
 <footer class="muted">MiniRMM {{.Version}}{{if .Source}} · free software under the AGPL-3.0 · <a href="{{.Source}}">source code</a>{{end}}</footer>
 </body>
 </html>
+
+{{define "pager"}}{{if or .Prev .Next}}<nav class="pager" aria-label="Pages">{{if .Prev}}<a class="button small ghost" href="{{.Prev}}">← Previous</a>{{end}}<span class="muted small">{{.From}} to {{.To}} of {{.Total}}</span>{{if .Next}}<a class="button small ghost" href="{{.Next}}">Next →</a>{{end}}</nav>{{end}}{{end}}
 
 {{define "jobstatus"}}<span class="tag js-{{.}}">{{.}}</span>{{end}}
 

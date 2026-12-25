@@ -45,9 +45,6 @@ func (s *Server) healthSettings(ctx context.Context) (healthConfig, error) {
 	return c, json.Unmarshal([]byte(raw), &c)
 }
 
-// healthKept is how long host history is kept.
-const healthKept = 30 * 24 * time.Hour
-
 // serviceAfter: a service must stay failed this long (restarts at boot).
 var serviceAfter = 5 * time.Minute
 
@@ -209,12 +206,6 @@ func (s *Server) checkHealth(ctx context.Context, now time.Time, agents []*store
 			return err
 		}
 	}
-	if now.Sub(s.healthPruned) > time.Hour {
-		s.healthPruned = now
-		if err := s.st.PruneAgentMetrics(ctx, now.Add(-healthKept)); err != nil {
-			return err
-		}
-	}
 	return nil
 }
 
@@ -233,6 +224,18 @@ func (s *Server) updateHostProblems(ctx context.Context, now time.Time, a *store
 			p.Since = now
 		}
 		if !p.Raised && now.Sub(p.Since) >= p.Wait {
+			// Many at once say no more than a few and one that points here.
+			if n := s.hostAlerts.Count(a.ID); n > alertsPerHost {
+				if n == alertsPerHost+1 {
+					if err := s.raiseAt(ctx, alertIn{Type: alertHostHealth, Key: a.ID + ":more", AgentID: a.ID, Path: path,
+						Title: name + ": more problems than can be sent one by one",
+						Body:  fmt.Sprintf("%s has %d problems now. After %d alerts in an hour, the others are only on its page.", name, len(found), alertsPerHost)}, now); err != nil {
+						return nil, err
+					}
+				}
+				keep = append(keep, p)
+				continue
+			}
 			id, err := s.raiseID(ctx, now, alertIn{Type: alertHostHealth, Key: a.ID + ":" + p.Key, AgentID: a.ID, Path: path,
 				Title: name + ": " + p.Text, Body: fmt.Sprintf("%s: %s.", name, p.Text)})
 			if err != nil {

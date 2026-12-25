@@ -79,6 +79,12 @@ type Cluster struct {
 	// HAStuck keeps HA guests on a node in maintenance (the HA manager
 	// does not move them).
 	HAStuck bool
+	// Hook may answer a command itself: a Proxmox that fails, or gives
+	// half an answer. It runs under the cluster lock.
+	Hook func(node, call string) (out string, code int, done bool)
+	// Unknown: pvestatd does not report, so the resource list gives every
+	// guest's status as "unknown".
+	Unknown bool
 	sleeps  int
 	tasks   map[string]string // UPID → exitstatus
 	seq     int
@@ -214,11 +220,44 @@ func (c *Cluster) readFile(node, p string) ([]byte, error) {
 		if c.Ceph {
 			return []byte("[global]\n"), nil
 		}
+	case "/etc/pve/corosync.conf":
+		if c.Name != "" {
+			return []byte("totem {\n}\n"), nil
+		}
+	}
+	if b := c.guestFile(p); b != nil {
+		return b, nil
 	}
 	if s, ok := n.Sources[p]; ok {
 		return []byte(s), nil
 	}
 	return nil, os.ErrNotExist
+}
+
+// guestFile renders a guest's file in /etc/pve/nodes, or returns nil.
+func (c *Cluster) guestFile(p string) []byte {
+	for _, g := range c.Guests {
+		dir := "qemu-server"
+		if g.Type == "lxc" {
+			dir = "lxc"
+		}
+		if p != fmt.Sprintf("/etc/pve/nodes/%s/%s/%d.conf", g.Node, dir, g.VMID) {
+			continue
+		}
+		var keys []string
+		for k := range g.Config {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		var b strings.Builder
+		b.WriteString("#a note: with a colon\nname: " + g.Name + "\n")
+		for _, k := range keys {
+			fmt.Fprintf(&b, "%s: %v\n", k, g.Config[k])
+		}
+		b.WriteString("\n[before-upgrade]\nhostpci7: 0000:07:00\nlock: backup\n") // a snapshot: not in effect
+		return []byte(b.String())
+	}
+	return nil
 }
 
 func ok(v any) ([]byte, []byte, int, error) {
@@ -233,6 +272,14 @@ func (c *Cluster) run(node, name string, args []string) ([]byte, []byte, int, er
 	defer c.mu.Unlock()
 	call := strings.TrimSpace(name + " " + strings.Join(args, " "))
 	c.Calls = append(c.Calls, node+": "+call)
+	if c.Hook != nil {
+		if out, code, done := c.Hook(node, call); done {
+			if code != 0 {
+				return nil, []byte(out + "\n"), code, nil
+			}
+			return []byte(out), nil, 0, nil
+		}
+	}
 	n := c.node(node)
 	switch name {
 	case "pveversion":
@@ -431,6 +478,10 @@ func (c *Cluster) pvesh(local string, args []string) ([]byte, []byte, int, error
 				if g.HA {
 					m["hastate"] = "started"
 				}
+				if c.Unknown {
+					m["status"] = "unknown"
+					delete(m, "maxmem")
+				}
 				out = append(out, m)
 			}
 			return ok(out)
@@ -460,6 +511,21 @@ func (c *Cluster) pvesh(local string, args []string) ([]byte, []byte, int, error
 			return ok([]any{})
 		case len(parts) == 3 && parts[0] == "nodes" && parts[2] == "subscription":
 			return ok(map[string]any{"status": c.node(parts[1]).Sub})
+		case len(parts) == 3 && parts[0] == "nodes" && (parts[2] == "qemu" || parts[2] == "lxc"):
+			out := []map[string]any{}
+			for _, g := range c.Guests {
+				if g.Node == parts[1] && g.Type == parts[2] {
+					out = append(out, map[string]any{"vmid": g.VMID, "name": g.Name, "status": g.Status})
+				}
+			}
+			return ok(out)
+		case len(parts) == 6 && parts[0] == "nodes" && parts[4] == "status" && parts[5] == "current":
+			id, _ := strconv.Atoi(parts[3])
+			g := c.guest(id)
+			if g == nil || g.Node != parts[1] {
+				return fail("no such guest")
+			}
+			return ok(map[string]any{"status": g.Status})
 		case len(parts) == 5 && parts[0] == "nodes" && parts[4] == "config":
 			id, _ := strconv.Atoi(parts[3])
 			g := c.guest(id)

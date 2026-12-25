@@ -13,11 +13,11 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/sentinel-communications/minirmm-open/internal/agent/command"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/selfupdate"
 	"io"
 	"log/slog"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -236,6 +236,7 @@ func cmdRun(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go tidyLog(ctx, log)
 	err = a.Run(ctx)
 	log.Info("agent stopped")
 	return err
@@ -374,8 +375,8 @@ func cmdRelupExec(args []string) error {
 	}
 	r := &relup.Runner{Dir: args[0], Root: "/", Cmd: relup.ExecCmd, BootID: journal.BootID,
 		Reboot: func(ctx context.Context) error {
-			o, err := exec.CommandContext(ctx, "systemctl", "reboot").CombinedOutput()
-			if err != nil {
+			o, err := command.New(ctx, "systemctl", "reboot").CombinedOutput()
+			if err = command.OK(err); err != nil {
 				return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(o)))
 			}
 			return nil

@@ -8,10 +8,12 @@ package notify
 
 import (
 	"context"
+	"errors"
+	"net"
+	"net/http"
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 )
 
 // Priorities, as ntfy names them. PriorityNone means "never through ntfy".
@@ -77,12 +79,24 @@ func oneLine(s string) string {
 		return r
 	}, s)
 	s = strings.Join(strings.Fields(s), " ")
-	if len(s) > 200 {
-		s = s[:200]
-		for !utf8.ValidString(s) {
-			s = s[:len(s)-1]
-		}
-		s += "…"
+	return cut(s, 200)
+}
+
+// statusError is an HTTP answer other than 2xx.
+type statusError struct {
+	code int
+	msg  string
+}
+
+func (e *statusError) Error() string { return e.msg }
+
+// Down reports whether err says that the channel itself doesn't work right
+// now (no connection, no answer in time, overloaded), so that the next
+// message wouldn't get through either.
+func Down(err error) bool {
+	if se := new(statusError); errors.As(err, &se) {
+		return se.code == http.StatusTooManyRequests || se.code >= 500
 	}
-	return s
+	var ne net.Error
+	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ne)
 }

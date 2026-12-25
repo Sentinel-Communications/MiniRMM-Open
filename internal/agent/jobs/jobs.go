@@ -77,8 +77,12 @@ var guestOnly = map[string]bool{TypePatch: true, TypeReboot: true, TypeRelPreche
 // ProgressFunc reports a running job's output so far.
 type ProgressFunc func(job api.Job, outputTail string)
 
-// ProgressEvery is how often a running job reports progress.
-var ProgressEvery = 10 * time.Second
+// ProgressEvery is how often a running job reports new output; without any
+// it only says every ProgressQuiet that it still runs.
+var (
+	ProgressEvery = 10 * time.Second
+	ProgressQuiet = time.Minute
+)
 
 // Runner executes jobs one at a time.
 type Runner struct {
@@ -210,12 +214,18 @@ func (r *Runner) execute(ctx context.Context, job api.Job) (string, string) {
 		}
 		t := time.NewTicker(ProgressEvery)
 		defer t.Stop()
+		sent, last := int64(-1), time.Time{}
 		for {
 			select {
 			case <-stop:
 				return
 			case <-t.C:
+				n := out.Written()
+				if n == sent && time.Since(last) < ProgressQuiet {
+					continue
+				}
 				r.progress(job, out.Tail(64<<10))
+				sent, last = n, time.Now()
 			}
 		}
 	}()

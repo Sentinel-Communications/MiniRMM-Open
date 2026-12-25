@@ -109,6 +109,7 @@ table.hosts th a { color: inherit; }
 table.hosts th[aria-sort=ascending] a, table.hosts th[aria-sort=descending] a { color: var(--fg); }
 table.hosts tbody tr:has(input.sel:checked) { background: color-mix(in srgb, var(--accent) 10%, var(--card)); }
 table.hosts .none { padding: 18px 10px; }
+.pager { display: flex; gap: 10px; align-items: center; margin: 12px 0; }
 .bulk { position: sticky; bottom: 0; z-index: 5; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 12px 0 0; padding: 10px 14px; background: var(--card); border: 1px solid var(--accent); border-radius: 6px; }
 .bulk .move { display: flex; gap: 6px; align-items: center; }
 .bulk select { min-width: 120px; }

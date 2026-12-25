@@ -2,8 +2,13 @@ package notify_test
 
 import (
 	"context"
+	"io"
 	"mime"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -114,5 +119,75 @@ func TestCheckEmail(t *testing.T) {
 	}
 	if _, err := notify.CheckEmail("h", 25, "tls", "a@b.c", ""); err == nil {
 		t.Fatal("empty To accepted")
+	}
+}
+
+// TestNtfyRedirect (F1): an address that redirects is an error, not a
+// message that got lost, and the token goes nowhere else.
+func TestNtfyRedirect(t *testing.T) {
+	for _, code := range []int{301, 302, 303, 307, 308} {
+		asked := 0
+		app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { asked++ }))
+		old := httptest.NewServer(http.RedirectHandler(app.URL+"/", code))
+		n := &notify.Ntfy{Server: old.URL, Topic: "alerts", Token: "tk_x"}
+		err := n.Send(context.Background(), notify.Message{Title: "Host is offline", Body: "x"})
+		if err == nil || !strings.Contains(err.Error(), "address is now "+app.URL) || asked != 0 {
+			t.Errorf("%d: %v, %d requests to the new address", code, err, asked)
+		}
+		if notify.Down(err) {
+			t.Errorf("%d counts as a channel that is down", code)
+		}
+		app.Close()
+		old.Close()
+	}
+}
+
+// TestDown: which failures mean that the next message would fail too.
+func TestDown(t *testing.T) {
+	var status atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		code := int(status.Load())
+		if code == 0 {
+			_, _ = io.Copy(io.Discard, r.Body)
+			<-r.Context().Done()
+			return
+		}
+		w.WriteHeader(code)
+	}))
+	gone := httptest.NewServer(http.NotFoundHandler())
+	gone.Close()
+	silent, err := net.Listen("tcp", "127.0.0.1:0") // accepts, says nothing
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	defer srv.Close()
+	port := silent.Addr().(*net.TCPAddr).Port
+	for _, x := range []struct {
+		name   string
+		snd    notify.Sender
+		status int32
+		down   bool
+	}{
+		{"ntfy refuses the message", &notify.Ntfy{Server: srv.URL, Topic: "t"}, 400, false},
+		{"ntfy is overloaded", &notify.Ntfy{Server: srv.URL, Topic: "t"}, 429, true},
+		{"ntfy is broken", &notify.Ntfy{Server: srv.URL, Topic: "t"}, 502, true},
+		{"ntfy doesn't answer", &notify.Ntfy{Server: srv.URL, Topic: "t"}, 0, true},
+		{"nothing listens", &notify.Ntfy{Server: gone.URL, Topic: "t"}, 0, true},
+		{"webhook refuses", &notify.Webhook{URL: srv.URL, Format: notify.FormatJSON}, 404, false},
+		{"webhook is overloaded", &notify.Webhook{URL: srv.URL, Format: notify.FormatDiscord}, 429, true},
+		{"webhook doesn't answer", &notify.Webhook{URL: srv.URL, Format: notify.FormatJSON}, 0, true},
+		{"mail server doesn't answer", &notify.Email{Host: "127.0.0.1", Port: port, Security: notify.SecuritySTARTTLS, From: "a@example.org", To: []string{"b@example.org"}}, 0, true},
+	} {
+		status.Store(x.status)
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		err := x.snd.Send(ctx, notify.Message{Title: "x", Body: "y"})
+		cancel()
+		if err == nil || notify.Down(err) != x.down {
+			t.Errorf("%s: %v counts as down: %v", x.name, err, notify.Down(err))
+		}
+	}
+	if notify.Down(nil) {
+		t.Error("success counts as down")
 	}
 }

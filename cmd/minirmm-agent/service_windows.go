@@ -223,6 +223,9 @@ func stateName(s svc.State) string {
 	return fmt.Sprintf("state %d", s)
 }
 
+// tidyLog: the service's log file keeps itself small.
+func tidyLog(context.Context, *slog.Logger) {}
+
 func logPath(cfgPath string) string { return filepath.Join(filepath.Dir(cfgPath), "agent.log") }
 
 // runAsService runs the agent under the service manager when Windows

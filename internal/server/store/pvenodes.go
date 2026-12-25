@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"time"
 
 	"github.com/sentinel-communications/minirmm-open/internal/api"
@@ -24,15 +25,52 @@ type NodeFacts struct {
 	UpdatedAt time.Time
 }
 
-// SaveNodeFacts stores a node agent's facts.
+// nodeReport is what a node agent said, as it is stored.
+type nodeReport struct {
+	node, cluster, facts string
+	at                   time.Time
+}
+
+// SaveNodeFacts stores a node agent's facts: at once if the node or its
+// cluster has another name, otherwise with the next Flush.
 func (s *Store) SaveNodeFacts(ctx context.Context, agentID string, f *api.PVEFacts) error {
 	b, err := json.Marshal(f)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO pve_nodes (agent_id, node, cluster, facts, updated_at) VALUES (?, ?, ?, ?, ?)
+	r := &nodeReport{f.Node, f.Cluster, string(b), time.Now()}
+	l, name := s.live, [2]string{f.Node, f.Cluster}
+	l.mu.Lock()
+	known := l.named[agentID] == name
+	if known {
+		l.nodes[agentID] = r
+	}
+	l.mu.Unlock()
+	if known {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := r.saveTx(ctx, tx, agentID); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.named[agentID] = name
+	delete(l.nodes, agentID)
+	return nil
+}
+
+func (r *nodeReport) saveTx(ctx context.Context, tx *dbTx, agentID string) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO pve_nodes (agent_id, node, cluster, facts, updated_at) VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(agent_id) DO UPDATE SET node = excluded.node, cluster = excluded.cluster, facts = excluded.facts, updated_at = excluded.updated_at`,
-		agentID, f.Node, f.Cluster, string(b), time.Now().Unix())
+		agentID, r.node, r.cluster, r.facts, r.at.Unix())
 	return err
 }
 
@@ -40,6 +78,9 @@ func (s *Store) SaveNodeFacts(ctx context.Context, agentID string, f *api.PVEFac
 // node name. Facts from agents an admin has not confirmed as Proxmox nodes
 // are kept but never used: the role is the agent's own claim.
 func (s *Store) ListNodeFacts(ctx context.Context) ([]*NodeFacts, error) {
+	s.live.mu.Lock()
+	newer := maps.Clone(s.live.nodes)
+	s.live.mu.Unlock()
 	rows, err := s.db.QueryContext(ctx, `SELECT p.agent_id, p.node, p.cluster, p.facts, p.updated_at FROM pve_nodes p
 		JOIN agents a ON a.id = p.agent_id
 		WHERE a.revoked_at IS NULL AND a.role = 'pve-node' AND a.pve_confirmed_at IS NOT NULL ORDER BY p.node`)
@@ -54,6 +95,9 @@ func (s *Store) ListNodeFacts(ctx context.Context) ([]*NodeFacts, error) {
 		var at int64
 		if err := rows.Scan(&n.AgentID, &n.Node, &n.Cluster, &js, &at); err != nil {
 			return nil, err
+		}
+		if r := newer[n.AgentID]; r != nil && r.at.Unix() >= at {
+			js, at = r.facts, r.at.Unix()
 		}
 		n.UpdatedAt = time.Unix(at, 0)
 		n.Facts = &api.PVEFacts{}
@@ -206,7 +250,7 @@ func (s *Store) GuestRunBusy(ctx context.Context) (string, error) {
 
 // SetRunState changes a run's state (resume a stopped run).
 func (s *Store) SetRunState(ctx context.Context, id, state string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE runs SET state = ?, ended_at = NULL WHERE id = ?`, state, id)
+	_, err := s.db.ExecContext(ctx, `UPDATE runs SET state = ?, ended_at = NULL, stopped_by = '' WHERE id = ?`, state, id)
 	return err
 }
 

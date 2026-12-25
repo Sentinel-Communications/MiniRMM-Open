@@ -37,9 +37,9 @@ func scanScript(sc interface{ Scan(...any) error }) (*Script, error) {
 	return &x, nil
 }
 
-// ListScripts returns every saved script by name.
+// ListScripts returns every saved script by name, without their text.
 func (s *Store) ListScripts(ctx context.Context) ([]*Script, error) {
-	rows, err := s.db.QueryContext(ctx, scriptSelect+` ORDER BY name COLLATE NOCASE`)
+	rows, err := s.db.QueryContext(ctx, strings.Replace(scriptSelect, " body,", " '',", 1)+` ORDER BY name COLLATE NOCASE`)
 	if err != nil {
 		return nil, err
 	}
@@ -142,9 +142,10 @@ func (s *Store) GetScriptRun(ctx context.Context, id string) (*ScriptRun, error)
 	return r, err
 }
 
-// ListScriptRuns returns the newest runs, of one script when scriptID > 0.
+// ListScriptRuns returns the newest runs, of one script when scriptID > 0,
+// without the script's text.
 func (s *Store) ListScriptRuns(ctx context.Context, scriptID int64, limit int) ([]*ScriptRun, error) {
-	q, args := runSelect, []any{}
+	q, args := strings.Replace(runSelect, " body,", " '',", 1), []any{}
 	if scriptID > 0 {
 		q, args = q+` WHERE script_id = ?`, append(args, scriptID)
 	}
@@ -164,9 +165,9 @@ func (s *Store) ListScriptRuns(ctx context.Context, scriptID int64, limit int) (
 	return out, rows.Err()
 }
 
-// ScriptRunJobs returns a run's jobs by host name.
+// ScriptRunJobs returns a run's jobs by host name, without their output.
 func (s *Store) ScriptRunJobs(ctx context.Context, runID string) ([]*JobRow, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+jobColumns+` FROM jobs j LEFT JOIN agents a ON a.id = j.agent_id
+	rows, err := s.db.QueryContext(ctx, `SELECT `+listColumns+` FROM jobs j LEFT JOIN agents a ON a.id = j.agent_id
 		WHERE j.type = 'script' AND json_extract(j.params, '$.script_run') = ? ORDER BY coalesce(a.hostname, '') COLLATE NOCASE`, runID)
 	if err != nil {
 		return nil, err

@@ -1,6 +1,6 @@
 {{define "title"}}Run {{.R.GroupName}} · MiniRMM{{end}}
 {{define "content"}}
-<div id="run" {{if eq .R.State "running"}}data-poll="/runs/{{.R.ID}}" data-every="5"{{end}}>
+<div id="run" {{if eq .R.State "running"}}data-poll="{{.Pager.Here}}" data-every="5"{{end}}>
 <div class="pagehead">
   <div><h1>{{if .Rollout}}Agent rollout: {{.Rollout.Version}}{{else if .Rolling}}Rolling node update{{else}}Patch run: {{.R.GroupName}}{{end}} <span class="tag run-{{.R.State}}">{{.R.State}}</span></h1>
   <span class="sub">{{if not .Rollout}}{{if not .Rolling}}<a href="/policies/{{.R.GroupID}}">{{.R.GroupName}}</a> · {{end}}{{end}}started {{date .R.StartedAt}} ({{.R.Trigger}}{{if ne .R.CreatedBy "system"}} by {{.R.CreatedBy}}{{end}})</span></div>
@@ -57,6 +57,7 @@
 </tbody>
 </table>
 </div>
+{{template "pager" .Pager}}
 {{if .Events}}
 <section class="card">
   <h2>Log</h2>

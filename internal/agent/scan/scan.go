@@ -28,6 +28,8 @@ const DefaultInterval = 6 * time.Hour
 type Saved struct {
 	Report   *api.ScanReport `json:"report"`
 	Reported bool            `json:"reported"`
+	// Stale: an installation went on after this scan.
+	Stale bool `json:"stale,omitempty"`
 }
 
 // Scanner runs scans one at a time.
@@ -85,6 +87,23 @@ func (s *Scanner) StaleSinceBoot() bool {
 
 func (s *Scanner) staleSinceBoot() bool {
 	return s.saved != nil && !s.boot.IsZero() && s.saved.Report.ScannedAt.Before(s.boot)
+}
+
+// MarkStale records that the saved report is out of date: an installation
+// is still running.
+func (s *Scanner) MarkStale() error {
+	sv := s.Latest()
+	if sv == nil {
+		return nil
+	}
+	sv.Stale = true
+	return s.save(sv)
+}
+
+// Stale reports whether MarkStale was called since the last scan.
+func (s *Scanner) Stale() bool {
+	sv := s.Latest()
+	return sv != nil && sv.Stale
 }
 
 // Due reports whether a scheduled scan should run: never scanned, the last

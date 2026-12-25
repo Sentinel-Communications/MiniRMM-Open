@@ -107,20 +107,33 @@ func TestMatch(t *testing.T) {
 			{Name: "linux-libc-dev", Version: "6.12.1-1", Source: "linux"}, kernel("6.12.57+deb13-amd64", "6.12.57-1")}},
 		{ID: "other", Release: "bookworm", Packages: []Package{{Name: "openssl", Version: "1"}}},
 	}
-	m := NewMatcher(hosts)
+	m := NewMatcher()
+	for _, h := range hosts {
+		m.AddHost(h)
+	}
+	twin := hosts[0]
+	twin.ID = "twin"
+	m.AddHost(twin)
 	for _, e := range collectDebian(t, debianJSON) {
 		m.Add(e)
 		m.Add(e) // twice changes nothing
 	}
 	got := map[string]string{}
-	for _, x := range m.Matches {
-		if got[x.Host+" "+x.CVE] != "" {
-			t.Errorf("%s %s twice", x.Host, x.CVE)
+	_ = m.Found(func(host string, found []Match) error {
+		for _, x := range found {
+			if x.Host != host {
+				t.Errorf("%s listed for %s", x.Host, host)
+			}
+			if got[x.Host+" "+x.CVE] != "" {
+				t.Errorf("%s %s twice", x.Host, x.CVE)
+			}
+			got[x.Host+" "+x.CVE] = x.State
 		}
-		got[x.Host+" "+x.CVE] = x.State
-	}
+		return nil
+	})
 	want := map[string]string{"old CVE-2026-0001": StateFix, "old CVE-2026-0004": StateNone, "old CVE-2026-0005": StateFix,
-		"restart CVE-2026-0004": StateNone, "restart CVE-2026-0005": StateRestart}
+		"restart CVE-2026-0004": StateNone, "restart CVE-2026-0005": StateRestart,
+		"twin CVE-2026-0001": StateFix, "twin CVE-2026-0004": StateNone, "twin CVE-2026-0005": StateFix}
 	if len(got) != len(want) {
 		t.Errorf("got %v", got)
 	}

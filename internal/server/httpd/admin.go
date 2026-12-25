@@ -312,7 +312,8 @@ func (s *Server) view(a *store.Agent, sc *store.Scan) hostView {
 
 type hostsData struct {
 	page
-	Hosts   []hostView // those the query asks for
+	Hosts   []hostView // those the query asks for, one page of them
+	Pager   pager
 	Total   int
 	Counts  struct{ Pending, Security int }
 	Query   hostsQuery
@@ -351,6 +352,7 @@ func (s *Server) hostsData(r *http.Request) (*hostsData, error) {
 		all = append(all, v)
 	}
 	d.Hosts, d.Filters = d.Query.apply(all)
+	d.Hosts, d.Pager = d.Query.cut(d.Hosts)
 	return d, nil
 }
 
@@ -784,11 +786,12 @@ func (s *Server) oneLiner(r *http.Request, token, pin string) string {
 
 // winInstall is the PowerShell that downloads install.ps1 over the pinned
 // connection and runs it. curl.exe, not Invoke-WebRequest: PowerShell 5.1
-// can't reach the server (it does not offer TLS 1.3 by default).
+// can't reach the server (it does not offer TLS 1.3 by default). Program
+// Files, not TEMP: only administrators can change files there.
 func (s *Server) winInstall(r *http.Request, pin, tokenArg string) string {
 	base := "https://" + r.Host + "/dl"
-	return fmt.Sprintf(`curl.exe -fsSk --pinnedpubkey "%s" -o "$env:TEMP\minirmm-install.ps1" %s/install.ps1; `+
-		`powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\minirmm-install.ps1" -BaseUrl %s -Pin "%s" -Server %s -CaFp %s%s`,
+	return fmt.Sprintf(`curl.exe -fsSk --pinnedpubkey "%s" -o "$env:ProgramFiles\minirmm-install.ps1" %s/install.ps1; `+
+		`powershell -NoProfile -ExecutionPolicy Bypass -File "$env:ProgramFiles\minirmm-install.ps1" -BaseUrl %s -Pin "%s" -Server %s -CaFp %s%s`,
 		pin, base, base, pin, s.cfg.AgentServer, s.ca.RootFingerprint(), tokenArg)
 }
 

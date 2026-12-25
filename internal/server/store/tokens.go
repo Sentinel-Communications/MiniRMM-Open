@@ -123,7 +123,7 @@ func (s *Store) ExpireEnrollToken(ctx context.Context, id int64) error {
 func (s *Store) ConsumeEnrollToken(ctx context.Context, secret string) (groupID int64, err error) {
 	now := time.Now().Unix()
 	var g sql.NullInt64
-	err = s.db.QueryRowContext(ctx, `UPDATE enroll_tokens
+	err = s.db.write.QueryRowContext(ctx, `UPDATE enroll_tokens
 		SET uses_left = CASE WHEN uses_left IS NULL THEN NULL ELSE uses_left - 1 END,
 			use_count = use_count + 1, last_used_at = ?
 		WHERE token_hash = ? AND expires_at > ? AND (uses_left IS NULL OR uses_left > 0)

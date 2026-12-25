@@ -78,6 +78,9 @@ func TestRolloutKeepsItsVersion(t *testing.T) {
 func TestRolloutWithoutCanaryWaits(t *testing.T) {
 	ts, b, canary, guest, id := startCanaryRollout(t)
 	canary.offline = true
+	if err := ts.st.Flush(context.Background(), time.Time{}); err != nil {
+		t.Fatal(err)
+	}
 	_, _ = ts.st.DB().Exec(`UPDATE agents SET last_seen = last_seen - 3600 WHERE id = ?`, canary.id)
 	tick := func() { ts.srv.RunEngineOnce(context.Background(), time.Now()); guest.checkin() }
 	for range 4 {

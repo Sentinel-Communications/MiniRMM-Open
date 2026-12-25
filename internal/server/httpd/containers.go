@@ -119,7 +119,8 @@ func (s *Server) ImagesOnce(ctx context.Context, now time.Time, force bool) erro
 		}
 	}
 	slices.Sort(names)
-	limited := map[string]bool{}
+	limited := map[string]bool{} // not asked again in this pass
+	silent := map[string]int{}
 	asked := 0
 	for _, name := range names {
 		r := want[name]
@@ -148,7 +149,10 @@ func (s *Server) ImagesOnce(ctx context.Context, now time.Time, force bool) erro
 		}
 		text := ""
 		if err != nil {
-			limited[r.Registry] = errors.Is(err, registry.ErrLimited)
+			if errors.Is(err, registry.ErrNoAnswer) {
+				silent[r.Registry]++ // each one takes up to 30 seconds
+			}
+			limited[r.Registry] = errors.Is(err, registry.ErrLimited) || silent[r.Registry] > 1
 			text = printable(err.Error(), 200)
 		}
 		if err := s.st.SaveImage(ctx, name, d, text, now); err != nil {
@@ -295,6 +299,7 @@ func (s *Server) handleContainers(w http.ResponseWriter, r *http.Request) {
 		Own      string
 		Known    []string
 		Groups   []containerGroup
+		Pager    pager
 		N        int
 		Outdated int
 		Checked  time.Time
@@ -309,6 +314,7 @@ func (s *Server) handleContainers(w http.ResponseWriter, r *http.Request) {
 		d.Outdated += g.Outdated
 	}
 	slices.SortStableFunc(d.Groups, func(a, b containerGroup) int { return min(b.Outdated, 1) - min(a.Outdated, 1) })
+	d.Groups, d.Pager = pageOf(r, d.Groups, 100)
 	for _, a := range agents {
 		if i := invs[a.ID]; i != nil && i.DockerError != "" && !a.Revoked() {
 			d.Errors = append(d.Errors, a)
@@ -465,7 +471,11 @@ func (s *Server) handleUpdateContainers(w http.ResponseWriter, r *http.Request) 
 	if !s.needCode(w, r, "containers.update", a.ID, back) {
 		return
 	}
-	id, err := s.st.QueueJob(ctx, a.ID, api.TypeContainerUpdate, map[string]string{api.ParamProject: project}, user)
+	id, err := s.st.QueueOnly(ctx, a.ID, api.TypeContainerUpdate, map[string]string{api.ParamProject: project}, user)
+	if errors.Is(err, store.ErrExists) {
+		redirectFlash(w, r, back, "Not updated: a container update is already queued or running on this host.")
+		return
+	}
 	if err != nil {
 		s.pageError(w, r, err)
 		return

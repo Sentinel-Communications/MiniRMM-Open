@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,6 +53,8 @@ type testServer struct {
 	tunnelCA     *x509.CertPool
 	tunnelOrigin string // the tunnel listener itself, plain HTTP (what cloudflared talks to)
 	cf           *tunneltest.Cloudflare
+	// onAgent sees every request of an agent first; true: it answered.
+	onAgent atomic.Pointer[func(http.ResponseWriter, *http.Request) bool]
 }
 
 func startServer(t *testing.T) *testServer {
@@ -90,6 +93,7 @@ func startServer(t *testing.T) *testServer {
 	if err != nil {
 		t.Fatal(err)
 	}
+	srv.SetAgentLimits(100000, 100000) // tests do many rounds in a moment
 	cf := tunneltest.New()
 	t.Cleanup(cf.Close)
 	srv.SetAccessVerifier(cf.Verifier())
@@ -105,23 +109,31 @@ func startServer(t *testing.T) *testServer {
 			t.Fatal(err)
 		}
 		hs := &http.Server{Handler: h, TLSConfig: tc, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelDebug)}
+		httpd.SetTimeouts(hs)
 		go hs.ServeTLS(ln, "", "")
 		t.Cleanup(func() { hs.Close() })
 		return ln.Addr().String()
 	}
-	return &testServer{
+	ts := &testServer{
 		st:           st,
 		ca:           ca,
 		box:          box,
 		srv:          srv,
 		dataDir:      dir,
-		agentAddr:    serve(srv.AgentHandler(), srv.AgentTLSConfig()),
 		adminAddr:    serve(srv.AdminHandler(), srv.AdminTLSConfig()),
 		tunnelURL:    edge.URL,
 		tunnelCA:     tunnelCA,
 		tunnelOrigin: origin.URL,
 		cf:           cf,
 	}
+	agents := srv.AgentHandler()
+	ts.agentAddr = serve(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if f := ts.onAgent.Load(); f != nil && (*f)(w, r) {
+			return
+		}
+		agents.ServeHTTP(w, r)
+	}), srv.AgentTLSConfig())
+	return ts
 }
 
 func newAgent(t *testing.T, ts *testServer, fp string) *client.Client {
@@ -436,7 +448,7 @@ func TestAdminLogin(t *testing.T) {
 	if win == nil || loop == nil {
 		t.Fatal("enroll page lacks the Windows commands")
 	}
-	for _, w := range []string{`curl.exe -fsSk --pinnedpubkey "sha256//`, `/dl/install.ps1`, `-ExecutionPolicy Bypass -File "$env:TEMP\minirmm-install.ps1"`, "-CaFp " + ts.ca.RootFingerprint()} {
+	for _, w := range []string{`curl.exe -fsSk --pinnedpubkey "sha256//`, `/dl/install.ps1`, `-ExecutionPolicy Bypass -File "$env:ProgramFiles\minirmm-install.ps1"`, "-CaFp " + ts.ca.RootFingerprint()} {
 		if !strings.Contains(win[1], w) {
 			t.Errorf("Windows one-liner lacks %q:\n%s", w, win[1])
 		}

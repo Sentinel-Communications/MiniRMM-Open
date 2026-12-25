@@ -245,6 +245,12 @@ func label(p api.PackageUpdate) string {
 	return p.Name + " (" + p.Arch + ")"
 }
 
+// repairer is a package manager that refuses to work until an installation
+// that was cut off has been finished (apt).
+type repairer interface {
+	Repair(ctx context.Context, out io.Writer) error
+}
+
 // Patch selects, refreshes, simulates, checks and applies. A *Refusal
 // error means nothing was installed. latest must be this agent's own latest
 // scan report.
@@ -270,7 +276,13 @@ func Patch(ctx context.Context, p Patcher, latest *api.ScanReport, req PatchRequ
 		}
 		fmt.Fprintf(out, "  %s %s -> %s\n", label(t), t.Current, t.Available)
 	}
-	fmt.Fprintf(out, "\nRefreshing package lists (%s)...\n", p.Name())
+	fmt.Fprintln(out)
+	if r, ok := p.(repairer); ok && !req.DryRun {
+		if err := r.Repair(ctx, out); err != nil {
+			return nil, fmt.Errorf("finishing an earlier installation: %w", err)
+		}
+	}
+	fmt.Fprintf(out, "Refreshing package lists (%s)...\n", p.Name())
 	if err := p.Refresh(ctx); err != nil {
 		if ctx.Err() != nil {
 			return nil, err

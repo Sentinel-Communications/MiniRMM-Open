@@ -50,6 +50,7 @@
   <tbody>{{range .Hosts}}<tr><td><a href="/hosts/{{.A.ID}}?tab=vulns">{{.A.Hostname}}</a></td>
     {{if .Why}}<td colspan="5" class="muted">{{.Why}}</td>{{else}}<td class="num">{{if .Counts.Exploited}}<span class="warn">{{.Counts.Exploited}}</span>{{else}}0{{end}}</td><td class="num">{{.Counts.Fix}}</td><td class="num">{{.Counts.Restart}}</td><td class="num">{{.Counts.Pro}}</td><td class="num">{{.Counts.None}}</td>{{end}}</tr>{{end}}</tbody>
   </table></div>
+  {{template "pager" .Pager}}
   <p class="muted small">Proxmox's own packages and kernel aren't in these lists. Severity is Ubuntu's rating where it has one, for Debian hosts too, because Debian doesn't publish any.</p>
   <div class="rowactions">
   <form method="post" action="/vulns"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="check" value="1"><button type="submit" class="small">Check now</button></form>

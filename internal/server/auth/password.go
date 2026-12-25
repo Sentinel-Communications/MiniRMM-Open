@@ -29,17 +29,29 @@ const (
 // requests wait their turn.
 var hashSlots = make(chan struct{}, 4)
 
-// hashPeak records the most concurrent runs seen (tests).
-var hashInFlight, hashPeak atomic.Int32
+// maxWaiting bounds the turn-takers: each run takes about a quarter
+// second, so nobody waits longer than a few seconds.
+const maxWaiting = 32
 
-func idKey(password, salt []byte, t, m uint32, p uint8, n uint32) []byte {
+// ErrBusy: too many others are waiting for their password check.
+var ErrBusy = errors.New("auth: too many password checks at once")
+
+// hashPeak records the most concurrent runs seen (tests).
+var hashInFlight, hashPeak, hashWaiting atomic.Int32
+
+func idKey(password, salt []byte, t, m uint32, p uint8, n uint32) ([]byte, error) {
+	if hashWaiting.Add(1) > maxWaiting+int32(cap(hashSlots)) {
+		hashWaiting.Add(-1)
+		return nil, ErrBusy
+	}
+	defer hashWaiting.Add(-1)
 	hashSlots <- struct{}{}
 	defer func() { <-hashSlots }()
 	v := hashInFlight.Add(1)
 	for old := hashPeak.Load(); v > old && !hashPeak.CompareAndSwap(old, v); old = hashPeak.Load() {
 	}
 	defer hashInFlight.Add(-1)
-	return argon2.IDKey(password, salt, t, m, p, n)
+	return argon2.IDKey(password, salt, t, m, p, n), nil
 }
 
 // MinPasswordLen is enforced when setting a password.
@@ -54,9 +66,16 @@ func HashPassword(password string) (string, error) {
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
 	}
-	key := idKey([]byte(password), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	key, err := idKey([]byte(password), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	if err != nil {
+		return "", err
+	}
+	return phc(salt, key), nil
+}
+
+func phc(salt, key []byte) string {
 	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s", argon2.Version, argonMemory, argonTime, argonThreads,
-		base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(key)), nil
+		base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(key))
 }
 
 // CheckPassword verifies a password against a hash from HashPassword.
@@ -82,16 +101,22 @@ func CheckPassword(hash, password string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	got := idKey([]byte(password), salt, t, m, p, uint32(len(want)))
+	got, err := idKey([]byte(password), salt, t, m, p, uint32(len(want)))
+	if err != nil {
+		return false, err
+	}
 	return subtle.ConstantTimeCompare(got, want) == 1, nil
 }
 
 // dummyHash is checked when a username does not exist, so a login for an
-// unknown user takes as long as one for a known user.
-var dummyHash, _ = HashPassword("not-a-real-password-just-timing")
+// unknown user takes as long as one for a known user. No password has it.
+var dummyHash = phc(make([]byte, saltLen), make([]byte, argonKeyLen))
 
-// CheckDummy burns the same time as a real check.
-func CheckDummy(password string) { _, _ = CheckPassword(dummyHash, password) }
+// CheckDummy burns the same time as a real check. The error is ErrBusy.
+func CheckDummy(password string) error {
+	_, err := CheckPassword(dummyHash, password)
+	return err
+}
 
 // RandomPassword returns a 20-character password from an unambiguous alphabet.
 func RandomPassword() string {

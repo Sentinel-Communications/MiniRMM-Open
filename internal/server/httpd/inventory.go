@@ -84,22 +84,20 @@ func (s *Server) handleRefreshInventory(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	back := "/hosts/" + a.ID + "?tab=inventory"
-	switch open, err := s.st.HasOpenJob(ctx, a.ID, api.TypeInventory); {
-	case err != nil:
-		s.pageError(w, r, err)
-		return
+	switch {
 	case a.Revoked():
 		redirectFlash(w, r, back, "The agent is revoked.")
 		return
 	case a.ScriptsMode == "":
 		redirectFlash(w, r, back, "This agent is too old: inventory needs 0.16 or later.")
 		return
-	case open:
+	}
+	user := sessionFrom(r).Username
+	id, err := s.st.QueueOnly(ctx, a.ID, api.TypeInventory, nil, user)
+	if errors.Is(err, store.ErrExists) {
 		redirectFlash(w, r, back, "An inventory job is already open.")
 		return
 	}
-	user := sessionFrom(r).Username
-	id, err := s.st.QueueJob(ctx, a.ID, api.TypeInventory, nil, user)
 	if err != nil {
 		s.pageError(w, r, err)
 		return
@@ -186,13 +184,15 @@ func (s *Server) handleInventory(w http.ResponseWriter, r *http.Request) {
 			hits = append(hits, softHit{Name: row.Name, Version: row.Version, Publisher: row.Publisher, Hosts: []*store.Agent{a}})
 		}
 	}
+	shown, pg := pageOf(r, hosts, hostsPerPage)
 	p := s.basePage(r, "inventory")
 	p.Flash = r.URL.Query().Get("flash")
 	s.ui.Render(w, http.StatusOK, "inventory", "", struct {
 		page
 		Q     string
 		Hosts []invHost
+		Pager pager
 		Hits  []softHit
 		More  bool
-	}{p, q, hosts, hits, more})
+	}{p, q, shown, pg, hits, more})
 }

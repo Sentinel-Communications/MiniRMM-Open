@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sentinel-communications/minirmm-open/internal/agent/command"
 	"github.com/sentinel-communications/minirmm-open/internal/api"
 )
 
@@ -83,8 +84,8 @@ func failedUnits() (known bool, units []string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "systemctl", "--failed", "--no-legend", "--plain", "--no-pager").Output()
-	if err != nil {
+	out, err := command.New(ctx, "systemctl", "--failed", "--no-legend", "--plain", "--no-pager").Output()
+	if command.OK(err) != nil {
 		return false, nil
 	}
 	return true, ParseFailedUnits(string(out))
@@ -111,12 +112,14 @@ func InContainer() bool {
 // also work on Alpine (no systemd).
 func detectVirt() (virt string, container bool) {
 	if p, err := exec.LookPath("systemd-detect-virt"); err == nil {
-		if out, err := exec.Command(p, "-c").Output(); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if out, err := command.New(ctx, p, "-c").Output(); err == nil {
 			if v := strings.TrimSpace(string(out)); v != "" && v != "none" {
 				return v, true
 			}
 		}
-		if out, err := exec.Command(p, "-v").Output(); err == nil {
+		if out, err := command.New(ctx, p, "-v").Output(); err == nil {
 			return strings.TrimSpace(string(out)), false
 		}
 		return "none", false

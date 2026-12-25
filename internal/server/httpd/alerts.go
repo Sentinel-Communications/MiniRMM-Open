@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sentinel-communications/minirmm-open/internal/api"
 	"github.com/sentinel-communications/minirmm-open/internal/server/notify"
 	"github.com/sentinel-communications/minirmm-open/internal/server/store"
 )
@@ -354,11 +355,9 @@ func (s *Server) raiseAt(ctx context.Context, in alertIn, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	if len(in.Title) > 300 {
-		in.Title = in.Title[:300]
-	}
+	in.Title = api.Clip(in.Title, 300)
 	if len(in.Body) > 16<<10 {
-		in.Body = in.Body[:16<<10] + "\n…"
+		in.Body = api.Clip(in.Body, 16<<10) + "\n…"
 	}
 	// Read-then-write: one raise at a time, so two repeats arriving
 	// together are still grouped.
@@ -398,10 +397,7 @@ func (s *Server) raiseAt(ctx context.Context, in alertIn, now time.Time) error {
 		return err
 	}
 	s.log.Info("alert", "type", in.Type, "key", in.Key, "title", in.Title, "state", a.State, "due", a.DueAt)
-	select {
-	case s.alertKick <- struct{}{}:
-	default:
-	}
+	s.kickAlerts()
 	return nil
 }
 
@@ -413,125 +409,34 @@ var alertTick = 15 * time.Second
 func (s *Server) alertWorker(ctx context.Context) {
 	t := time.NewTicker(alertTick)
 	defer t.Stop()
-	for {
-		s.safely("alert worker", func() { s.AlertsOnce(ctx, time.Now()) })
+	for check := true; ; {
+		s.safely("alert worker", func() { s.alertPass(ctx, time.Now(), check) })
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			check = true
 		case <-s.alertKick:
+			check = false // looking at every host again would take longer than sending
 		}
 	}
 }
 
 // AlertsOnce checks conditions (offline hosts, certificates, reboots, the
 // weekly report) and sends what is due (tests call it).
-func (s *Server) AlertsOnce(ctx context.Context, now time.Time) {
+func (s *Server) AlertsOnce(ctx context.Context, now time.Time) { s.alertPass(ctx, now, true) }
+
+func (s *Server) alertPass(ctx context.Context, now time.Time, check bool) {
 	s.alertMu.Lock()
 	defer s.alertMu.Unlock()
-	if err := s.checkConditions(ctx, now); err != nil && ctx.Err() == nil {
-		s.log.Error("alert checks", "err", err)
+	if check {
+		if err := s.checkConditions(ctx, now); err != nil && ctx.Err() == nil {
+			s.log.Error("alert checks", "err", err)
+		}
 	}
 	if err := s.sendDue(ctx, now); err != nil && ctx.Err() == nil {
 		s.log.Error("alert sending", "err", err)
 	}
-}
-
-func (s *Server) sendDue(ctx context.Context, now time.Time) error {
-	due, err := s.st.DueAlerts(ctx, now, 50)
-	if err != nil || len(due) == 0 {
-		return err
-	}
-	c, err := s.alertSettings(ctx)
-	if err != nil {
-		return err
-	}
-	senders := map[string]notify.Sender{} // built once per pass
-	senderErr := map[string]error{}
-	senderFor := func(id string) (notify.Sender, error) {
-		if snd, ok := senders[id]; ok {
-			return snd, senderErr[id]
-		}
-		ch := c.channel(id)
-		var snd notify.Sender
-		var err error
-		switch {
-		case ch == nil:
-			err = errors.New("the channel was deleted")
-		case !ch.Enabled:
-			err = fmt.Errorf("%s is turned off", ch.Name)
-		default:
-			snd, err = s.sender(ch)
-			if err != nil {
-				err = fmt.Errorf("%s: %w", ch.Name, err)
-			}
-		}
-		senders[id], senderErr[id] = snd, err
-		return snd, err
-	}
-	quietEnd, quiet := c.quietUntil(now)
-	for _, a := range due {
-		if quiet && a.Priority != notify.PriorityUrgent && a.Type != alertTest {
-			a.DueAt = quietEnd // held until quiet hours end
-			if err := s.st.SaveDelivery(ctx, a); err != nil {
-				return err
-			}
-			continue
-		}
-		msg := s.alertMessage(ctx, a)
-		var errs []string
-		ids := make([]string, 0, len(a.Deliveries))
-		for id := range a.Deliveries {
-			ids = append(ids, id)
-		}
-		sort.Strings(ids)
-		for _, id := range ids {
-			if a.Deliveries[id] != store.DeliveryPending {
-				continue
-			}
-			if c.channel(id) == nil {
-				a.Deliveries[id] = store.DeliveryFailed // no point retrying
-				errs = append(errs, id+": the channel was deleted")
-				continue
-			}
-			snd, err := senderFor(id)
-			if err == nil {
-				sctx, cancel := context.WithTimeout(ctx, 40*time.Second)
-				err = snd.Send(sctx, msg)
-				cancel()
-			}
-			if err == nil {
-				a.Deliveries[id] = store.DeliverySent
-				continue
-			}
-			errs = append(errs, err.Error())
-			if a.Attempts+1 >= maxSendAttempts {
-				a.Deliveries[id] = store.DeliveryFailed
-			}
-		}
-		a.Attempts++
-		a.LastError = strings.Join(errs, "; ")
-		pending, failed := false, false
-		for _, st := range a.Deliveries {
-			pending = pending || st == store.DeliveryPending
-			failed = failed || st == store.DeliveryFailed
-		}
-		switch {
-		case pending:
-			a.DueAt = now.Add(time.Minute << (a.Attempts - 1)) // 1, 2, 4, 8 minutes
-		case failed:
-			a.State = store.AlertFailed
-		default:
-			a.State, a.SentAt = store.AlertSent, now
-		}
-		if a.LastError != "" {
-			s.log.Warn("alert delivery", "alert", a.ID, "type", a.Type, "attempt", a.Attempts, "err", a.LastError)
-		}
-		if err := s.st.SaveDelivery(ctx, a); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // alertMessage builds the message for an alert, with what webhooks need

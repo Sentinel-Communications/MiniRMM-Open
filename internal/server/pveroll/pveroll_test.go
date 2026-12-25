@@ -294,3 +294,66 @@ func TestPrecheckInPlace(t *testing.T) {
 		t.Errorf("standalone with reboot: %v", p.Problems)
 	}
 }
+
+// A node whose facts are not complete does not go down: its guests may be
+// missing from them.
+func TestIncompleteFacts(t *testing.T) {
+	c := pvesim.New("lab", 3)
+	c.Ceph, c.PGs, c.PGClean = true, 128, 128
+	c.AddGuest(&pvesim.Guest{VMID: 101, Type: "qemu", Name: "db", Node: "pve1", MaxMem: 1 << 30})
+	inPlace := opts
+	inPlace.InPlace = true
+	base, probs := pveroll.TakeBaseline([]*api.PVEFacts{facts(c, "pve1")})
+	if len(probs) != 0 || !base.CephPGs || strings.Join(base.CephNodes, ",") != "pve1" {
+		t.Fatalf("baseline %+v %v", base, probs)
+	}
+	check := func(name string, f *api.PVEFacts, x pveroll.Cluster, o pveroll.Options, want string) {
+		t.Helper()
+		p := pveroll.Precheck(f, "pve1", o, x, &base)
+		if want == "" && len(p.Problems) != 0 || want != "" && !has(p.Problems, want) {
+			t.Errorf("%s: problems %q, want %q", name, p.Problems, want)
+		}
+	}
+	x := cl(c)
+	f := facts(c, "pve1")
+	check("complete", f, x, opts, "")
+	f.Errors = []string{"cluster resources: pvesh get /cluster/resources: Connection refused"}
+	check("no guest list", f, x, opts, "could not read cluster resources")
+	check("no guest list, in place", f, x, inPlace, "could not read cluster resources")
+	if why := pveroll.Health(base, []*api.PVEFacts{f}); !has(why, "pve1 could not read cluster resources") {
+		t.Errorf("health %v", why)
+	}
+	f.Errors = []string{"config of 101: no such file"}
+	check("a guest's config", f, x, opts, "could not read config of 101")
+	check("a guest's config, in place", f, x, inPlace, "")
+	if why := pveroll.Health(base, []*api.PVEFacts{f}); len(why) != 0 {
+		t.Errorf("a guest's config is not the cluster's health: %v", why)
+	}
+
+	c.Unknown = true
+	f = facts(c, "pve1")
+	check("status unknown", f, x, opts, `VM 101 (db) may be running: Proxmox gives its status as "unknown"`)
+	check("status unknown, in place", f, x, inPlace, "")
+	c.Unknown = false
+
+	// An agent before 0.21 reports failing Ceph commands as zeros.
+	f = facts(c, "pve1")
+	f.Ceph.PGs, f.Ceph.PGClean = 0, 0
+	check("no placement groups", f, x, opts, "placement groups could not be read")
+	f.Ceph.Health = api.CephUnknown
+	check("ceph unknown", f, x, opts, "Ceph's health could not be read on pve1")
+	f.Ceph = nil
+	check("ceph gone", f, x, opts, "pve1 no longer reports Ceph's health")
+	f = facts(c, "pve1")
+	f.Ceph.Health = "HEALTH_ERR"
+	check("ceph error", f, x, opts, "Ceph is in HEALTH_ERR")
+
+	// The confirmation for standalone nodes is not one for a member that
+	// lost sight of its cluster.
+	alone := opts
+	alone.Standalone = true
+	f = facts(c, "pve1")
+	f.Cluster = ""
+	x.Members = map[string]bool{"pve1": true}
+	check("lost its cluster", f, x, alone, "another node counts it as a member")
+}

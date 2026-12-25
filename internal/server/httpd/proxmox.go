@@ -488,8 +488,8 @@ func fallbackText(f string) string {
 }
 
 // followSnapshot moves a host on when its snapshot or backup task ends.
-// stopping: an admin stopped the run, so nothing new is started.
-func (s *Server) followSnapshot(ctx context.Context, r *store.Run, h *store.RunHost, now time.Time, stopping bool) error {
+// Once an admin has stopped the run, nothing new is started.
+func (s *Server) followSnapshot(ctx context.Context, r *store.Run, h *store.RunHost, now time.Time) error {
 	sn, err := s.st.GetSnapshot(ctx, h.SnapID)
 	if err != nil {
 		h.State, h.Detail = store.HostFailed, "snapshot record lost: "+err.Error()
@@ -505,7 +505,7 @@ func (s *Server) followSnapshot(ctx context.Context, r *store.Run, h *store.RunH
 			h.State, h.Detail = store.HostFailed, "Proxmox settings removed while a snapshot was running"
 			return s.st.UpdateRunHost(ctx, h)
 		}
-		t, err = cl.TaskStatus(ctx, sn.UPID)
+		s.offLock(ctx, r, func() { t, err = cl.TaskStatus(ctx, sn.UPID) })
 	}
 	limit := snapTimeout
 	if sn.Kind == "vzdump" {
@@ -530,12 +530,12 @@ func (s *Server) followSnapshot(ctx context.Context, r *store.Run, h *store.RunH
 	if !t.OK() {
 		_ = s.st.FinishSnapshot(ctx, sn.ID, store.SnapFailed, t.ExitStatus)
 		h.SnapID = 0
-		if pve.IsLocked(errors.New(t.ExitStatus)) && !stopping {
+		if pve.IsLocked(errors.New(t.ExitStatus)) && r.StoppedBy == "" {
 			h.State = store.HostPending
 			s.lockedWait(h, t.ExitStatus, now)
 			return s.st.UpdateRunHost(ctx, h)
 		}
-		if stopping {
+		if r.StoppedBy != "" {
 			h.State, h.Detail = store.HostSkipped, sn.Kind+" failed ("+t.ExitStatus+"); run stopped"
 			return s.st.UpdateRunHost(ctx, h)
 		}
@@ -545,18 +545,24 @@ func (s *Server) followSnapshot(ctx context.Context, r *store.Run, h *store.RunH
 			h.State, h.Detail = store.HostSkipped, "skipped: vzdump backup failed: "+t.ExitStatus
 			return s.st.UpdateRunHost(ctx, h)
 		}
-		out, note, err := s.snapFallback(ctx, r, h, a, cl, nil, "snapshot task failed: "+t.ExitStatus, true, now)
+		var out snapOutcome
+		var note string
+		s.offLock(ctx, r, func() {
+			out, note, err = s.snapFallback(ctx, r, h, a, cl, nil, "snapshot task failed: "+t.ExitStatus, true, now)
+		})
 		if err != nil {
 			return err
 		}
-		if out == snapProceed {
+		if out == snapProceed && r.StoppedBy != "" {
+			h.State, h.Detail = store.HostSkipped, sn.Kind+" failed ("+t.ExitStatus+"); run stopped"
+		} else if out == snapProceed {
 			return s.patchAfterSnapshot(ctx, r, h, a, note)
 		}
 		return s.st.UpdateRunHost(ctx, h)
 	}
 	_ = s.st.FinishSnapshot(ctx, sn.ID, store.SnapOK, "")
 	_ = s.st.Audit(ctx, "system", "snapshot."+sn.Kind, a.ID, fmt.Sprintf("run=%s vmid=%d node=%s name=%s", r.ID, sn.VMID, sn.Node, sn.Name), "")
-	if stopping {
+	if r.StoppedBy != "" {
 		h.State, h.Detail = store.HostSkipped, sn.Kind+" done; not patched: the run was stopped"
 		return s.st.UpdateRunHost(ctx, h)
 	}

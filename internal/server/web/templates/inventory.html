@@ -31,6 +31,7 @@
     <td class="num">{{kb .Hardware.MemoryKB}}</td><td class="num">{{.SoftwareN}}</td><td>{{ago .CollectedAt}}</td>
     {{else}}<td colspan="6" class="muted">{{if $.Q}}–{{else if .A.ScriptsMode}}not yet{{else}}agent too old (0.16 or later needed){{end}}</td>{{end}}</tr>{{end}}</tbody>
   </table></div>
+  {{template "pager" .Pager}}
   {{else}}<p class="muted">{{if .Q}}No host's hardware matches.{{else}}No hosts yet.{{end}}</p>{{end}}
 </section>
 <p class="muted small">Agents send their inventory once a day. In virtual machines the maker, model and serial are the virtual machine's; containers show none.</p>

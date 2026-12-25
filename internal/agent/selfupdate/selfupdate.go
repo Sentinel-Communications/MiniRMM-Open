@@ -35,6 +35,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"time"
+
+	"github.com/sentinel-communications/minirmm-open/internal/agent/command"
 )
 
 // States in update.json.
@@ -266,8 +268,10 @@ func StartGuard(st *State, dir string) error {
 	switch st.Service {
 	case ServiceSystemd:
 		unit := fmt.Sprintf("%s-update-guard-%s", ServiceName, st.JobID)
-		out, err := exec.Command("systemd-run", append([]string{"--unit", unit, "--collect", "--quiet", "--", st.Prev}, args...)...).CombinedOutput()
-		if err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		out, err := command.New(ctx, "systemd-run", append([]string{"--unit", unit, "--collect", "--quiet", "--", st.Prev}, args...)...).CombinedOutput()
+		if err = command.OK(err); err != nil {
 			return fmt.Errorf("systemd-run: %v: %s", err, out)
 		}
 		return nil
@@ -293,16 +297,16 @@ func RestartService(ctx context.Context, service string) error {
 	var cmd *exec.Cmd
 	switch service {
 	case ServiceSystemd:
-		cmd = exec.CommandContext(ctx, "systemctl", "restart", ServiceName)
+		cmd = command.New(ctx, "systemctl", "restart", ServiceName)
 	case ServiceOpenRC:
-		cmd = exec.CommandContext(ctx, "rc-service", ServiceName, "restart")
+		cmd = command.New(ctx, "rc-service", ServiceName, "restart")
 	case ServiceWindows:
 		return restartWindowsService(ctx)
 	default:
 		return errors.New("no service manager")
 	}
 	out, err := cmd.CombinedOutput()
-	if err != nil {
+	if err = command.OK(err); err != nil {
 		return fmt.Errorf("%s: %v: %s", cmd.String(), err, out)
 	}
 	return nil

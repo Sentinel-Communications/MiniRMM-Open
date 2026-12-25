@@ -7,12 +7,12 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 
+	"github.com/sentinel-communications/minirmm-open/internal/agent/command"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/jobs"
 	"github.com/sentinel-communications/minirmm-open/internal/agent/selfupdate"
 	"github.com/sentinel-communications/minirmm-open/internal/api"
@@ -51,8 +51,8 @@ func (a *Agent) updateDefaults() {
 		a.upd.Smoke = func(ctx context.Context, path string) (string, error) {
 			ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			defer cancel()
-			out, err := exec.CommandContext(ctx, path, "version").CombinedOutput()
-			return strings.TrimSpace(string(out)), err
+			out, err := command.New(ctx, path, "version").CombinedOutput()
+			return strings.TrimSpace(string(out)), command.OK(err)
 		}
 	}
 }

@@ -16,6 +16,8 @@ make vet         # go vet, Linux and Windows
 make all         # build the server and agents into dist/
 ```
 
+`internal/loadtest` plays thousands of agents against a test server of its own and measures it: how much CPU, memory and disk it takes, and how fast it answers. Its first lines say how to run it. Use it when you change what happens at every check-in.
+
 Run `gofmt -w` on what you change. Every pull request runs the same tests on GitHub.
 
 ## Guidelines

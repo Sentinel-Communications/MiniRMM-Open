@@ -197,6 +197,18 @@ func (s *Store) queryAlerts(ctx context.Context, q string, args ...any) ([]*Aler
 	return out, rows.Err()
 }
 
+// CountAlerts counts the alerts created after t, but for some types.
+func (s *Store) CountAlerts(ctx context.Context, after time.Time, except ...string) (n int, err error) {
+	q := `SELECT count(*) FROM alerts WHERE created_at > ?`
+	args := []any{after.Unix()}
+	for _, t := range except {
+		q += ` AND type != ?`
+		args = append(args, t)
+	}
+	err = s.db.QueryRowContext(ctx, q, args...).Scan(&n)
+	return n, err
+}
+
 // PruneAlerts deletes alerts created before t that are no longer pending.
 func (s *Store) PruneAlerts(ctx context.Context, before time.Time) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM alerts WHERE created_at < ? AND state != ?`, before.Unix(), AlertPending)
@@ -215,7 +227,17 @@ type AlertState struct {
 
 // AlertStates returns every remembered condition by key.
 func (s *Store) AlertStates(ctx context.Context) (map[string]AlertState, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT key, value, since FROM alert_state`)
+	return s.alertStates(ctx, `SELECT key, value, since FROM alert_state`)
+}
+
+// GetAlertState returns one of them; its Key is "" if there is none.
+func (s *Store) GetAlertState(ctx context.Context, key string) (AlertState, error) {
+	m, err := s.alertStates(ctx, `SELECT key, value, since FROM alert_state WHERE key = ?`, key)
+	return m[key], err
+}
+
+func (s *Store) alertStates(ctx context.Context, q string, args ...any) (map[string]AlertState, error) {
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}

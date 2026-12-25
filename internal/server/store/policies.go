@@ -91,7 +91,7 @@ func (s *Store) DeleteGroup(ctx context.Context, id int64) error {
 	if g.Builtin != "" {
 		return ErrBuiltin
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx)
 	if err != nil {
 		return err
 	}
@@ -334,7 +334,7 @@ func (s *Store) CreateApproval(ctx context.Context, a *Approval) (int64, error) 
 	if err != nil {
 		return 0, err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -381,9 +381,9 @@ func (s *Store) GetApproval(ctx context.Context, id int64) (*Approval, error) {
 }
 
 // LatestDecisions returns each host's newest approval that has not been
-// superseded (active, used, stale, or a rejection).
+// superseded (active, used, stale, or a rejection), without the packages.
 func (s *Store) LatestDecisions(ctx context.Context) (map[string]*Approval, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+approvalColumns+` FROM approvals a
+	rows, err := s.db.QueryContext(ctx, `SELECT `+strings.Replace(approvalColumns, "packages", "''", 1)+` FROM approvals a
 		WHERE state != ? AND id = (SELECT max(id) FROM approvals b WHERE b.agent_id = a.agent_id AND b.state != ?)`,
 		ApprovalSuperseded, ApprovalSuperseded)
 	if err != nil {
@@ -459,6 +459,7 @@ type Run struct {
 	WindowEnd time.Time
 	EndedAt   time.Time
 	Summary   string
+	StoppedBy string         // the admin who pressed Stop, else ""
 	Counts    map[string]int // host states, filled by ListRuns and GetRun
 }
 
@@ -483,7 +484,7 @@ func (s *Store) CreateRun(ctx context.Context, r *Run, hosts []RunHost) error {
 	if err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx)
 	if err != nil {
 		return err
 	}
@@ -510,14 +511,14 @@ func (s *Store) CreateRun(ctx context.Context, r *Run, hosts []RunHost) error {
 	return tx.Commit()
 }
 
-const runColumns = `id, kind, coalesce(group_id, 0), group_name, policy, state, trigger, created_by, started_at, window_end, ended_at, summary`
+const runColumns = `id, kind, coalesce(group_id, 0), group_name, policy, state, trigger, created_by, started_at, window_end, ended_at, summary, stopped_by`
 
 func scanRun(sc interface{ Scan(...any) error }) (*Run, error) {
 	var r Run
 	var pol string
 	var started, wend int64
 	var ended sql.NullInt64
-	if err := sc.Scan(&r.ID, &r.Kind, &r.GroupID, &r.GroupName, &pol, &r.State, &r.Trigger, &r.CreatedBy, &started, &wend, &ended, &r.Summary); err != nil {
+	if err := sc.Scan(&r.ID, &r.Kind, &r.GroupID, &r.GroupName, &pol, &r.State, &r.Trigger, &r.CreatedBy, &started, &wend, &ended, &r.Summary, &r.StoppedBy); err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal([]byte(pol), &r.Policy)
@@ -588,6 +589,25 @@ func (s *Store) ListRuns(ctx context.Context, state string, limit int) ([]*Run, 
 	return out, nil
 }
 
+// CountRuns counts the runs started after t by state.
+func (s *Store) CountRuns(ctx context.Context, after time.Time) (map[string]int, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT state, count(*) FROM runs WHERE started_at > ? GROUP BY state`, after.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var state string
+		var n int
+		if err := rows.Scan(&state, &n); err != nil {
+			return nil, err
+		}
+		out[state] = n
+	}
+	return out, rows.Err()
+}
+
 // RunHosts lists a run's hosts by host name.
 func (s *Store) RunHosts(ctx context.Context, runID string) ([]*RunHost, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT run_id, agent_id, hostname, state, coalesce(patch_job, ''), coalesce(reboot_job, ''),
@@ -638,9 +658,21 @@ func (s *Store) FinishRun(ctx context.Context, id, state, summary string) error 
 	return err
 }
 
+// StopRun notes who stopped a run, so that no more of its hosts start.
+func (s *Store) StopRun(ctx context.Context, id, by string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE runs SET stopped_by = ? WHERE id = ? AND state = ?`, by, id, RunRunning)
+	return err
+}
+
+// RunStoppedBy returns who stopped a run, or "".
+func (s *Store) RunStoppedBy(ctx context.Context, id string) (by string, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT stopped_by FROM runs WHERE id = ?`, id).Scan(&by)
+	return by, err
+}
+
 // SetRunSummary updates a running run's summary line.
 func (s *Store) SetRunSummary(ctx context.Context, id, summary string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE runs SET summary = ? WHERE id = ?`, summary, id)
+	_, err := s.db.ExecContext(ctx, `UPDATE runs SET summary = ?1 WHERE id = ?2 AND summary != ?1`, summary, id)
 	return err
 }
 
@@ -660,16 +692,6 @@ func (s *Store) InActiveRun(ctx context.Context, agentID string) (bool, error) {
 	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM run_hosts h JOIN runs r ON r.id = h.run_id
 		WHERE h.agent_id = ? AND r.state = ? AND r.kind != 'rollout' AND h.state IN (?, ?, ?, ?)`, agentID, RunRunning, HostPending, HostSnapshotting, HostPatching, HostRebooting).Scan(&n)
 	return n > 0, err
-}
-
-// QueueRunJob queues a job that belongs to a run.
-func (s *Store) QueueRunJob(ctx context.Context, runID, agentID, typ string, params map[string]string, createdBy string) (string, error) {
-	id, err := s.QueueJob(ctx, agentID, typ, params, createdBy)
-	if err != nil {
-		return "", err
-	}
-	_, err = s.db.ExecContext(ctx, `UPDATE jobs SET run_id = ? WHERE id = ?`, runID, id)
-	return id, err
 }
 
 // RunLabel is a short description of a run for lists.

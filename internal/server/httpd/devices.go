@@ -18,12 +18,13 @@ import (
 	"github.com/sentinel-communications/minirmm-open/internal/server/store"
 )
 
+var deviceTick = 5 * time.Second // tests shorten it
+
 const (
-	deviceTick        = 5 * time.Second
-	deviceCheckMax    = 40 * time.Second // the whole check; below the dashboard's write timeout
-	devicesAtOnce     = 10
-	deviceHistoryKept = 30 * 24 * time.Hour
-	problemAfter      = 2 // checks in a row before a limit raises an alert
+	deviceCheckMax = 40 * time.Second // the whole check; below the dashboard's write timeout
+	devicesAtOnce  = 32
+	failingAtOnce  = 16 // devices that didn't (fully) answer the last time
+	problemAfter   = 2  // checks in a row before a limit raises an alert
 )
 
 // deviceState is what the last check found (devices.state).
@@ -79,43 +80,51 @@ type deviceProbe struct {
 	web     func(ctx context.Context, c monitor.WebCheck) monitor.WebResult
 }
 
-// deviceWorker checks every device when it is due.
+// deviceWorker checks every device when it is due. Devices that didn't
+// answer the last time have a lane of their own: each of them takes its
+// time to not answer again, and many of them (a switch is down, a site is
+// offline) must not keep the working ones from being checked.
 func (s *Server) deviceWorker(ctx context.Context) {
+	var lanes sync.WaitGroup
+	lanes.Go(func() { s.deviceLane(ctx, false, devicesAtOnce) })
+	lanes.Go(func() { s.deviceLane(ctx, true, failingAtOnce) })
+	lanes.Wait()
+}
+
+// deviceLane checks the devices that answered the last time, or those that
+// didn't, the longest overdue first.
+func (s *Server) deviceLane(ctx context.Context, failing bool, atOnce int) {
 	t := time.NewTicker(deviceTick)
 	defer t.Stop()
-	slots := make(chan struct{}, devicesAtOnce)
-	var pruned time.Time
+	slots := make(chan struct{}, atOnce)
+	var running sync.WaitGroup
+	defer running.Wait()
 	for {
 		s.safely("device checks", func() {
-			list, err := s.st.ListDevices(ctx)
+			due, err := s.st.DueDevices(ctx, failing, time.Now(), deviceTick/2)
 			if err != nil {
-				s.log.Error("devices", "err", err)
+				if ctx.Err() == nil {
+					s.log.Error("devices", "err", err)
+				}
 				return
 			}
-			now := time.Now()
-			for _, d := range list {
-				if !deviceDue(d, loadState(d), now) {
+			for _, id := range due {
+				if s.devLocks.isBusy(id) {
 					continue
 				}
 				select {
 				case slots <- struct{}{}:
-				default:
-					return // all busy: the rest waits for the next pass
+				case <-ctx.Done():
+					return
 				}
-				go func() {
+				running.Go(func() {
 					defer func() { <-slots }()
 					s.safely("device check", func() {
-						if err := s.CheckDevice(ctx, d.ID, time.Now()); err != nil && !errors.Is(err, errDeviceBusy) && ctx.Err() == nil {
-							s.log.Error("device check", "device", d.ID, "err", err)
+						if err := s.CheckDevice(ctx, id, time.Now()); err != nil && !errors.Is(err, errDeviceBusy) && ctx.Err() == nil {
+							s.log.Error("device check", "device", id, "err", err)
 						}
 					})
-				}()
-			}
-			if now.Sub(pruned) > time.Hour {
-				pruned = now
-				if err := s.st.PruneDeviceMetrics(ctx, now.Add(-deviceHistoryKept)); err != nil {
-					s.log.Error("prune device history", "err", err)
-				}
+				})
 			}
 		})
 		select {
@@ -124,15 +133,6 @@ func (s *Server) deviceWorker(ctx context.Context) {
 		case <-t.C:
 		}
 	}
-}
-
-func deviceDue(d *store.Device, st *deviceState, now time.Time) bool {
-	if !d.Enabled {
-		return false
-	}
-	every := time.Duration(d.Config.IntervalSec) * time.Second
-	// A clock set back must not stop the checks.
-	return now.Sub(st.CheckedAt) >= every-deviceTick/2 || st.CheckedAt.After(now.Add(time.Minute))
 }
 
 var errDeviceBusy = errors.New("this device is being checked right now")
@@ -154,6 +154,12 @@ func (l *deviceLocks) lock(id string) bool {
 	}
 	l.busy[id] = true
 	return true
+}
+
+func (l *deviceLocks) isBusy(id string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.busy[id]
 }
 
 func (l *deviceLocks) unlock(id string) {
@@ -195,7 +201,7 @@ func (s *Server) CheckDevice(ctx context.Context, id string, now time.Time) erro
 	if err != nil {
 		return err
 	}
-	if err := s.st.SaveDeviceCheck(ctx, id, string(b), now, metrics); err != nil && !errors.Is(err, store.ErrNotFound) {
+	if err := s.st.SaveDeviceCheck(ctx, id, string(b), st.Fails > 0 || st.SNMPError != "", now, metrics); err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
 	return nil
