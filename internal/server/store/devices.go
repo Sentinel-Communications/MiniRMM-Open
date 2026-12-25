@@ -54,6 +54,9 @@ type DeviceConfig struct {
 	Text     string `json:"text,omitempty"`
 	CertDays int    `json:"cert_days,omitempty"` // alert when it expires within; 0 = never
 	AnyCert  bool   `json:"any_cert,omitempty"`  // no alert for one browsers refuse
+
+	// Behind is what can only be reached through this device; nil: nothing.
+	Behind *Scope `json:"behind,omitempty"`
 }
 
 // CustomOID is a value the admin chose to read.

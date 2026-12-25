@@ -54,6 +54,10 @@
     {{end}}
     <p class="muted small">Save to get more rows. Clear a row's name and OID to remove it.</p>
   </fieldset>
+  <fieldset><legend>What is behind it</legend>
+    <p class="muted small">What can only be reached through it. If it goes down, you get one alert, for this device, instead of one for each. Proxmox guests are behind their node already.</p>
+    {{template "scope" .Behind}}
+  </fieldset>
   <button type="submit">Save and check</button>
 </form>
 </section>

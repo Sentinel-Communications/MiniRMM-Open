@@ -225,3 +225,9 @@ func HangUp(s *Server, c *http.Cookie, csrf string) error {
 	s.requireSession(func(_ http.ResponseWriter, r *http.Request) { cancel(); err = r.Context().Err() }).ServeHTTP(httptest.NewRecorder(), r)
 	return err
 }
+
+// TakeSoon returns the devices that should be checked at once.
+func (s *Server) TakeSoon() []string { return s.devSoon.take() }
+
+// SetBackups sets up MiniRMM's own backups ("": they aren't).
+func (s *Server) SetBackups(recipient string) { s.cfg.BackupRecipient = recipient }

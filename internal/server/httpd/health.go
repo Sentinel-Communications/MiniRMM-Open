@@ -4,10 +4,12 @@ package httpd
 // services and disk health, with alerts and an all-clear, and history.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -27,10 +29,15 @@ type healthConfig struct {
 	SustainMin int     `json:"sustain_min"`  // memory and load must stay over for this long
 	Services   bool    `json:"services"`
 	SMART      bool    `json:"smart"`
+	// Windows (0.22).
+	Antivirus  bool `json:"antivirus"`
+	Suspended  bool `json:"suspended"`  // BitLocker
+	Encryption bool `json:"encryption"` // the Windows drive has to have it
 }
 
 func defaultHealthConfig() healthConfig {
-	return healthConfig{Enabled: true, DiskPct: 90, MemPct: 95, LoadPerCPU: 2, SustainMin: 15, Services: true, SMART: true}
+	return healthConfig{Enabled: true, DiskPct: 90, MemPct: 95, LoadPerCPU: 2, SustainMin: 15, Services: true, SMART: true,
+		Antivirus: true, Suspended: true}
 }
 
 func (s *Server) healthSettings(ctx context.Context) (healthConfig, error) {
@@ -60,11 +67,20 @@ type hostProblem struct {
 }
 
 // findHostProblems compares a host's latest facts with the limits. h is
-// nil for agents before 0.16: their main disk and memory still count.
-func findHostProblems(a *store.Agent, h *store.Health, c healthConfig) []hostProblem {
+// nil for agents before 0.16: their main disk and memory still count. old
+// are the problems it had: what can't be looked at now isn't solved.
+func findHostProblems(a *store.Agent, h *store.Health, c healthConfig, old []hostProblem, now time.Time) []hostProblem {
 	var out []hostProblem
 	add := func(key string, wait time.Duration, format string, v ...any) {
 		out = append(out, hostProblem{Key: key, Wait: wait, Text: fmt.Sprintf(format, v...)})
+	}
+	keep := func(section string) {
+		for _, p := range old {
+			if strings.HasPrefix(p.Key, section) && !slices.ContainsFunc(out, func(q hostProblem) bool { return q.Key == p.Key }) {
+				p.Wait = math.MaxInt64 // no new alert
+				out = append(out, p)
+			}
+		}
 	}
 	sustain := time.Duration(c.SustainMin) * time.Minute
 	disks := []api.DiskUse{{Mount: "/", TotalKB: a.DiskTotalKB, AvailKB: a.DiskAvailKB}}
@@ -119,7 +135,106 @@ func findHostProblems(a *store.Agent, h *store.Health, c healthConfig) []hostPro
 			}
 		}
 	}
+	if h != nil && h.Protection != nil {
+		if c.Antivirus && !ignores(a, ignoreAntivirus) {
+			findAntivirusProblems(h.Protection, now, add, keep)
+		}
+		if (c.Suspended || c.Encryption) && !ignores(a, ignoreBitLocker) {
+			findDriveProblems(h.Protection, c, add, keep)
+		}
+	}
 	return out
+}
+
+// What a host can ignore besides failed services, by these names.
+const (
+	ignoreAntivirus = "antivirus"
+	ignoreBitLocker = "bitlocker"
+)
+
+func ignores(a *store.Agent, what string) bool {
+	return slices.ContainsFunc(a.HealthIgnore, func(n string) bool { return strings.EqualFold(n, what) })
+}
+
+const (
+	// The agent looks again after 10 minutes when something is wrong: at a
+	// restart, or while Defender works on something, it soon isn't.
+	protectionAfter = 15 * time.Minute
+	oldDefinitions  = 7 * 24 * time.Hour
+	// A machine that was off for some time gets its definitions first.
+	definitionsAfter = 4 * time.Hour
+	// A check that doesn't work is a problem of its own, if it lasts.
+	unreadAfter = 24 * time.Hour
+)
+
+type addProblem func(key string, wait time.Duration, format string, v ...any)
+
+func findAntivirusProblems(p *api.Protection, now time.Time, add addProblem, keep func(section string)) {
+	if why := cmp.Or(p.Error, p.DefenderError); p.Error != "" || why != "" && p.Other() == nil {
+		add("av:unread", unreadAfter, "its antivirus can't be checked (%s)", strings.TrimRight(why, " ."))
+		keep("av:")
+		return
+	}
+	d := p.Defender
+	ok, known := p.Guarded()
+	switch {
+	case ok || !known:
+	case d == nil || d.Passive:
+		text := "no antivirus program is on"
+		if len(p.Others) > 0 {
+			text += " (" + p.Others[0].Name + " is off)"
+		}
+		add("av:off", protectionAfter, "%s", text)
+	case d.On:
+		add("av:off", protectionAfter, "Microsoft Defender doesn't check files as they are used: its real-time protection is off")
+	case !p.OthersKnown:
+		add("av:off", protectionAfter, "Microsoft Defender is off, and Windows doesn't know whether another antivirus program is on")
+	default:
+		add("av:off", protectionAfter, "Microsoft Defender is off, and there is no other antivirus program")
+	}
+	if ok && d != nil && d.On && !d.Passive && !d.DefinitionsAt.IsZero() && now.Sub(d.DefinitionsAt) > oldDefinitions {
+		add("av:old", definitionsAfter, "Microsoft Defender's definitions are old, from %s", d.DefinitionsAt.Local().Format(time.DateOnly))
+	}
+	for _, o := range p.Others {
+		if o.On && !o.Current {
+			add("av:old:"+o.Name, 24*time.Hour, "the definitions of %s are out of date", o.Name)
+		}
+	}
+	if d != nil && d.ThreatsError != "" {
+		keep("av:threat")
+	} else if d != nil && len(d.Threats) > 0 {
+		names := strings.Join(d.Threats[:min(3, len(d.Threats))], ", ")
+		if n := len(d.Threats) - 3; n > 0 {
+			names += fmt.Sprintf(" and %d more", n)
+		}
+		add("av:threat", protectionAfter, "Microsoft Defender found something it hasn't removed: %s", names)
+	}
+}
+
+func findDriveProblems(p *api.Protection, c healthConfig, add addProblem, keep func(section string)) {
+	if why := cmp.Or(p.Error, p.DrivesError); why != "" {
+		if c.Encryption {
+			add("crypt:unread", unreadAfter, "whether the Windows drive is encrypted can't be checked (%s)", strings.TrimRight(why, " ."))
+		}
+		keep("crypt:")
+		return
+	}
+	if c.Encryption && !p.DrivesKnown {
+		add("crypt:none", protectionAfter, "the Windows drive isn't encrypted: BitLocker isn't installed")
+	}
+	for _, d := range p.Drives {
+		switch {
+		case d.State == api.DriveSuspended:
+			if c.Suspended || c.Encryption && d.System {
+				add("crypt:"+d.Drive, 24*time.Hour, "BitLocker is suspended on drive %s (encrypted, but its key is open to anyone)", d.Drive)
+			}
+		case !c.Encryption || !d.System:
+		case d.State == api.DriveWaiting:
+			add("crypt:"+d.Drive, protectionAfter, "BitLocker was never activated on drive %s (encrypted, but its key is open to anyone)", d.Drive)
+		case d.State == api.DriveOff || d.State == api.DriveDecrypting:
+			add("crypt:"+d.Drive, protectionAfter, "the Windows drive %s isn't encrypted", d.Drive)
+		}
+	}
 }
 
 func usedPct(total, avail int64) int {
@@ -157,7 +272,7 @@ func hostProblems(states map[string]store.AlertState, agentID string) []hostProb
 
 // checkHealth raises and ends host health alerts. Hosts that are offline
 // are left as they are: nothing new is known about them.
-func (s *Server) checkHealth(ctx context.Context, now time.Time, agents []*store.Agent, states map[string]store.AlertState) error {
+func (s *Server) checkHealth(ctx context.Context, now time.Time, agents []*store.Agent, states map[string]store.AlertState, look func() (*view, error)) error {
 	c, err := s.healthSettings(ctx)
 	if err != nil {
 		return err
@@ -188,8 +303,8 @@ func (s *Server) checkHealth(ctx context.Context, now time.Time, agents []*store
 		if a.LastSeen.IsZero() || now.Sub(a.LastSeen) > s.cfg.OfflineAfter() || a.FactsUpdatedAt.IsZero() {
 			continue
 		}
-		found := findHostProblems(a, all[a.ID], c)
-		next, err := s.updateHostProblems(ctx, now, a, old, found)
+		found := findHostProblems(a, all[a.ID], c, old, now)
+		next, err := s.updateHostProblems(ctx, now, a, old, found, look)
 		if err != nil {
 			return err
 		}
@@ -209,7 +324,7 @@ func (s *Server) checkHealth(ctx context.Context, now time.Time, agents []*store
 	return nil
 }
 
-func (s *Server) updateHostProblems(ctx context.Context, now time.Time, a *store.Agent, old, found []hostProblem) ([]hostProblem, error) {
+func (s *Server) updateHostProblems(ctx context.Context, now time.Time, a *store.Agent, old, found []hostProblem, look func() (*view, error)) ([]hostProblem, error) {
 	name, path := hostLabel(a), "/hosts/"+a.ID
 	prev := map[string]hostProblem{}
 	for _, p := range old {
@@ -224,6 +339,12 @@ func (s *Server) updateHostProblems(ctx context.Context, now time.Time, a *store
 			p.Since = now
 		}
 		if !p.Raised && now.Sub(p.Since) >= p.Wait {
+			if v, err := look(); err != nil {
+				return nil, err
+			} else if v.maintenance(thing{ID: a.ID}) != nil {
+				keep = append(keep, p) // told afterwards, if it still is one
+				continue
+			}
 			// Many at once say no more than a few and one that points here.
 			if n := s.hostAlerts.Count(a.ID); n > alertsPerHost {
 				if n == alertsPerHost+1 {

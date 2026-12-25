@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -72,7 +73,17 @@ type Agent struct {
 	// an agent before 0.16). HealthIgnore: failed services not alerted on.
 	ScriptsMode  string
 	HealthIgnore []string
+	// PatchOrder is its place in its group's patch runs, PatchFirst to
+	// PatchLast.
+	PatchOrder int
 }
+
+// Places in the patch order.
+const (
+	PatchFirst  = 1
+	PatchNormal = 5
+	PatchLast   = 9
+)
 
 // PVE map modes.
 const (
@@ -312,7 +323,7 @@ const agentSelect = `SELECT a.id, a.hostname, a.group_id, g.name, a.role, a.os_i
 	f.updated_at, coalesce(f.uptime_sec,0), coalesce(f.load1,0), coalesce(f.load5,0), coalesce(f.load15,0),
 	coalesce(f.mem_total_kb,0), coalesce(f.mem_avail_kb,0), coalesce(f.disk_total_kb,0), coalesce(f.disk_avail_kb,0),
 	coalesce(a.pve_vmid, 0), coalesce(a.pve_node, ''), a.pve_type, a.pve_map, a.pve_note, a.protocol, a.pve_confirmed_at, a.console, a.console_mode,
-	a.scripts_mode, a.health_ignore
+	a.scripts_mode, a.health_ignore, a.patch_order
 	FROM agents a JOIN groups g ON g.id = a.group_id LEFT JOIN facts f ON f.agent_id = a.id`
 
 func scanAgent(sc interface{ Scan(...any) error }) (*Agent, error) {
@@ -327,7 +338,7 @@ func scanAgent(sc interface{ Scan(...any) error }) (*Agent, error) {
 		&offsetMS, &a.AgentVersion, &a.CertSerial, &certNotAfter, &revokedAt, &enrolledAt, &createdAt,
 		&factsAt, &a.UptimeSec, &a.Load1, &a.Load5, &a.Load15, &a.MemTotalKB, &a.MemAvailKB, &a.DiskTotalKB, &a.DiskAvailKB,
 		&a.PVEVMID, &a.PVENode, &a.PVEType, &a.PVEMap, &a.PVENote, &a.Protocol, &confirmedAt, &a.Console, &a.ConsoleMode,
-		&a.ScriptsMode, &ignore)
+		&a.ScriptsMode, &ignore, &a.PatchOrder)
 	if err != nil {
 		return nil, err
 	}
@@ -403,6 +414,15 @@ func (s *Store) SetTransportOverride(ctx context.Context, agentID, transport str
 		return ErrNotFound
 	}
 	return nil
+}
+
+// SetPatchOrder gives a host its place in the patch order.
+func (s *Store) SetPatchOrder(ctx context.Context, agentID string, place int) error {
+	if place < PatchFirst || place > PatchLast {
+		return fmt.Errorf("no place %d in the patch order", place)
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE agents SET patch_order = ? WHERE id = ?`, place, agentID)
+	return err
 }
 
 // SetAgentProtocol records the protocol an agent last spoke.

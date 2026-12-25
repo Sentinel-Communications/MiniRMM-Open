@@ -119,11 +119,26 @@ func (c *alertSettings) targets(typ, agentID string, groupID int64, priority str
 	return out
 }
 
-// upgradeLegacy turns pre-manager settings into channels and rules.
+// upgradeLegacy brings settings from older versions up to date.
 func (c *alertSettings) upgradeLegacy() {
-	if c.Version >= 2 {
-		return
+	if c.Version < 2 {
+		c.useRules()
 	}
+	if c.Version < 3 {
+		// An alert type of its own, but one nobody may miss: a rule for the
+		// certificates, the other thing that breaks MiniRMM itself, gets it.
+		for i := range c.Rules {
+			if r := &c.Rules[i]; slices.Contains(r.Types, alertCertExpiring) && !slices.Contains(r.Types, alertBackupFailed) {
+				r.Types = append(r.Types, alertBackupFailed)
+			}
+		}
+		c.Version = 3
+	}
+}
+
+// useRules turns settings from before the notification manager into
+// channels and rules.
+func (c *alertSettings) useRules() {
 	n, e := c.Ntfy, c.Email
 	if n == nil {
 		n = &ntfySettings{Server: "https://ntfy.sh"}
@@ -156,7 +171,22 @@ func (c *alertSettings) upgradeLegacy() {
 		c.Rules = append(c.Rules, rule{ID: "email", Enabled: true, Types: toEmail, Channels: []string{"email"}})
 	}
 	c.Ntfy, c.Email, c.Routes = nil, nil, nil
-	c.Version = 2
+}
+
+// unrouted lists the alert types that go to no channel, by name.
+func (c *alertSettings) unrouted() []string {
+	var out []string
+	for _, t := range alertTypes {
+		if !slices.ContainsFunc(c.Rules, func(r rule) bool {
+			return r.Enabled && (len(r.Types) == 0 || slices.Contains(r.Types, t.ID)) && slices.ContainsFunc(r.Channels, func(id string) bool {
+				ch := c.channel(id)
+				return ch != nil && ch.Enabled && !(ch.Kind == kindNtfy && t.Priority == notify.PriorityNone)
+			})
+		}) {
+			out = append(out, t.Name)
+		}
+	}
+	return out
 }
 
 // sealAAD binds a sealed secret to its channel and field. The two

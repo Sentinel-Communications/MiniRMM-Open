@@ -1,0 +1,43 @@
+{{define "title"}}Maintenance · MiniRMM{{end}}
+{{define "content"}}
+<div class="pagehead">
+  <h1>Maintenance</h1>
+  <div class="pageactions"><a class="button small" href="/maintenance/new">Add</a></div>
+</div>
+<p class="intro">While a maintenance time is on, alerts about the state of what it covers wait, and of what is behind it: offline, host health, device down, limits, restarts and UPS. What is still wrong afterwards is reported then. Alerts about security, patch runs and MiniRMM itself always come.</p>
+<div class="scroll">
+<table class="small">
+<thead><tr><th>Name</th><th>Now</th><th>Covers</th><th>When</th><th>By</th><th></th></tr></thead>
+<tbody>
+{{range .Rows}}
+<tr class="{{if .Over}}muted{{end}}">
+  <td>{{if .Over}}{{.Name}}{{else}}<a href="/maintenance/{{.ID}}">{{.Name}}</a>{{end}}</td>
+  <td>{{if .On}}<span class="tag warn">{{.State}}</span>{{else}}{{.State}}{{end}}</td>
+  <td class="wrap">{{.Covers}}</td>
+  <td>{{.When}}</td>
+  <td>{{.CreatedBy}}</td>
+  <td><div class="rowactions">
+    {{if .On}}<form method="post" action="/maintenance/{{.ID}}/end"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="small ghost">End now</button></form>{{end}}
+    <form method="post" action="/maintenance/{{.ID}}/delete" data-confirm="Delete {{.Name}}?"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="small bad">Delete</button></form>
+  </div></td>
+</tr>
+{{else}}
+<tr><td colspan="6" class="muted">None. For work on one host or device, its own page has a Maintenance button.</td></tr>
+{{end}}
+</tbody>
+</table>
+</div>
+<section class="card spaced">
+  <h2>Alerts that wait now</h2>
+  <p class="muted small">Because of a maintenance time, or because something in front is down: a <a href="/devices">device</a> can say what is behind it, and a Proxmox guest is behind its node.</p>
+  {{if .Waiting}}
+  <div class="scroll">
+  <table class="small">
+  <thead><tr><th>Name</th><th>State</th><th>Why it waits</th></tr></thead>
+  <tbody>{{range .Waiting}}<tr><td><a href="{{.Link}}">{{.Name}}</a></td><td>{{.State}}</td><td class="wrap">{{.Why}}</td></tr>{{end}}</tbody>
+  </table>
+  </div>
+  {{if gt .Total (len .Waiting)}}<p class="muted small">Only the first {{len .Waiting}} of {{.Total}} are listed. <a href="/hosts?show=offline">All hosts that are offline</a></p>{{end}}
+  {{else}}<p class="muted">None.</p>{{end}}
+</section>
+{{end}}

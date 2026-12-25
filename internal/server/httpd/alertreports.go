@@ -259,6 +259,11 @@ func (s *Server) weeklyReport(ctx context.Context, now time.Time, agents []*stor
 	} else if n >= 0 {
 		lines = append(lines, fmt.Sprintf("Containers with a newer image: %d on %d hosts", n, hosts))
 	}
+	backup, err := s.backupLine(ctx, now)
+	if err != nil {
+		return alertIn{}, err
+	}
+	lines = append(lines, backup)
 	if len(rows) == 0 {
 		lines = append(lines, "Every host is online and up to date.")
 	} else if more != "" {

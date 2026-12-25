@@ -124,8 +124,8 @@ function Say($name) {
 		t.Errorf("found:\n%s", strings.Join(got, "\n"))
 	}
 	scripts, _ := filepath.Glob("../../deploy/*.ps1")
-	more, _ := filepath.Glob("../agent/patcher/*.ps1")
-	if scripts = append(scripts, more...); len(scripts) < 3 {
+	more, _ := filepath.Glob("../agent/*/*.ps1")
+	if scripts = append(scripts, more...); len(scripts) < 4 {
 		t.Fatalf("scripts not found: %q", scripts)
 	}
 	for _, f := range scripts {

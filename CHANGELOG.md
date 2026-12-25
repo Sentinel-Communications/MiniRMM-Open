@@ -2,6 +2,36 @@
 
 Each version's section is also its release notes on GitHub. MiniRMM is alpha software: any version may change settings, the database or the agent protocol. The server upgrades its own database, and agents too old for the server are told to update.
 
+## 0.22.0 (2026-12-25)
+
+Fewer and better alerts, an order for patching, and more on Windows: other programs, drivers and previews on a schedule, antivirus and BitLocker.
+
+**Upgrading:** upgrade the server, then roll the new agents out. Only Windows hosts need the new agent for what is new here. Going back to 0.21 needs the backup the installer takes first (docs/install.md, Backups).
+
+- **New alerts on Windows hosts,** once their agent is updated: no antivirus program is on, its definitions are over a week old, Defender found something it couldn't remove, or BitLocker has been suspended for a day. **Settings › Host health** turns them off.
+- **New alert type "MiniRMM's own backup failed or didn't run":** alert rules that already send the certificate alerts get it by themselves. **Settings › Alerts** lists the types that no rule sends anywhere.
+
+**Alerts:**
+
+- MiniRMM tells you when its own backup fails or doesn't run. Until now only `systemctl` on the server showed it.
+- **Maintenance times** without alerts: start one on the page of a host or device, or plan one under **Alerts › Maintenance**, once or every week. What is still wrong afterwards is reported then. Security alerts, failed patches and the like always come.
+- **One alert instead of many:** say on a switch's or router's page what is behind it. When it goes down, you get one alert that names the rest. Proxmox guests are behind their node by themselves.
+
+**Patching:**
+
+- **Patch order:** every host has a place from 1 (first) to 9 (last) in its group, so the DNS server or the database can go last. Hosts with different places are never patched at the same time. The rolling Proxmox node update follows it too.
+
+**Windows** (docs/install.md, "Windows hosts"):
+
+- **Policies can install optional updates:** drivers, previews, and new versions of Windows, each with its own tick box. All are off at first.
+- **Updates of other programs,** such as 7-Zip or VLC, through winget, Microsoft's package manager: by hand on the host's page, or in patch runs if the policy says so. It works for programs installed for all users, on Windows 10, 11 and Server 2025. `program_updates: false` in a host's `agent.yaml` refuses it.
+- **Antivirus and drive encryption** on the host's Health tab: Microsoft Defender, other antivirus programs, and BitLocker. Recovery keys are never read.
+
+**Fixed:**
+
+- Updates that were approved and still pending after the patch run no longer disappear from **Approvals**.
+- A new group could get the number of a deleted one, and with it alert rules that were limited to that group.
+
 ## 0.21.1 (2026-12-25)
 
 The command that enrolls Windows hosts works now, there is an agent for 32-bit Windows, and more than one Proxmox cluster on a server is handled correctly.

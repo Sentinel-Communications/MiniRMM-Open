@@ -86,12 +86,20 @@ type Agent struct {
 	scriptsAllHosts atomic.Bool   // the server's setting, from the last check-in
 	smartRun        health.Runner // nil: no disk health (tests, Windows)
 	smartLast       *api.SMARTReport
+	protectionRun   health.ScriptRunner // nil: not on Windows
+	protectionLast  *api.Protection
+	protectionNew   chan *api.Protection // a finished reading
+	protectionBusy  bool
 	inventoryRetry  time.Time
 	containersAt    time.Time // last look at the containers
 }
 
 // WithSMART replaces smartctl (tests).
 func WithSMART(r health.Runner) Option { return func(a *Agent) { a.smartRun = r } }
+
+// WithProtection replaces the script that asks Windows what protects the
+// machine (tests).
+func WithProtection(r health.ScriptRunner) Option { return func(a *Agent) { a.protectionRun = r } }
 
 // WithTunnelRootCAs replaces the public CAs the tunnel is checked with (tests).
 func WithTunnelRootCAs(p *x509.CertPool) Option {
@@ -142,6 +150,7 @@ func New(cfg *config.Config, log *slog.Logger, version string, opts ...Option) (
 		env := patcher.SystemEnv(container)
 		env.WorkDir = cfg.StateDir
 		env.BootID = func() string { return journal.BootID() }
+		env.Programs = cfg.ProgramUpdates == nil || *cfg.ProgramUpdates
 		if runtime.GOOS == "windows" && cfg.WindowsUpdateControl {
 			env.WUControl = func() (bool, string) {
 				st := wuctl.Ensure(cfg.StateDir)
@@ -154,6 +163,9 @@ func New(cfg *config.Config, log *slog.Logger, version string, opts ...Option) (
 		scanInterval: scan.DefaultInterval, reboot: systemReboot, installing: patcher.Installing, bootTime: facts.BootTime()}
 	if runtime.GOOS == "linux" {
 		a.smartRun = health.System
+	}
+	if runtime.GOOS == "windows" {
+		a.protectionRun = health.PowerShell(cfg.StateDir)
 	}
 	if facts.IsPVEHost() {
 		env := pvenode.System()
@@ -328,6 +340,7 @@ func (a *Agent) step(ctx context.Context) (time.Duration, error) {
 	f.ConsoleMode = a.cfg.RemoteConsole.Mode()
 	f.ScriptsMode = a.cfg.Scripts.Mode()
 	f.SMART = a.smart(ctx, &f)
+	f.Protection = a.protection(ctx)
 	if f.ConsoleMode != api.ConsoleOff {
 		f.Console = a.cfg.RemoteConsole.Account()
 	}

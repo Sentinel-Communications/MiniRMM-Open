@@ -15,14 +15,21 @@ package patcher
 //     and removal in the simulation must be approved, at the approved
 //     version (or newer, only when the policy accepts newer versions).
 //     Approved packages that are no longer pending are skipped.
+//   - Other programs on Windows (winget): only those that the latest scan
+//     lists with an update. winget can't simulate, and installs the newest
+//     version there is.
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"sort"
+	"strings"
 
+	"github.com/sentinel-communications/minirmm-open/internal/agent/command"
 	"github.com/sentinel-communications/minirmm-open/internal/api"
 )
 
@@ -40,6 +47,8 @@ const (
 	// ScopeOptional (Windows): all, plus drivers, previews and feature
 	// updates.
 	ScopeOptional = "optional"
+	// ScopePrograms (Windows): only the programs in PatchRequest.Programs.
+	ScopePrograms = "programs"
 )
 
 // Refusal is a patch the agent will not run. Nothing was installed.
@@ -63,6 +72,11 @@ func reapprove(format string, a ...any) error {
 // PatchRequest is what the server asked for.
 type PatchRequest struct {
 	Scope string
+	// Extras are the kinds of optional Windows updates (api.Kind*) to
+	// install with the scope.
+	Extras []string
+	// Programs are the winget IDs of other programs to update as well.
+	Programs []string
 	// Approved is the exact transaction an approval recorded (milestone 5);
 	// nil when the patch was started by hand.
 	Approved []api.PackageUpdate
@@ -79,6 +93,13 @@ type PatchOutcome struct {
 	Requested   []api.PackageUpdate
 	Transaction []api.PackageUpdate
 	Notes       []string
+	Programs    []api.PackageUpdate // other programs that were to be updated
+	NotUpdated  []string            // those of them that were not, and why
+}
+
+// programUpdater is a patcher that can update other programs too (Windows).
+type programUpdater interface {
+	UpdatePrograms(ctx context.Context, list []api.PackageUpdate, out io.Writer) (failed []string)
 }
 
 // Package names as package managers allow them; above all, no leading '-'
@@ -100,14 +121,14 @@ func Select(latest *api.ScanReport, manager string, req PatchRequest) ([]api.Pac
 	}
 	pending := map[string]api.PackageUpdate{}
 	for _, p := range latest.Packages {
-		if p.Action == api.ActionUpgrade {
+		if p.Action == api.ActionUpgrade && p.Channel != api.ChannelPrograms {
 			pending[pkgKey(p.Name, p.Arch)] = p
 		}
 	}
 	var out []api.PackageUpdate
 	if req.Approved != nil {
 		for _, a := range req.Approved {
-			if a.Action != api.ActionUpgrade || a.Channel == api.ChannelDefinitions {
+			if a.Action != api.ActionUpgrade || a.Channel == api.ChannelDefinitions || a.Channel == api.ChannelPrograms {
 				continue // dependencies come along; removals are checked against the simulation
 			}
 			if p, ok := pending[pkgKey(a.Name, a.Arch)]; ok {
@@ -122,14 +143,16 @@ func Select(latest *api.ScanReport, manager string, req PatchRequest) ([]api.Pac
 				return nil, refuse("%s cannot tell which updates are security updates; patch with scope \"all\" instead", manager)
 			}
 		case ScopeAll, ScopeOptional:
+		case ScopePrograms:
+			return nil, nil
 		default:
 			return nil, refuse("unknown patch scope %q (security, all or optional)", req.Scope)
 		}
 		for _, p := range latest.Packages {
-			// Optional updates (drivers, previews) and Defender definitions
-			// are never part of a scope: see api.PackageUpdate.Counted.
+			// Optional updates (drivers, previews), Defender definitions and
+			// programs are never part of a scope: see api.PackageUpdate.Counted.
 			in := p.Counted() && (req.Scope != ScopeSecurity || p.Security)
-			if req.Scope == ScopeOptional && p.Channel == api.ChannelOptional {
+			if p.Channel == api.ChannelOptional && (req.Scope == ScopeOptional || p.Kind != "" && slices.Contains(req.Extras, p.Kind)) {
 				in = true
 			}
 			if p.Action == api.ActionUpgrade && in {
@@ -141,6 +164,33 @@ func Select(latest *api.ScanReport, manager string, req PatchRequest) ([]api.Pac
 		if !pkgNameRE.MatchString(p.Name) || (p.Arch != "" && !pkgNameRE.MatchString(p.Arch)) {
 			return nil, refuse("package name %q is not a valid package name", p.Name)
 		}
+	}
+	return out, nil
+}
+
+// selectPrograms picks the programs to update from the latest scan.
+func selectPrograms(latest *api.ScanReport, req PatchRequest) ([]api.PackageUpdate, error) {
+	want := map[string]bool{}
+	if req.Approved != nil {
+		for _, a := range req.Approved {
+			if a.Channel == api.ChannelPrograms {
+				want[a.Name] = true
+			}
+		}
+	} else {
+		for _, id := range req.Programs {
+			want[id] = true
+		}
+	}
+	var out []api.PackageUpdate
+	for _, p := range latest.Packages {
+		if p.Channel != api.ChannelPrograms || !want[p.Name] {
+			continue
+		}
+		if !pkgNameRE.MatchString(p.Name) {
+			return nil, refuse("program ID %q is not valid", p.Name)
+		}
+		out = append(out, p)
 	}
 	return out, nil
 }
@@ -251,14 +301,52 @@ type repairer interface {
 	Repair(ctx context.Context, out io.Writer) error
 }
 
-// Patch selects, refreshes, simulates, checks and applies. A *Refusal
-// error means nothing was installed. latest must be this agent's own latest
-// scan report.
+// Patch selects, refreshes, simulates, checks and applies, and then updates
+// the other programs that were asked for. A *Refusal error means nothing was
+// installed. latest must be this agent's own latest scan report.
 func Patch(ctx context.Context, p Patcher, latest *api.ScanReport, req PatchRequest, out io.Writer) (*PatchOutcome, error) {
 	targets, err := Select(latest, p.Name(), req)
 	if err != nil {
 		return nil, err
 	}
+	programs, err := selectPrograms(latest, req)
+	if err != nil {
+		return nil, err
+	}
+	up, ok := p.(programUpdater)
+	if len(programs) == 0 || !ok {
+		return patchTargets(ctx, p, latest, targets, req, out)
+	}
+	res := &PatchOutcome{}
+	if len(targets) > 0 {
+		res, err = patchTargets(ctx, p, latest, targets, req, out)
+		var left *command.LeftRunning
+		if res == nil || errors.As(err, &left) {
+			return res, err // refused, or not finished
+		}
+		fmt.Fprintln(out)
+	}
+	res.Programs = programs
+	if req.DryRun {
+		fmt.Fprintf(out, "Programs to update with winget (%d):\n", len(programs))
+		for _, t := range programs {
+			fmt.Fprintf(out, "  %s (%s) %s -> %s\n", t.Title, t.Name, t.Current, t.Available)
+		}
+		return res, err
+	}
+	fmt.Fprintf(out, "Updating programs with winget (%d)...\n", len(programs))
+	res.NotUpdated = up.UpdatePrograms(ctx, programs, out)
+	if err == nil && req.Scope == ScopePrograms && len(res.NotUpdated) > 0 {
+		// Asked for by hand. Otherwise the job only names them.
+		err = fmt.Errorf("%d of %d programs were not updated: %s", len(res.NotUpdated), len(programs), strings.Join(res.NotUpdated, "; "))
+	}
+	return res, err
+}
+
+// patchTargets has the package manager upgrade targets, or nothing if there
+// are none. Without an outcome, nothing was installed.
+func patchTargets(ctx context.Context, p Patcher, latest *api.ScanReport, targets []api.PackageUpdate, req PatchRequest, out io.Writer) (*PatchOutcome, error) {
+	req.Approved = slices.DeleteFunc(slices.Clone(req.Approved), func(a api.PackageUpdate) bool { return a.Channel == api.ChannelPrograms })
 	res := &PatchOutcome{Requested: targets}
 	if len(targets) == 0 {
 		what := "updates"
@@ -342,10 +430,22 @@ func actionOrder(a string) int {
 	return 2
 }
 
-// SummaryLine is a one-line summary of a patch for job output.
+// SummaryLine is a one-line summary of a patch for job output; a second line
+// names the programs that were not updated.
 func SummaryLine(o *PatchOutcome) string {
-	if o == nil || len(o.Requested) == 0 {
+	if o == nil || len(o.Requested)+len(o.Programs) == 0 {
 		return "nothing to patch"
+	}
+	programs := ""
+	if n := len(o.Programs); n > 0 {
+		programs = fmt.Sprintf("%d of %d programs updated", n-len(o.NotUpdated), n)
+		if len(o.NotUpdated) > 0 {
+			programs += "\n" + api.NotePrograms + strings.Join(o.NotUpdated, "; ")
+		}
+		if len(o.Requested) == 0 {
+			return programs
+		}
+		programs = ", " + programs
 	}
 	up, in := 0, 0
 	for _, s := range o.Transaction {
@@ -360,5 +460,5 @@ func SummaryLine(o *PatchOutcome) string {
 	if in > 0 {
 		s += fmt.Sprintf(", %d new dependencies installed", in)
 	}
-	return s
+	return s + programs
 }

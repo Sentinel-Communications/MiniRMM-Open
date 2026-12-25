@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -43,6 +44,9 @@ var jobActions = []jobAction{
 	{Key: "patch-optional", Label: "Patch all + optional updates", Type: "patch", GuestOnly: true, WindowsOnly: true,
 		Params:  map[string]string{api.ParamScope: "optional"},
 		Confirm: "Install all pending updates now, optional ones (drivers, previews, feature updates) included?"},
+	{Key: actPrograms, Label: "Update programs", Type: "patch", GuestOnly: true, WindowsOnly: true,
+		Params:  map[string]string{api.ParamScope: "programs"},
+		Confirm: "Update the other programs now, except those the group's policy leaves alone? An installer may close a program that is open."},
 	{Key: "reboot-if-required", Label: "Reboot if required", Type: "reboot", GuestOnly: true,
 		Params:  map[string]string{api.ParamMode: api.RebootIfRequired},
 		Confirm: "Reboot if a reboot is required? Services on the host go down during the reboot."},
@@ -52,6 +56,9 @@ var jobActions = []jobAction{
 	{Key: "update-agent", Label: "Update agent", Type: "update-agent",
 		Confirm: "Update the MiniRMM agent to the latest release? The agent restarts; if the new one does not check in within 5 minutes, the old one is restored."},
 }
+
+// actPrograms updates programs that aren't from Windows Update.
+const actPrograms = "patch-programs"
 
 func findAction(key string) (jobAction, bool) {
 	for _, a := range jobActions {
@@ -113,7 +120,7 @@ func (s *Server) queueAction(ctx context.Context, a *store.Agent, act jobAction,
 		return "", "its agent is too old for this server (protocol " + strconv.Itoa(a.Protocol) + "); update the agent first", nil
 	}
 	if act.WindowsOnly && a.OSID != "windows" {
-		return "", "optional updates are Windows updates; this host is not Windows", nil
+		return "", "that is for Windows; this host is not Windows", nil
 	}
 	if act.GuestOnly && a.Role == api.RolePVENode {
 		return "", "it is a Proxmox VE node; nodes are patched and rebooted through the node rollout, which moves guests off first", nil
@@ -131,6 +138,13 @@ func (s *Server) queueAction(ctx context.Context, a *store.Agent, act jobAction,
 		return "", "", err
 	} else if busy && act.Type != "scan" {
 		return "", "a release upgrade is running on it", nil
+	}
+	if act.Key == actPrograms {
+		params, refusal, err := s.programParams(ctx, a, act.Params[api.ParamPrograms])
+		if err != nil || refusal != "" {
+			return "", refusal, err
+		}
+		act.Params = params
 	}
 	if act.Type == typeUpdateAgent {
 		params, refusal, err := s.updateParams(ctx, a, "")
@@ -212,16 +226,20 @@ func (s *Server) handleBulk(w http.ResponseWriter, r *http.Request) {
 	back := func(msg string) {
 		redirectFlash(w, r, hostsBack(r), msg)
 	}
-	if r.PostForm.Get("action") == "move" {
+	switch r.PostForm.Get("action") {
+	case "move":
 		s.bulkMove(w, r, ids, back)
 		return
+	case "order":
+		s.bulkOrder(w, r, ids, back)
+		return
 	}
-	if r.PostForm.Get("action") == "script" {
+	if to := map[string]string{"script": "/scripts", "maintenance": "/maintenance/new"}[r.PostForm.Get("action")]; to != "" {
 		if len(ids) == 0 {
 			back("Select at least one host.")
 			return
 		}
-		http.Redirect(w, r, "/scripts"+pickQuery(ids), http.StatusSeeOther)
+		http.Redirect(w, r, to+pickQuery(ids), http.StatusSeeOther)
 		return
 	}
 	if !ok {
@@ -322,6 +340,18 @@ func viewJob(j *store.JobRow) jobView {
 	}
 	if n := j.Params[api.ParamScriptName]; j.Type == api.TypeScript && n != "" {
 		v.What = "script: " + n
+	}
+	if n := j.Params[api.ParamPrograms]; j.Type == "patch" && n != "" {
+		var ids []string
+		_ = json.Unmarshal([]byte(n), &ids)
+		switch what := fmt.Sprintf("%d program%s", len(ids), plural(len(ids))); {
+		case j.Params[api.ParamScope] != "programs":
+			v.What += " + " + what
+		case len(ids) == 1:
+			v.What = "update " + ids[0]
+		default:
+			v.What = "update " + what
+		}
 	}
 	if p := j.Params[api.ParamProject]; j.Type == api.TypeContainerUpdate && p != "" {
 		v.What += " (" + p + ")"
@@ -515,38 +545,58 @@ func (s *Server) jobSweeper(ctx context.Context) {
 
 // bulkMove moves the selected hosts to a group.
 func (s *Server) bulkMove(w http.ResponseWriter, r *http.Request, ids []string, back func(string)) {
-	ctx := r.Context()
 	gid, _ := strconv.ParseInt(r.PostForm.Get("group_id"), 10, 64)
-	g, err := s.st.GetGroup(ctx, gid)
+	g, err := s.st.GetGroup(r.Context(), gid)
 	if err != nil {
 		back("Choose a group.")
 		return
 	}
-	if len(ids) == 0 || len(ids) > maxBulk {
-		back("Select at least one host.")
+	s.bulkSet(w, r, ids, back, func(a *store.Agent) (string, error) { return s.moveHost(r, a, g) },
+		func(n int) string { return fmt.Sprintf("Moved %d host%s to %s.", n, plural(n), g.Name) })
+}
+
+// bulkOrder gives the selected hosts a place in the patch order.
+func (s *Server) bulkOrder(w http.ResponseWriter, r *http.Request, ids []string, back func(string)) {
+	place, err := strconv.Atoi(r.PostForm.Get("place"))
+	if err != nil || place < store.PatchFirst || place > store.PatchLast {
+		back("Choose a place in the patch order.")
 		return
 	}
-	moved := 0
+	s.bulkSet(w, r, ids, back, func(a *store.Agent) (string, error) { return s.setPlace(r, a, place) },
+		func(n int) string {
+			return fmt.Sprintf("Place %s in the patch order: set for %d host%s.", placeText(place), n, plural(n))
+		})
+}
+
+// bulkSet changes one thing on the selected hosts, and answers with what
+// done says about their number and with the refusals.
+func (s *Server) bulkSet(w http.ResponseWriter, r *http.Request, ids []string, back func(string), set func(*store.Agent) (refusal string, err error), done func(n int) string) {
+	if len(ids) == 0 || len(ids) > maxBulk {
+		back(fmt.Sprintf("Select at least one host, and at most %d.", maxBulk))
+		return
+	}
+	n := 0
 	skipped := map[string][]string{}
 	for _, id := range ids {
-		a, err := s.st.GetAgent(ctx, id)
+		a, err := s.st.GetAgent(r.Context(), id)
 		if err != nil {
 			continue
 		}
-		refusal, err := s.moveHost(r, a, g)
+		refusal, err := set(a)
 		if err != nil {
 			s.pageError(w, r, err)
 			return
 		}
 		if refusal != "" {
-			skipped[refusal] = append(skipped[refusal], a.Hostname)
+			skipped[refusal] = append(skipped[refusal], hostLabel(a))
 			continue
 		}
-		moved++
+		n++
 	}
-	msg := fmt.Sprintf("Moved %d host%s to %s.", moved, plural(moved), g.Name)
-	for k, hosts := range skipped {
-		msg += fmt.Sprintf(" Skipped %d (%s): %s.", len(hosts), k, strings.Join(hosts[:min(len(hosts), 5)], ", "))
+	msg := done(n)
+	for _, k := range slices.Sorted(maps.Keys(skipped)) {
+		hosts := skipped[k]
+		msg += fmt.Sprintf(" Skipped %d (%s): %s.", len(hosts), k, namesText(hosts))
 	}
 	back(msg)
 }

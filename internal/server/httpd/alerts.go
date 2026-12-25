@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sentinel-communications/minirmm-open/internal/api"
@@ -57,6 +58,8 @@ const (
 	alertScriptSettings  = "script-settings"
 	alertAdminChange     = "admin-change"
 	alertVuln            = "vuln-exploited"
+	alertBackupFailed    = "backup-failed"
+	alertBackupOK        = "backup-ok" // routed like backup-failed
 )
 
 type alertType struct {
@@ -96,6 +99,7 @@ var alertTypes = []alertType{
 	{alertScriptSettings, "Script settings changed", notify.PriorityHigh, true, true, false},
 	{alertVuln, "Vulnerability known to be exploited found on a host", notify.PriorityHigh, true, true, false},
 	{alertAdminChange, "Admin account, tunnel, transport or alert settings changed", notify.PriorityHigh, true, true, false},
+	{alertBackupFailed, "MiniRMM's own backup failed or didn't run (and works again)", notify.PriorityHigh, true, true, false},
 	{alertRunSummary, "Patch window summary", notify.PriorityLow, false, true, false},
 	{alertWeekly, "Weekly report", notify.PriorityNone, false, true, false},
 }
@@ -131,6 +135,8 @@ func routeID(typ string) string {
 		return alertDeviceProblem
 	case alertHostHealthOK:
 		return alertHostHealth
+	case alertBackupOK:
+		return alertBackupFailed
 	}
 	return typ
 }
@@ -175,7 +181,8 @@ type emailSettings struct {
 type alertSettings struct {
 	// Version 2: channels and rules (the notification manager). Before
 	// that, one ntfy and one email channel with per-type routes; those
-	// fields are read once, by upgradeLegacy.
+	// fields are read once, by upgradeLegacy. Version 3: rules know
+	// backup-failed.
 	Version  int       `json:"version,omitempty"`
 	Channels []channel `json:"channels,omitempty"`
 	Rules    []rule    `json:"rules,omitempty"`
@@ -191,6 +198,7 @@ type alertSettings struct {
 
 	DedupMinutes  int    `json:"dedup_minutes"`
 	RebootDays    int    `json:"reboot_days"`
+	BackupDays    int    `json:"backup_days"` // how often MiniRMM's own backup should run; 0: don't check
 	WeeklyEnabled bool   `json:"weekly_enabled"`
 	WeeklyDay     int    `json:"weekly_day"`  // 0 = Sunday
 	WeeklyHour    int    `json:"weekly_hour"` // 0-23 in TimeZone
@@ -205,6 +213,7 @@ func defaultAlertSettings() *alertSettings {
 		QuietEnd:      "07:00",
 		DedupMinutes:  defaultDedupMins,
 		RebootDays:    7,
+		BackupDays:    1,
 		WeeklyEnabled: true,
 		WeeklyDay:     1,
 		WeeklyHour:    8,
@@ -491,11 +500,19 @@ func (s *Server) checkConditions(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	if err := s.checkOffline(ctx, now, agents, states); err != nil {
+	// What is behind what, and who is being worked on: only when asked.
+	look := sync.OnceValues(func() (*view, error) { return s.lookAt(ctx, now, c, agents) })
+	if err := s.checkOffline(ctx, now, agents, states, look); err != nil {
 		return err
 	}
-	if err := s.checkHealth(ctx, now, agents, states); err != nil {
+	if err := s.checkHealth(ctx, now, agents, states, look); err != nil {
 		return err
+	}
+	if err := s.checkBackup(ctx, now, c, states); err != nil {
+		return err
+	}
+	if l := s.layout.Load(); l != nil && time.Since(l.built) > time.Minute {
+		s.layout.CompareAndSwap(l, nil) // nobody needs it now
 	}
 	for _, a := range agents {
 		if a.Revoked() {
@@ -556,10 +573,12 @@ func (s *Server) checkConditions(ctx context.Context, now time.Time) error {
 // checkOffline raises "offline" and "back online" alerts. A host is not
 // reported offline while it is rebooting in a patch run or has an open
 // reboot or agent-update job, nor during the grace period after the server
-// starts (the plan: 3 check-in intervals). A host that comes back before its
-// offline alert was sent gets neither message.
-func (s *Server) checkOffline(ctx context.Context, now time.Time, agents []*store.Agent, states map[string]store.AlertState) error {
+// starts (the plan: 3 check-in intervals), nor while its alert has to wait
+// (outage.go). A host that comes back before its offline alert was sent
+// gets neither message.
+func (s *Server) checkOffline(ctx context.Context, now time.Time, agents []*store.Agent, states map[string]store.AlertState, look func() (*view, error)) error {
 	grace := now.Sub(s.started) < 3*s.cfg.CheckinInterval
+	before, waiting := s.waitingHosts(), map[string]*held{}
 	for _, a := range agents {
 		key := "offline:" + a.ID
 		st, wasOff := states[key]
@@ -578,6 +597,18 @@ func (s *Server) checkOffline(ctx context.Context, now time.Time, agents []*stor
 			if grace {
 				continue
 			}
+			v, err := look()
+			if err != nil {
+				return err
+			}
+			h, err := v.wait(ctx, thing{ID: a.ID}, silence{a.LastSeen, a.LastSeen.Add(s.cfg.CheckinInterval)}, a.LastSeen.Add(s.cfg.OfflineAfter()), before[a.ID])
+			if err != nil {
+				return err
+			}
+			if h != nil {
+				waiting[a.ID] = h
+				continue
+			}
 			why, err := s.offlineExpected(ctx, a)
 			if err != nil {
 				return err
@@ -587,7 +618,8 @@ func (s *Server) checkOffline(ctx context.Context, now time.Time, agents []*stor
 			}
 			if err := s.raiseAt(ctx, alertIn{Type: alertOffline, Key: a.ID, AgentID: a.ID, Path: "/hosts/" + a.ID,
 				Title: name + " is offline",
-				Body:  fmt.Sprintf("%s has not checked in since %s (%s ago).", name, a.LastSeen.Format(time.RFC1123), now.Sub(a.LastSeen).Round(time.Second))}, now); err != nil {
+				Body: fmt.Sprintf("%s has not checked in since %s (%s ago).%s%s", name, a.LastSeen.Format(time.RFC1123), now.Sub(a.LastSeen).Round(time.Second),
+					before[a.ID].after(), v.l.inside(thing{ID: a.ID}))}, now); err != nil {
 				return err
 			}
 			id := ""
@@ -615,6 +647,7 @@ func (s *Server) checkOffline(ctx context.Context, now time.Time, agents []*stor
 			}
 		}
 	}
+	s.waiting.Store(&waiting)
 	return nil
 }
 

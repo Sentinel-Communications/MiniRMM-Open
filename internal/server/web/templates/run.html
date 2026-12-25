@@ -43,11 +43,12 @@
 </dl>
 <div class="scroll">
 <table>
-<thead><tr><th>{{if .Rolling}}Node{{else}}Host{{end}}</th><th>State</th><th>Detail</th><th>Jobs</th><th>Updated</th></tr></thead>
+<thead><tr><th>{{if .Rolling}}Node{{else}}Host{{end}}</th>{{if .Places}}<th title="place in the patch order">Order</th>{{end}}<th>State</th><th>Detail</th><th>Jobs</th><th>Updated</th></tr></thead>
 <tbody>
 {{range .Hosts}}
 <tr>
   <td><a href="/hosts/{{.AgentID}}">{{.Hostname}}</a></td>
+  {{if $.Places}}<td>{{.Order}}</td>{{end}}
   <td><span class="tag rh-{{.State}}">{{.State}}</span></td>
   <td class="small">{{.Detail}}{{if eq .State "needs-reapproval" "waiting-approval"}} · <a href="/approvals">Approvals</a>{{end}}</td>
   <td class="small">{{if .PatchJob}}<a href="/jobs/{{.PatchJob}}">patch</a>{{end}}{{if .RebootJob}} · <a href="/jobs/{{.RebootJob}}">reboot</a>{{end}}</td>

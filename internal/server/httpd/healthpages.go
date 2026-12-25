@@ -36,7 +36,8 @@ func (s *Server) handleHealthSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSaveHealthSettings(w http.ResponseWriter, r *http.Request) {
 	ctx, si := r.Context(), sessionFrom(r)
-	c := healthConfig{Enabled: r.PostFormValue("enabled") != "", Services: r.PostFormValue("services") != "", SMART: r.PostFormValue("smart") != ""}
+	c := healthConfig{Enabled: r.PostFormValue("enabled") != "", Services: r.PostFormValue("services") != "", SMART: r.PostFormValue("smart") != "",
+		Antivirus: r.PostFormValue("antivirus") != "", Suspended: r.PostFormValue("suspended") != "", Encryption: r.PostFormValue("encryption") != ""}
 	problem := ""
 	num := func(field, what string, lo, hi int) int {
 		n, err := strconv.Atoi(strings.TrimSpace(r.PostFormValue(field)))

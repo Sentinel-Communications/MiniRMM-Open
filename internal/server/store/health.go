@@ -19,6 +19,7 @@ type Health struct {
 	ServicesKnown bool
 	Failed        []string
 	SMART         *api.SMARTReport
+	Protection    *api.Protection // Windows
 	UpdatedAt     time.Time
 }
 
@@ -43,15 +44,15 @@ func nonNilDisks(d []api.DiskUse) []api.DiskUse {
 	return d
 }
 
-const healthSelect = `SELECT agent_id, cpus, disks, services_known, failed, smart, updated_at FROM agent_health`
+const healthSelect = `SELECT agent_id, cpus, disks, services_known, failed, smart, protection, updated_at FROM agent_health`
 
 // scanHealth reads a row, or takes what waits in memory if that is newer.
 func scanHealth(sc interface{ Scan(...any) error }, newer func(id string) waiting) (*Health, error) {
 	var h Health
-	var disks, failed, smart string
+	var disks, failed, smart, protection string
 	var known int
 	var at int64
-	if err := sc.Scan(&h.AgentID, &h.CPUs, &disks, &known, &failed, &smart, &at); err != nil {
+	if err := sc.Scan(&h.AgentID, &h.CPUs, &disks, &known, &failed, &smart, &protection, &at); err != nil {
 		return nil, err
 	}
 	if n := newer(h.AgentID).health(h.AgentID, at); n != nil {
@@ -64,6 +65,12 @@ func scanHealth(sc interface{ Scan(...any) error }, newer func(id string) waitin
 		h.SMART = &api.SMARTReport{}
 		if json.Unmarshal([]byte(smart), h.SMART) != nil {
 			h.SMART = nil
+		}
+	}
+	if protection != "" {
+		h.Protection = &api.Protection{}
+		if json.Unmarshal([]byte(protection), h.Protection) != nil {
+			h.Protection = nil
 		}
 	}
 	return &h, nil

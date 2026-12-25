@@ -28,8 +28,11 @@
   {{range .Actions}}{{if or (not .WindowsOnly) $.Windows}}<button type="submit" name="action" value="{{.Key}}" class="small{{if eq .Type "reboot"}} warn{{end}}" data-confirm="{{.Confirm}}">{{.Label}}</button>
   {{end}}{{end}}
   <button type="submit" name="action" value="script" class="small">Run script…</button>
+  <button type="submit" name="action" value="maintenance" class="small">Maintenance…</button>
   <span class="move"><select name="group_id" aria-label="Group to move to">{{range .Groups}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
   <button type="submit" name="action" value="move" class="small">Move to group</button></span>
+  <span class="move"><select name="place" aria-label="Place in the patch order">{{template "places" 5}}</select>
+  <button type="submit" name="action" value="order" class="small">Set patch order</button></span>
   <span class="muted small">Proxmox nodes and hosts with the same job already open are skipped.</span>
 </form>
 {{else}}
@@ -65,7 +68,7 @@
 {{range .Hosts}}
 <tr class="st-{{.Status}}">
   <td class="c-sel">{{if not .A.Revoked}}<input type="checkbox" name="id" value="{{.A.ID}}" form="bulk" class="sel" aria-label="Select {{.A.Hostname}}">{{end}}</td>
-  <td class="c-host"><span class="dot {{.Status}}" role="img" aria-label="{{.StatusText}}" title="{{.StatusText}}, last seen {{ago .A.LastSeen}}"></span><a href="/hosts/{{.A.ID}}">{{if .A.Hostname}}{{.A.Hostname}}{{else}}{{.A.ID}}{{end}}</a>{{if eq .A.Role "pve-node"}} <span class="tag">PVE</span>{{end}}{{if .A.Container}} <span class="tag">LXC</span>{{end}}</td>
+  <td class="c-host"><span class="dot {{.Status}}" role="img" aria-label="{{.StatusText}}" title="{{.StatusText}}, last seen {{ago .A.LastSeen}}"></span><a href="/hosts/{{.A.ID}}">{{if .A.Hostname}}{{.A.Hostname}}{{else}}{{.A.ID}}{{end}}</a>{{if eq .A.Role "pve-node"}} <span class="tag">PVE</span>{{end}}{{if .A.Container}} <span class="tag">LXC</span>{{end}}{{if .Maintenance}} <a class="tag" href="/maintenance" title="{{.Maintenance}}">maintenance</a>{{end}}</td>
   <td class="c-os">{{.A.OSPretty}}</td>
   <td class="num c-updates">{{template "updates" .}}</td>
   <td class="c-att">{{if .A.Revoked}}<span class="tag">revoked</span>{{end}}{{range .Attention}}<a class="tag {{if .Bad}}sec{{else}}warn{{end}}" href="{{.Link}}" title="{{.Title}}">{{.Text}}</a> {{end}}</td>

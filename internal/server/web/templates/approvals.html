@@ -2,7 +2,7 @@
 {{define "content"}}
 <h1>Approvals</h1>
 <p class="intro">Hosts in groups with approval mode <code>approve</code> or <code>auto-security</code>. An approval records the exact transaction the host's scan simulated; at the window the agent installs only that. Anything else (a newer version, a new package, a removal) stops the host as <em>needs re-approval</em>, with nothing installed.</p>
-{{range .Groups}}{{if .Rows}}
+{{range .Groups}}{{if .Rows}}{{$g := .}}
 <section class="card">
   <div class="head">
     <h2>{{.G.Name}} <span class="muted small">{{.Mode}}{{if .Review}} · {{.Review}} to review{{end}}</span></h2>
@@ -21,7 +21,7 @@
   <tr>
     <td><a href="/hosts/{{.A.ID}}">{{.A.Hostname}}</a></td>
     <td><span class="tag ap-{{.Status}}">{{.Status}}</span>{{with .Decision}} <span class="muted small" title="{{.Note}}">{{.Kind}} by {{.CreatedBy}}, {{ago .CreatedAt}}</span>{{end}}</td>
-    <td class="num">{{.Counts.Upgrades}}{{if .Counts.Optional}} <span class="muted small" title="optional Windows updates (drivers, previews): only with Approve all + optional">+{{.Counts.Optional}} optional</span>{{end}}</td>
+    <td class="num">{{.Counts.Upgrades}}{{if .Counts.Programs}} <span class="muted small">{{.Counts.Programs}} program{{if ne .Counts.Programs 1}}s{{end}}</span>{{end}}{{if .Counts.Optional}} <span class="muted small" title="optional Windows updates that the group's policy leaves out: only with Approve all + optional">+{{.Counts.Optional}} optional</span>{{end}}</td>
     <td class="num">{{if .Scan.SecurityKnown}}{{.Counts.Security}}{{else}}<span class="muted" title="this package manager does not mark security updates">?</span>{{end}}</td>
     <td class="num">{{.Counts.Installs}}</td>
     <td class="num {{if .Counts.Removes}}warn{{end}}">{{.Counts.Removes}}</td>
@@ -40,8 +40,8 @@
   </tr>
   <tr class="detail"><td colspan="8"><details><summary>{{len .Packages}} package{{if ne (len .Packages) 1}}s{{end}}</summary>
     <table class="small packages flow"><tbody>
-    {{range .Packages}}{{if ne .Channel "definitions"}}<tr class="{{if eq .Action "remove"}}warn{{end}}{{if eq .Channel "optional"}} muted{{end}}"><td>{{if .Security}}<span class="tag sec">security</span>{{end}}{{if eq .Channel "optional"}}<span class="tag">optional</span>{{end}}{{if eq .Action "install"}}<span class="tag">new</span>{{end}}{{if eq .Action "remove"}}<span class="tag warn">remove</span>{{end}}</td>
-      {{if .Title}}<td class="mono" title="update ID {{.Available}}">{{.Name}}</td><td colspan="3">{{.Title}}</td>{{else}}<td class="mono">{{.Name}}</td><td class="mono">{{.Arch}}</td><td class="mono">{{.Current}}</td><td class="mono">{{.Available}}</td>{{end}}</tr>{{end}}{{end}}
+    {{range .Packages}}{{if ne .Channel "definitions"}}<tr class="{{if eq .Action "remove"}}warn{{end}}{{if not ($g.Takes .)}} muted{{end}}"><td>{{template "pkgtags" .}}</td>
+      {{if eq .Channel "programs"}}<td class="mono">{{.Name}}</td><td>{{.Title}}</td><td class="mono">{{.Current}}</td><td class="mono">{{.Available}}</td>{{else if .Title}}<td class="mono" title="update ID {{.Available}}">{{.Name}}</td><td colspan="3">{{.Title}}</td>{{else}}<td class="mono">{{.Name}}</td><td class="mono">{{.Arch}}</td><td class="mono">{{.Current}}</td><td class="mono">{{.Available}}</td>{{end}}</tr>{{end}}{{end}}
     </tbody></table>
   </details></td></tr>
   {{end}}

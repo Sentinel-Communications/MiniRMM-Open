@@ -41,7 +41,8 @@ jobs:
         run: make all VERSION=0.0.0-ci
 
   # What needs a real Windows: the installer, the agent's facts, inventory
-  # and console, as the 64-bit agent and as the 32-bit one. The machine is
+  # and console, as the 64-bit agent and as the 32-bit one; Defender and
+  # BitLocker, and winget as SYSTEM (it updates a program). The machine is
   # thrown away afterwards.
   windows:
     if: github.repository == 'Sentinel-Communications/MiniRMM-Open'

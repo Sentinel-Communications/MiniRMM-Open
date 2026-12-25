@@ -2,10 +2,13 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -133,24 +136,41 @@ func TestNewerDatabase(t *testing.T) {
 	}
 }
 
-// TestMigration21 upgrades a database of 0.20.0 that has a history, a
-// vulnerability list and devices.
-func TestMigration21(t *testing.T) {
+// oldDatabase makes a database of an older version. exec fills it, and
+// reopen upgrades it.
+func oldDatabase(t *testing.T, version int) (exec func(q string, args ...any), reopen func() *Store) {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "old.db")
 	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
 	if err != nil {
 		t.Fatal(err)
 	}
-	exec := func(q string, args ...any) {
+	exec = func(q string, args ...any) {
 		t.Helper()
 		if _, err := db.Exec(q, args...); err != nil {
 			t.Fatalf("%.80s: %v", q, err)
 		}
 	}
-	for _, m := range migrations[:20] {
+	for _, m := range migrations[:version] {
 		exec(m)
 	}
-	exec(`PRAGMA user_version = 20`)
+	exec(fmt.Sprintf(`PRAGMA user_version = %d`, version))
+	return exec, func() *Store {
+		t.Helper()
+		db.Close()
+		st, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { st.Close() })
+		return st
+	}
+}
+
+// TestMigration21 upgrades a database of 0.20.0 that has a history, a
+// vulnerability list and devices.
+func TestMigration21(t *testing.T) {
+	exec, reopen := oldDatabase(t, 20)
 	exec(`INSERT INTO agents (id, hostname, group_id, token_hash, last_seen, enrolled_at, created_at) VALUES ('a', 'a', (SELECT id FROM groups LIMIT 1), 'x', 0, 0, 0), ('b', 'b', (SELECT id FROM groups LIMIT 1), 'y', 0, 0, 0)`)
 	exec(`INSERT INTO devices (id, name, address, kind, config, created_at) VALUES ('d', 'd', '192.0.2.1', 'other', '{"interval_sec":60}', 0)`)
 	now := time.Now().Truncate(15 * time.Minute)
@@ -161,14 +181,7 @@ func TestMigration21(t *testing.T) {
 	}
 	exec(`INSERT INTO vulns VALUES ('CVE-2026-1', 'high', '7', 's', 1, '', ''), ('CVE-2026-2', 'low', '1', 's', 0, '', '')`)
 	exec(`INSERT INTO host_vulns VALUES ('a', 'CVE-2026-1', 'curl', '1', '2', 'fix', 1), ('a', 'CVE-2026-1', 'openssl', '1', '', 'none', 1), ('b', 'CVE-2026-1', 'curl', '1', '2', 'restart', 1), ('b', 'CVE-2026-2', 'curl', '1', '', 'none', 1)`)
-	db.Close()
-
-	st, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	ctx := context.Background()
+	st, ctx := reopen(), context.Background()
 	for step, want := range map[time.Duration]int{15 * time.Minute: 97, 2 * time.Hour: 360, 8 * time.Hour: 90} {
 		span := 30 * 24 * time.Hour
 		if step == 15*time.Minute {
@@ -211,5 +224,67 @@ func TestMigration21(t *testing.T) {
 	}
 	if err := st.PruneMetrics(ctx, time.Now(), 30*24*time.Hour); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestMigration22 upgrades a database of 0.21.1 with a policy, an approval
+// that waits for its run, a run that goes on and a day without a backup.
+func TestMigration22(t *testing.T) {
+	exec, reopen := oldDatabase(t, 21)
+	exec(`INSERT INTO groups (id, name, created_at) VALUES (7, 'windows', 0)`)
+	exec(`INSERT INTO agents (id, hostname, group_id, token_hash, last_seen, enrolled_at, created_at) VALUES ('a', 'a', 7, 'x', 0, 0, 0), ('b', 'b', 7, 'y', 0, 0, 0)`)
+	exec(`INSERT INTO policies (group_id, days, updated_at, updated_by) VALUES (7, 4, 1, 'admin')`)
+	exec(`INSERT INTO scans (agent_id, manager, scanned_at, attempted_at, received_at, pending, optional) VALUES ('a', 'wua', 100, 100, 100, 1, 1)`)
+	exec(`INSERT INTO packages (agent_id, name, action, available, title, channel) VALUES ('a', 'KB1', 'upgrade', 'u.1', 'Update', 'update'), ('a', 'drv', 'upgrade', 'd.1', 'Driver', 'optional'),
+		('a', 'defs', 'upgrade', 'x.1', 'Definitions', 'definitions')`)
+	h := sha256.Sum256([]byte("KB1\x00\x00upgrade\x00\x00u.1\ndrv\x00\x00upgrade\x00\x00d.1")) // as 0.21.1 made it
+	exec(`INSERT INTO approvals (agent_id, kind, state, packages, scan_hash, scanned_at, created_by, created_at, updated_at) VALUES ('a', 'all', 'active', '[{"name":"KB1","available":"u.1","action":"upgrade"}]', ?, 100, 'admin', 1, 1)`,
+		hex.EncodeToString(h[:12]))
+	exec(`INSERT INTO runs (id, group_id, group_name, policy, state, trigger, created_by, started_at, window_end) VALUES ('r', 7, 'windows', '{"group_id":7,"batch_size":1}', 'running', 'manual', 'admin', 1, 2)`)
+	exec(`INSERT INTO run_hosts (run_id, agent_id, hostname, state, updated_at) VALUES ('r', 'b', 'b', 'pending', 1), ('r', 'a', 'a', 'patching', 1)`)
+	exec(`INSERT INTO agent_health (agent_id, cpus, updated_at) VALUES ('a', 4, 100)`)
+	exec(`INSERT INTO audit (at, actor, action, detail) VALUES (50, 'cli', 'backup', 'one'), (60, 'admin', 'login', ''), (70, 'cli', 'backup.failed', 'disk full')`)
+
+	st, ctx := reopen(), context.Background()
+	p, err := st.GetPolicy(ctx, 7)
+	if err != nil || p.Days != 4 || len(p.Extras) != 0 || !slices.Equal(p.ProgramSkip, SelfUpdating) {
+		t.Errorf("policy: %+v, %v", p, err)
+	}
+	if err := st.SavePolicy(ctx, p, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := st.GetPolicy(ctx, 7); err != nil || !slices.Equal(again.ProgramSkip, p.ProgramSkip) || len(again.Extras) != 0 {
+		t.Errorf("policy, saved: %+v, %v", again, err)
+	}
+	pkgs, err := st.ListPackages(ctx, "a")
+	if err != nil || len(pkgs) != 3 {
+		t.Fatalf("packages: %+v, %v", pkgs, err)
+	}
+	if dec, err := st.LatestDecision(ctx, "a"); err != nil || !dec.Covers(PackagesHash(p.Concern(pkgs))) {
+		t.Errorf("the approval no longer counts: %+v, %v", dec, err)
+	}
+	// The new agent lists programs, which this policy doesn't update.
+	pkgs = append(pkgs, Package{Name: "7zip.7zip", Action: api.ActionUpgrade, Available: "2", Channel: api.ChannelPrograms})
+	if dec, _ := st.LatestDecision(ctx, "a"); !dec.Covers(PackagesHash(p.Concern(pkgs))) {
+		t.Error("the approval no longer counts with the new agent")
+	}
+	if sc, err := st.GetScan(ctx, "a"); err != nil || sc.Pending != 1 || len(sc.ProgramNotes) != 0 {
+		t.Errorf("scan: %+v, %v", sc, err)
+	}
+	hosts, err := st.RunHosts(ctx, "r")
+	if err != nil || len(hosts) != 2 || hosts[0].Hostname != "a" || hosts[0].Order != PatchNormal || hosts[1].Order != PatchNormal {
+		t.Errorf("run: %+v, %v", hosts, err)
+	}
+	if r, err := st.GetRun(ctx, "r"); err != nil || r.Policy.BatchSize != 1 || len(r.Policy.Extras) != 0 {
+		t.Errorf("run: %+v, %v", r, err)
+	}
+	if a, err := st.GetAgent(ctx, "a"); err != nil || a.PatchOrder != PatchNormal {
+		t.Errorf("agent: %+v, %v", a, err)
+	}
+	if h, err := st.GetHealth(ctx, "a"); err != nil || h.CPUs != 4 || h.Protection != nil {
+		t.Errorf("health: %+v, %v", h, err)
+	}
+	if b, err := st.LastBackups(ctx); err != nil || !b.Failed || b.Error != "disk full" || b.Last.Unix() != 70 || b.Good.Unix() != 50 {
+		t.Errorf("backups: %+v, %v", b, err)
 	}
 }

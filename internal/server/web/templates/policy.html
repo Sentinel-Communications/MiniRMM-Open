@@ -53,6 +53,7 @@
     <label class="check"><input type="checkbox" name="node_guided" value="1" {{if .P.NodeGuided}}checked{{end}}> Guided: wait for a click on Continue after every step</label>
     <label class="check"><input type="checkbox" name="node_two_node_auto" value="1" {{if .P.NodeTwoNodeAuto}}checked{{end}}> 2 nodes without a QDevice: run automatically (otherwise guided; automatic runs are still refused while HA resources exist)</label>
     <label class="check"><input type="checkbox" name="node_standalone" value="1" {{if .P.NodeStandalone}}checked{{end}}> Standalone node: I accept that every guest on it stops while it reboots (and MiniRMM too, if it runs there)</label>
+    {{template "patchorder" .}}
   </fieldset>
   {{else}}
   <fieldset><legend>What gets installed</legend>
@@ -68,6 +69,19 @@
         <option value="security" {{if eq .P.Scope "security"}}selected{{end}}>security updates only</option>
       </select></label>
     <label class="check"><input type="checkbox" name="accept_newer" value="1" {{if .P.AcceptNewer}}checked{{end}}> Accept newer versions of approved packages (off: a newer version than approved needs approval again)</label>
+    <input type="hidden" name="windows" value="1">
+    <details class="more" {{if .Windows}}open{{end}}>
+      <summary>Also on Windows</summary>
+      <label class="check"><input type="checkbox" name="extra" value="driver" {{if has .P.Extras "driver"}}checked{{end}}> Drivers from Windows Update</label>
+      <label class="check"><input type="checkbox" name="extra" value="other" {{if has .P.Extras "other"}}checked{{end}}> Previews and other optional updates</label>
+      <label class="check"><input type="checkbox" name="extra" value="feature" {{if has .P.Extras "feature"}}checked{{end}}> New versions of Windows, like 25H2 (these take long and restart several times)</label>
+      <label class="check"><input type="checkbox" name="extra" value="programs" {{if has .P.Extras "programs"}}checked{{end}}> Other programs, with winget</label>
+      <p class="muted small">In auto mode they install with the rest, whatever the scope. In the other modes they wait for an approval first, which for a program holds for any newer version too.</p>
+      <label>Programs to leave alone: winget IDs, one per line, * for any ending
+        <textarea name="program_skip" rows="6" spellcheck="false">{{range .P.ProgramSkip}}{{.}}
+{{end}}</textarea></label>
+      <p class="muted small">At first these are programs that keep themselves up to date. An installer may close its program if that is open. winget comes with Windows 10, 11 and Server 2025, and only programs installed for all users can be updated.</p>
+    </details>
   </fieldset>
   <fieldset><legend>Pace and reboots</legend>
     <label>Batch size (hosts patched at once) <input name="batch_size" type="number" min="1" max="100" value="{{.P.BatchSize}}"></label>
@@ -78,6 +92,7 @@
         <option value="always" {{if eq .P.Reboot "always"}}selected{{end}}>always</option>
         <option value="never" {{if eq .P.Reboot "never"}}selected{{end}}>never</option>
       </select></label>
+    {{template "patchorder" .}}
   </fieldset>
   <fieldset><legend>Proxmox snapshots</legend>
     <label class="check"><input type="checkbox" name="snapshot" value="1" {{if .P.Snapshot}}checked{{end}}> Snapshot each guest before patching it (no RAM state; named minirmm-YYYYMMDD-HHMM)</label>
@@ -102,4 +117,14 @@
   {{template "runrows" .Runs}}
 </section>
 {{end}}
+{{end}}
+
+{{define "patchorder"}}
+{{if gt (len .Order) 1}}
+<p>Patch order:</p>
+<ul class="small">{{range .Order}}<li><strong>{{.Place}}</strong>: {{range $i, $h := .Hosts}}{{if $i}}, {{end}}<a href="/hosts/{{$h.ID}}?tab=agent">{{if $h.Hostname}}{{$h.Hostname}}{{else}}{{$h.ID}}{{end}}</a>{{else}}{{.N}} hosts{{end}}</li>{{end}}</ul>
+<p class="muted small">{{if eq .G.Builtin "pve-nodes"}}Nodes with the same place go by name, and the one with the MiniRMM server always goes last.{{else}}A place starts when the one before it is finished; hosts that are off or locked don't hold up the others. Within a place, hosts go by name.{{end}}
+{{else}}
+<p class="muted small">Patch order: by name{{if eq .G.Builtin "pve-nodes"}}, the node with the MiniRMM server last{{end}}. To patch a {{if eq .G.Builtin "pve-nodes"}}node{{else}}host, a DNS server for example,{{end}} first or last, give it a place.
+{{end}} Places are set on a host's page under Agent and network, or for several at once in the <a href="/hosts">hosts list</a>.</p>
 {{end}}

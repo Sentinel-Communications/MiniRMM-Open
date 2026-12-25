@@ -28,7 +28,7 @@ func sections() []navSection {
 		{navItem{Label: "Updates", Href: "/approvals"}, []navItem{t("Approvals", "/approvals"), t("Patch runs", "/runs"), t("Policies", "/policies"), t("Agent updates", "/updates")}},
 		{navItem{Label: "Jobs", Href: "/jobs"}, []navItem{t("Jobs", "/jobs"), t("Scripts", "/scripts")}},
 		{navItem{Label: "Proxmox", Href: "/cluster"}, []navItem{t("Cluster", "/cluster"), t("Guests", "/proxmox")}},
-		{navItem{Label: "Alerts", Href: "/alerts"}, []navItem{t("Alerts", "/alerts")}},
+		{navItem{Label: "Alerts", Href: "/alerts"}, []navItem{t("Alerts", "/alerts"), t("Maintenance", "/maintenance")}},
 		{navItem{Label: "Settings", Href: "/settings/alerts"}, []navItem{
 			t("Alerts", "/settings/alerts"),
 			t("Host health", "/settings/health"),

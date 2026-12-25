@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -334,6 +336,57 @@ func TestWuaScopeOptional(t *testing.T) {
 	approved := []api.PackageUpdate{{Name: "KB2267602", Available: "cccccccc-3333-4333-8333-333333333333.1", Action: api.ActionUpgrade, Channel: api.ChannelDefinitions}}
 	if _, err := Patch(ctx, w, latest, PatchRequest{Approved: approved}, io.Discard); err != nil || f.ids != nil {
 		t.Errorf("approved definitions installed: %v %v", f.ids, err)
+	}
+}
+
+// TestWuaKinds: optional updates say what they are, and a job can add some
+// kinds to its scope.
+func TestWuaKinds(t *testing.T) {
+	const upgrade = "77777777-7777-4777-8777-777777777777"
+	f := &fakeWindows{t: t, install: `{"language":"FullLanguage","items":[]}`, scan: strings.Replace(wuaSample, `"updates":[`, `"updates":[
+ {"id":"`+upgrade+`","rev":1,"title":"Windows 11, version 26H2","kbs":["5069999"],"severity":"",
+  "categories":[{"id":"3689BDC8-B205-4AF4-8D4A-A63924C5E9D5","name":"Upgrades","type":"UpdateClassification"}],"type":1,"hidden":false,"browseOnly":false,"downloaded":false,"size":4000000000,"reboot":1},`, 1)}
+	w := &Wua{env: f.env()}
+	ctx := context.Background()
+	latest := Scan(ctx, w)
+	got := map[string]string{}
+	for _, p := range latest.Packages {
+		if p.Kind != "" {
+			got[p.Name] = p.Kind
+		}
+	}
+	if want := map[string]string{"KB5069999": api.KindFeature, "eeeeeeee": api.KindDriver, "KB5072222": api.KindOther}; !maps.Equal(got, want) {
+		t.Fatalf("kinds %v, want %v", got, want)
+	}
+	const security, normal, driver, preview = "aaaaaaaa-1111-4111-8111-111111111111", "bbbbbbbb-2222-4222-8222-222222222222",
+		"eeeeeeee-5555-4555-8555-555555555555", "ffffffff-6666-4666-8666-666666666666"
+	for _, c := range []struct {
+		scope, extras string
+		want          []string
+	}{
+		{ScopeAll, "", []string{security, normal}},
+		{ScopeAll, "driver", []string{security, normal, driver}},
+		{ScopeSecurity, "driver,other", []string{security, driver, preview}}, // whatever the scope
+		{ScopeAll, "feature", []string{upgrade, security, normal}},
+		{ScopeOptional, "", []string{upgrade, security, normal, driver, preview}},
+	} {
+		f.ids = nil
+		if _, err := Patch(ctx, w, latest, PatchRequest{Scope: c.scope, Extras: strings.Split(c.extras, ",")}, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(f.ids)
+		slices.Sort(c.want)
+		if !slices.Equal(f.ids, c.want) {
+			t.Errorf("scope %s with %q installs %v, want %v", c.scope, c.extras, f.ids, c.want)
+		}
+	}
+	// An older agent's scan has no kinds: nothing extra is installed.
+	for i := range latest.Packages {
+		latest.Packages[i].Kind = ""
+	}
+	f.ids = nil
+	if _, err := Patch(ctx, w, latest, PatchRequest{Scope: ScopeSecurity, Extras: []string{"driver", "", "other"}}, io.Discard); err != nil || !slices.Equal(f.ids, []string{security}) {
+		t.Errorf("without kinds: %v %v", f.ids, err)
 	}
 }
 

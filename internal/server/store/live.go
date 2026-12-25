@@ -154,6 +154,7 @@ func (w waiting) health(id string, than int64) *Health {
 		sm.Disks = slices.Clone(sm.Disks)
 		h.SMART = &sm
 	}
+	h.Protection = f.Protection // nobody changes it
 	return h
 }
 
@@ -220,8 +221,33 @@ func newReport(f api.Facts, ip, transport string, now time.Time) *report {
 		}
 		f.SMART = &sm
 	}
+	f.Protection = clipProtection(f.Protection)
 	r.facts = f
 	return r
+}
+
+// clipProtection returns a copy of p, cut to size.
+func clipProtection(p *api.Protection) *api.Protection {
+	if p == nil {
+		return nil
+	}
+	c := *p
+	c.Error, c.DefenderError, c.DrivesError = api.Clip(c.Error, 500), api.Clip(c.DefenderError, 500), api.Clip(c.DrivesError, 500)
+	if p.Defender != nil {
+		d := *p.Defender
+		d.Definitions, d.Threats, d.ThreatsError = api.Clip(d.Definitions, 64), clipList(d.Threats, 20), api.Clip(d.ThreatsError, 500)
+		c.Defender = &d
+	}
+	c.Others = slices.Clone(c.Others[:min(len(c.Others), 10)])
+	for i := range c.Others {
+		c.Others[i].Name = api.Clip(c.Others[i].Name, maxName)
+	}
+	c.Drives = slices.Clone(c.Drives[:min(len(c.Drives), 32)])
+	for i := range c.Drives {
+		d := &c.Drives[i]
+		d.Drive, d.State, d.Method = api.Clip(d.Drive, 32), api.Clip(d.State, 32), api.Clip(d.Method, 64)
+	}
+	return &c
 }
 
 // about sums up what a report says about the host itself. Other tables' SQL
@@ -309,10 +335,15 @@ func (r *report) saveTx(ctx context.Context, tx *dbTx, agentID string, seen bool
 		b, _ := json.Marshal(f.SMART)
 		smart = string(b)
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO agent_health (agent_id, cpus, disks, services_known, failed, smart, updated_at) VALUES (?,?,?,?,?,?,?)
+	protection := ""
+	if f.Protection != nil {
+		b, _ := json.Marshal(f.Protection)
+		protection = string(b)
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO agent_health (agent_id, cpus, disks, services_known, failed, smart, protection, updated_at) VALUES (?,?,?,?,?,?,?,?)
 		ON CONFLICT(agent_id) DO UPDATE SET cpus = excluded.cpus, disks = excluded.disks, services_known = excluded.services_known,
-		failed = excluded.failed, smart = excluded.smart, updated_at = excluded.updated_at`,
-		agentID, f.CPUs, string(disks), f.ServicesKnown, string(failed), smart, r.at.Unix())
+		failed = excluded.failed, smart = excluded.smart, protection = excluded.protection, updated_at = excluded.updated_at`,
+		agentID, f.CPUs, string(disks), f.ServicesKnown, string(failed), smart, protection, r.at.Unix())
 	return err
 }
 

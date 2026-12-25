@@ -222,6 +222,19 @@ function setupCheckAll() {
   });
 }
 
+// Groups, hosts and devices to tick count only with "only what is ticked".
+function setupScopes() {
+  document.querySelectorAll(".scope").forEach(function (box) {
+    var lists = box.querySelector("fieldset.lists");
+    function update() {
+      var on = box.querySelector("input[name=scope]:checked");
+      lists.disabled = !on || on.value !== "some";
+    }
+    box.addEventListener("change", update);
+    update();
+  });
+}
+
 // Ask before submitting forms marked data-confirm.
 function setupConfirm() { setupConfirmIn(document); }
 
@@ -272,6 +285,7 @@ document.addEventListener("DOMContentLoaded", function () {
   setupHosts();
   setupCheckAll();
   setupAutosubmit();
+  setupScopes();
   setupConfirm();
   setupOnce();
   setupCopy();

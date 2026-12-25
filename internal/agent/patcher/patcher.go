@@ -54,6 +54,7 @@ type Result struct {
 	Held          []string
 	SecurityKnown bool
 	Notes         []string // how the host gets its updates (Windows)
+	ProgramNotes  []string // about the updates of other programs (Windows)
 }
 
 // Reboot is the reboot check's answer.
@@ -76,8 +77,12 @@ type Runner func(ctx context.Context, name string, args ...string) (stdout, stde
 
 // ExecRunner runs real commands with a fixed, parseable environment.
 func ExecRunner(ctx context.Context, name string, args ...string) ([]byte, []byte, int, error) {
+	return execRun(ctx, execEnv(), name, args)
+}
+
+func execRun(ctx context.Context, env []string, name string, args []string) ([]byte, []byte, int, error) {
 	cmd := command.New(ctx, name, args...)
-	cmd.Env = execEnv()
+	cmd.Env = env
 	var out, errb bytes.Buffer
 	// An empty stdin rather than /dev/null: nothing here reads input, and it
 	// keeps working where /dev is missing (a bare chroot).
@@ -102,9 +107,24 @@ type StreamRunner func(ctx context.Context, w io.Writer, name string, args ...st
 
 // ExecStream is the real StreamRunner.
 func ExecStream(ctx context.Context, w io.Writer, name string, args ...string) ([]byte, int, error) {
+	return execStream(ctx, execEnv(), w, name, args)
+}
+
+func execStream(ctx context.Context, env []string, w io.Writer, name string, args []string) ([]byte, int, error) {
 	cmd := exec.Command(name, args...)
-	cmd.Env = execEnv()
+	cmd.Env = env
 	return command.Finish(ctx, cmd, w)
+}
+
+// ExecWith returns the real runners for programs that need other environment
+// variables ("NAME=value").
+func ExecWith(vars ...string) (Runner, StreamRunner) {
+	env := append(execEnv(), vars...)
+	return func(ctx context.Context, name string, args ...string) ([]byte, []byte, int, error) {
+			return execRun(ctx, env, name, args)
+		}, func(ctx context.Context, w io.Writer, name string, args ...string) ([]byte, int, error) {
+			return execStream(ctx, env, w, name, args)
+		}
 }
 
 func execEnv() []string {
@@ -133,6 +153,12 @@ type Env struct {
 	// BootID changes on every boot (Windows: to notice an update that a
 	// restart undid); nil or "" when unknown.
 	BootID func() string
+	// Programs (Windows): list and update other programs too, with winget.
+	Programs bool
+	// With, Getenv and Now are ExecWith, os.Getenv and time.Now when nil.
+	With   func(vars ...string) (Runner, StreamRunner)
+	Getenv func(string) string
+	Now    func() time.Time
 }
 
 // SystemEnv is the real system.
@@ -195,7 +221,7 @@ func Scan(ctx context.Context, p Patcher) *api.ScanReport {
 	if err != nil {
 		r.Error = err.Error()
 	} else {
-		r.Packages, r.Held, r.SecurityKnown, r.Notes = res.Packages, res.Held, res.SecurityKnown, res.Notes
+		r.Packages, r.Held, r.SecurityKnown, r.Notes, r.ProgramNotes = res.Packages, res.Held, res.SecurityKnown, res.Notes, res.ProgramNotes
 		sort.Slice(r.Packages, func(i, j int) bool {
 			a, b := r.Packages[i], r.Packages[j]
 			if a.Security != b.Security {

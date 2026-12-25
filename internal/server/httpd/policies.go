@@ -3,8 +3,10 @@ package httpd
 // Milestone 5 pages: Policies (and groups), Approvals, Runs.
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -108,6 +110,11 @@ func (s *Server) renderPolicy(w http.ResponseWriter, r *http.Request, g *store.G
 	for i, n := range policy.DayNames {
 		days = append(days, day{1 << i, n, p.Days&(1<<i) != 0})
 	}
+	agents, err := s.st.ListAgents(r.Context())
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
 	runs, _ := s.st.ListRuns(r.Context(), "", 200)
 	var mine []*store.Run
 	for _, run := range runs {
@@ -119,6 +126,7 @@ func (s *Server) renderPolicy(w http.ResponseWriter, r *http.Request, g *store.G
 	if formErr != "" {
 		code = http.StatusBadRequest
 	}
+	windows := len(p.Extras) > 0 || slices.ContainsFunc(agents, func(a *store.Agent) bool { return a.GroupID == g.ID && a.OSID == "windows" && !a.Revoked() })
 	s.ui.Render(w, code, "policy", "", struct {
 		page
 		G        *store.Group
@@ -128,7 +136,9 @@ func (s *Server) renderPolicy(w http.ResponseWriter, r *http.Request, g *store.G
 		When     string
 		ServerTZ string
 		Runs     []*store.Run
-	}{pg, g, p, days, next, policy.Describe(p), time.Local.String(), mine})
+		Order    []orderLine
+		Windows  bool // the part about Windows is open
+	}{pg, g, p, days, next, policy.Describe(p), time.Local.String(), mine, patchOrder(agents, g.ID), windows})
 }
 
 func (s *Server) handleSavePolicy(w http.ResponseWriter, r *http.Request) {
@@ -170,6 +180,10 @@ func (s *Server) handleSavePolicy(w http.ResponseWriter, r *http.Request) {
 		p.SnapshotFallback = f.Get("snapshot_fallback")
 		p.VzdumpStorage = strings.TrimSpace(f.Get("vzdump_storage"))
 		p.SnapshotKeep, _ = strconv.Atoi(f.Get("snapshot_keep"))
+		if f.Has("windows") { // the part about Windows was in the form
+			p.Extras = f["extra"]
+			p.ProgramSkip = strings.FieldsFunc(f.Get("program_skip"), func(c rune) bool { return c == '\n' || c == '\r' || c == ',' || c == ' ' || c == '\t' })
+		}
 	}
 	if err := policy.Validate(&p); err != nil {
 		s.renderPolicy(w, r, g, p, "Not saved: "+err.Error()+".")
@@ -191,9 +205,9 @@ func (s *Server) handleSavePolicy(w http.ResponseWriter, r *http.Request) {
 		redirectFlash(w, r, fmt.Sprintf("/policies/%d", g.ID), "Node policy saved.")
 		return
 	}
-	_ = s.st.Audit(r.Context(), user, "policy.save", "", fmt.Sprintf("group=%q enabled=%v schedule=%q mode=%s scope=%s batch=%d threshold=%d reboot=%s window=%dm accept_newer=%v snapshot=%v fallback=%s vzdump_storage=%s keep=%d",
+	_ = s.st.Audit(r.Context(), user, "policy.save", "", fmt.Sprintf("group=%q enabled=%v schedule=%q mode=%s scope=%s batch=%d threshold=%d reboot=%s window=%dm accept_newer=%v snapshot=%v fallback=%s vzdump_storage=%s keep=%d windows=%s leave_alone=%s",
 		g.Name, p.Enabled, policy.Describe(p), p.ApprovalMode, p.Scope, p.BatchSize, p.FailureThreshold, p.Reboot, p.WindowMinutes, p.AcceptNewer,
-		p.Snapshot, p.SnapshotFallback, p.VzdumpStorage, p.SnapshotKeep), remoteIP(r))
+		p.Snapshot, p.SnapshotFallback, p.VzdumpStorage, p.SnapshotKeep, cmp.Or(strings.Join(p.Extras, ","), "-"), cmp.Or(strings.Join(p.ProgramSkip, ","), "-")), remoteIP(r))
 	redirectFlash(w, r, fmt.Sprintf("/policies/%d", g.ID), "Policy saved.")
 }
 
@@ -316,6 +330,94 @@ func (s *Server) moveHost(r *http.Request, a *store.Agent, g *store.Group) (refu
 	return "", nil
 }
 
+// placeText names a place in the patch order.
+func placeText(place int) string {
+	switch place {
+	case store.PatchFirst:
+		return "1 (first)"
+	case store.PatchNormal:
+		return "5 (normal)"
+	case store.PatchLast:
+		return "9 (last)"
+	}
+	return strconv.Itoa(place)
+}
+
+// setPlace gives a host its place in the patch order. A run that is going
+// on keeps the order it was started with.
+func (s *Server) setPlace(r *http.Request, a *store.Agent, place int) (refusal string, err error) {
+	if a.Revoked() {
+		return "the agent is revoked", nil
+	}
+	if a.PatchOrder == place {
+		return "already there", nil
+	}
+	if err := s.st.SetPatchOrder(r.Context(), a.ID, place); err != nil {
+		return "", err
+	}
+	return "", s.st.Audit(r.Context(), sessionFrom(r).Username, "agent.order", a.ID, fmt.Sprintf("patch order from=%d to=%d", a.PatchOrder, place), remoteIP(r))
+}
+
+// handleHostOrder: POST /hosts/{id}/order.
+func (s *Server) handleHostOrder(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	a, err := s.st.GetAgent(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		s.notFound(w, r)
+		return
+	} else if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	back := "/hosts/" + id + "?tab=agent"
+	place, err := strconv.Atoi(r.PostFormValue("place"))
+	if err != nil || place < store.PatchFirst || place > store.PatchLast {
+		redirectFlash(w, r, back, "Choose a place in the patch order.")
+		return
+	}
+	refusal, err := s.setPlace(r, a, place)
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	msg := "Place in the patch order: " + placeText(place) + "."
+	if refusal != "" {
+		msg = "Not changed: " + refusal + "."
+	} else if busy, err := s.st.InActiveRun(r.Context(), a.ID); err == nil && busy {
+		msg += " The run it is in now keeps the old one."
+	}
+	redirectFlash(w, r, back, msg)
+}
+
+// orderLine is one place in a group's patch order.
+type orderLine struct {
+	Place string
+	Hosts []*store.Agent // empty: too many to name
+	N     int
+}
+
+// orderNamed is up to how many hosts of a place the policy page names.
+const orderNamed = 20
+
+// patchOrder says in which order the hosts of a group are patched.
+func patchOrder(agents []*store.Agent, gid int64) []orderLine {
+	by := map[int][]*store.Agent{}
+	for _, a := range agents {
+		if a.GroupID == gid && !a.Revoked() {
+			by[a.PatchOrder] = append(by[a.PatchOrder], a)
+		}
+	}
+	var out []orderLine
+	for _, place := range slices.Sorted(maps.Keys(by)) {
+		l := orderLine{Place: placeText(place), Hosts: by[place], N: len(by[place])}
+		if l.N > orderNamed {
+			l.Hosts = nil
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
 func (s *Server) handleHostGroup(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	a, err := s.st.GetAgent(r.Context(), id)
@@ -354,8 +456,49 @@ type approvalRow struct {
 	Hash     string
 	Decision *store.Approval
 	Status   string // needs-approval, changed, needs-reapproval, approved, rejected
-	Counts   struct{ Upgrades, Security, Installs, Removes, Optional int }
+	Counts   approvalCounts
 }
+
+// approvalCounts is what there is to decide on a host.
+type approvalCounts struct {
+	Upgrades, Security, Installs, Removes int // Approve all covers them
+	Programs                              int // among the upgrades
+	Optional                              int // Windows updates the policy leaves out
+}
+
+func countApproval(p store.Policy, pkgs []store.Package) (c approvalCounts) {
+	for _, pk := range pkgs {
+		switch {
+		case p.Takes(pk):
+		case pk.Channel == api.ChannelOptional:
+			c.Optional++
+			continue
+		default:
+			continue
+		}
+		switch pk.Action {
+		case api.ActionUpgrade:
+			c.Upgrades++
+			if pk.Security {
+				c.Security++
+			}
+			if pk.Channel == api.ChannelPrograms {
+				c.Programs++
+			}
+		case api.ActionInstall:
+			c.Installs++
+		case api.ActionRemove:
+			c.Removes++
+		}
+	}
+	return c
+}
+
+// Takes: the group's policy installs the package once it is approved.
+func (g approvalGroup) Takes(p store.Package) bool { return g.policy.Takes(p) }
+
+// all is how many packages a decision can be about.
+func (c approvalCounts) all() int { return c.Upgrades + c.Installs + c.Removes + c.Optional }
 
 type approvalGroup struct {
 	G      store.Group
@@ -363,10 +506,11 @@ type approvalGroup struct {
 	Rows   []approvalRow
 	N      int // rows on all pages
 	Review int // rows needing a decision, on all pages
+	policy store.Policy
 }
 
 // approvalStatus compares a host's latest decision with its current scan.
-func approvalStatus(dec *store.Approval, hash string, pending int) string {
+func approvalStatus(dec *store.Approval, hash string, pending int, scanned time.Time) string {
 	switch {
 	case dec == nil:
 		if pending == 0 {
@@ -375,14 +519,14 @@ func approvalStatus(dec *store.Approval, hash string, pending int) string {
 		return "needs-approval"
 	case dec.State == store.ApprovalStale:
 		return "needs-reapproval"
-	case dec.ScanHash == hash && dec.State == store.ApprovalActive:
+	case dec.Covers(hash) && dec.State == store.ApprovalActive:
 		return "approved"
-	case dec.ScanHash == hash && dec.Kind == store.ApproveReject:
+	case dec.Covers(hash) && dec.Kind == store.ApproveReject:
 		return "rejected"
-	case dec.ScanHash == hash:
-		return "" // used: installed, waiting for the next scan
 	case pending == 0:
 		return ""
+	case dec.Covers(hash) && !scanned.After(dec.UpdatedAt):
+		return "" // used: installed, waiting for the next scan
 	case dec.State == store.ApprovalActive:
 		return "changed" // approved, but the scan has changed since
 	}
@@ -420,7 +564,7 @@ func (s *Server) approvalGroups(r *http.Request) ([]approvalGroup, error) {
 		if g.Builtin == "pve-nodes" || p.ApprovalMode == store.ModeAuto {
 			continue
 		}
-		ag := approvalGroup{G: g, Mode: p.ApprovalMode}
+		ag := approvalGroup{G: g, Mode: p.ApprovalMode, policy: p}
 		for _, a := range agents {
 			if a.GroupID != g.ID || a.Revoked() {
 				continue
@@ -433,28 +577,8 @@ func (s *Server) approvalGroups(r *http.Request) ([]approvalGroup, error) {
 			if err != nil {
 				return nil, err
 			}
-			row := approvalRow{A: a, Scan: sc, Hash: store.PackagesHash(pkgs), Decision: decs[a.ID]}
-			for _, pk := range pkgs {
-				switch {
-				case pk.Channel == api.ChannelDefinitions:
-					continue
-				case pk.Channel == api.ChannelOptional:
-					row.Counts.Optional++
-					continue
-				}
-				switch pk.Action {
-				case api.ActionUpgrade:
-					row.Counts.Upgrades++
-					if pk.Security {
-						row.Counts.Security++
-					}
-				case api.ActionInstall:
-					row.Counts.Installs++
-				case api.ActionRemove:
-					row.Counts.Removes++
-				}
-			}
-			row.Status = approvalStatus(row.Decision, row.Hash, approvable(pkgs))
+			row := approvalRow{A: a, Scan: sc, Hash: store.PackagesHash(p.Concern(pkgs)), Decision: decs[a.ID], Counts: countApproval(p, pkgs)}
+			row.Status = approvalStatus(row.Decision, row.Hash, row.Counts.all(), sc.ScannedAt)
 			if row.Status == "" {
 				continue
 			}
@@ -510,10 +634,11 @@ func (s *Server) approvalPage(r *http.Request, groups []approvalGroup) (pager, e
 	rows := make([][]approvalRow, len(groups))
 	for _, x := range shown {
 		row := groups[x.g].Rows[x.row]
-		var err error
-		if row.Packages, err = s.st.ListPackages(r.Context(), row.A.ID); err != nil {
+		pkgs, err := s.st.ListPackages(r.Context(), row.A.ID)
+		if err != nil {
 			return p, err
 		}
+		row.Packages = groups[x.g].policy.Concern(pkgs)
 		rows[x.g] = append(rows[x.g], row)
 	}
 	for g := range groups {
@@ -538,13 +663,18 @@ func (s *Server) decide(r *http.Request, agentID, kind, hash string) (string, er
 	if err != nil {
 		return "", err
 	}
+	p, err := s.st.GetPolicy(ctx, a.GroupID)
+	if err != nil {
+		return "", err
+	}
+	pkgs = p.Concern(pkgs)
 	if hash != "" && store.PackagesHash(pkgs) != hash {
 		return a.Hostname + ": the package list changed while you were looking; review it again", nil
 	}
 	var tx []api.PackageUpdate
 	switch kind {
 	case store.ApproveAll, store.ApproveSecurity, store.ApproveOptional:
-		tx = approvalPackages(kind, pkgs)
+		tx = approvalPackages(kind, p, pkgs)
 		if kind == store.ApproveSecurity && !sc.SecurityKnown {
 			return a.Hostname + ": " + sc.Manager + " cannot tell security updates apart", nil
 		}
@@ -555,7 +685,7 @@ func (s *Server) decide(r *http.Request, agentID, kind, hash string) (string, er
 	if kind == store.ApproveSecurity && countUpgrades(tx) == 0 {
 		return a.Hostname + ": no security updates pending", nil
 	}
-	if kind == store.ApproveOptional && countUpgrades(tx) == countUpgrades(approvalPackages(store.ApproveAll, pkgs)) {
+	if kind == store.ApproveOptional && countUpgrades(tx) == countUpgrades(approvalPackages(store.ApproveAll, p, pkgs)) {
 		return a.Hostname + ": no optional updates pending", nil
 	}
 	user := sessionFrom(r).Username
@@ -670,6 +800,13 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		s.pageError(w, r, err)
 		return
 	}
+	place, places := placeBusy(hosts), false
+	for _, h := range hosts {
+		places = places || h.Order != hosts[0].Order
+		if h.State == store.HostPending && h.Detail == "" && place != 0 && h.Order != place && run.Kind != store.RunKindRolling {
+			h.Detail = "waiting for its place in the patch order"
+		}
+	}
 	if len(hosts) > hostsPerPage { // what needs a look comes first
 		slices.SortStableFunc(hosts, func(a, b *store.RunHost) int { return hostRank(a.State) - hostRank(b.State) })
 	}
@@ -714,7 +851,8 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		StepName string
 		NodeName string
 		Rollout  *store.Rollout
-	}{pg, run, shown, pages, policy.Describe(run.Policy), ro, events, stepName, nodeName, rollout})
+		Places   bool // not all hosts have the same place in the patch order
+	}{pg, run, shown, pages, policy.Describe(run.Policy), ro, events, stepName, nodeName, rollout, places})
 }
 
 // hostRank orders the hosts of a big run.

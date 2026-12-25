@@ -274,6 +274,13 @@ func TestLegacyAlertSettingsUpgrade(t *testing.T) {
 	if al := latestAlert(t, e.ts, "security-updates"); al.State != store.AlertLogged {
 		t.Fatalf("security updates (email turned off): %+v", al)
 	}
+	// Alert types that came later and that nobody may miss go where the
+	// ones about certificates do.
+	for _, ch := range []string{"ntfy", "Email"} {
+		if row := between(body, "MiniRMM&#39;s own backup failed", "</tr>"); !strings.Contains(body, "MiniRMM&#39;s own backup failed") || row == "" {
+			t.Errorf("%s: no rule sends backup alerts", ch)
+		}
+	}
 	// The first save writes the new format.
 	r, _ := e.b.postCode("/settings/alerts", url.Values{"quiet_start": {"22:00"}, "quiet_end": {"07:00"}, "dedup_minutes": {"60"},
 		"reboot_days": {"7"}, "weekly_day": {"1"}, "weekly_hour": {"8"}})
@@ -281,7 +288,7 @@ func TestLegacyAlertSettingsUpgrade(t *testing.T) {
 		t.Fatalf("save: %s", flashOf(r))
 	}
 	raw, _ := e.ts.st.GetSetting(ctx, "alerts")
-	if !strings.Contains(raw, `"version":2`) || strings.Contains(raw, `"routes"`) || !strings.Contains(raw, sealed) {
+	if !strings.Contains(raw, `"version":3`) || strings.Contains(raw, `"routes"`) || !strings.Contains(raw, sealed) {
 		t.Fatalf("saved %s", raw)
 	}
 }

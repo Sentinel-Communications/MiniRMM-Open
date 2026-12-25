@@ -102,6 +102,8 @@ type alertSettingsData struct {
 	DefaultURL string
 	ServerTZ   string
 	Days       []string
+	Unrouted   []string // alert types that go to no channel
+	Backup     string   // how MiniRMM's own backups are doing
 }
 
 type channelRow struct {
@@ -135,6 +137,12 @@ func (s *Server) alertSettingsPage(w http.ResponseWriter, r *http.Request, code 
 		Days:     []string{"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"},
 	}
 	d.DefaultURL = s.dashboardURL(&alertSettings{})
+	d.Unrouted = c.unrouted()
+	var err error
+	if d.Backup, err = s.backupLine(ctx, time.Now()); err != nil {
+		s.pageError(w, r, err)
+		return
+	}
 	groups, hosts := s.namesForRules(ctx)
 	for i := range c.Channels {
 		ch := &c.Channels[i]
@@ -363,7 +371,7 @@ func (s *Server) handleSaveAlertSettings(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	s.log.Info("alert settings changed", "by", si.Username)
-	_ = s.st.Audit(ctx, si.Username, "settings.alerts", "", fmt.Sprintf("quiet=%t dedup=%dm weekly=%t", c.QuietEnabled, c.DedupMinutes, c.WeeklyEnabled), remoteIP(r))
+	_ = s.st.Audit(ctx, si.Username, "settings.alerts", "", fmt.Sprintf("quiet=%t dedup=%dm weekly=%t backup=%dd", c.QuietEnabled, c.DedupMinutes, c.WeeklyEnabled, c.BackupDays), remoteIP(r))
 	http.Redirect(w, r, "/settings/alerts?flash="+url.QueryEscape("Saved."), http.StatusSeeOther)
 }
 
@@ -374,6 +382,13 @@ func parseGeneralAlertSettings(r *http.Request, c *alertSettings) error {
 	c.QuietStart, c.QuietEnd, c.TimeZone = v("quiet_start"), v("quiet_end"), v("time_zone")
 	c.DedupMinutes, _ = strconv.Atoi(v("dedup_minutes"))
 	c.RebootDays, _ = strconv.Atoi(v("reboot_days"))
+	if r.PostForm.Has("backup_days") {
+		n, err := strconv.Atoi(v("backup_days"))
+		if err != nil || n < 0 || n > 365 {
+			return errForm{"MiniRMM's own backup: a number of days from 0 to 365"}
+		}
+		c.BackupDays = n
+	}
 	c.WeeklyEnabled = on("weekly_enabled")
 	c.WeeklyDay, _ = strconv.Atoi(v("weekly_day"))
 	c.WeeklyHour, _ = strconv.Atoi(v("weekly_hour"))

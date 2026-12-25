@@ -29,13 +29,14 @@ type Scan struct {
 	RebootSince     time.Time // server clock; zero when no reboot is needed
 	Notes           []string  // Windows: WSUS, Group Policy, MDM
 	Optional        int       // Windows: optional updates, not in Pending
+	ProgramNotes    []string  // Windows: about updates of other programs
 }
 
 // Package is one row of an agent's package list.
 type Package struct {
 	Name, Arch, Action, Current, Available, Repo string
 	Security                                     bool
-	Title, Channel                               string // Windows
+	Title, Channel, Kind                         string // Windows
 	Size                                         int64  // Windows, bytes
 }
 
@@ -109,27 +110,28 @@ func (s *Store) SaveScan(ctx context.Context, agentID string, r *api.ScanReport)
 	}
 	held, _ := json.Marshal(clipList(r.Held, 1000))
 	notes, _ := json.Marshal(clipList(r.Notes, 20))
+	programNotes, _ := json.Marshal(clipList(r.ProgramNotes, 20))
 	refresh := r.RefreshWarnings
 	if len(refresh) > 4096 {
 		refresh = refresh[:4096]
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO scans (agent_id, manager, scanned_at, attempted_at, received_at, report_ms, error, pending, security, security_known, removals,
-			reboot_required, reboot_reasons, services_restart, held, refresh_warnings, reboot_since, notes, optional)
-		VALUES (?1, ?2, ?3, ?3, ?4, ?14, '', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, CASE WHEN ?9 = 1 THEN ?4 END, ?15, ?16)
+			reboot_required, reboot_reasons, services_restart, held, refresh_warnings, reboot_since, notes, optional, program_notes)
+		VALUES (?1, ?2, ?3, ?3, ?4, ?14, '', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, CASE WHEN ?9 = 1 THEN ?4 END, ?15, ?16, ?17)
 		ON CONFLICT(agent_id) DO UPDATE SET manager = ?2, scanned_at = ?3, attempted_at = ?3, received_at = ?4, report_ms = ?14, error = '',
 			pending = ?5, security = ?6, security_known = ?7, removals = ?8, reboot_required = ?9, reboot_reasons = ?10,
-			services_restart = ?11, held = ?12, refresh_warnings = ?13, notes = ?15, optional = ?16,
+			services_restart = ?11, held = ?12, refresh_warnings = ?13, notes = ?15, optional = ?16, program_notes = ?17,
 			reboot_since = CASE WHEN ?9 = 1 THEN coalesce(scans.reboot_since, ?4) END`,
 		agentID, clip(r.Manager), at, now, pending, security, boolInt(r.SecurityKnown), removals,
-		reboot, string(reasons), string(svcs), string(held), refresh, ms, string(notes), r.Optional())
+		reboot, string(reasons), string(svcs), string(held), refresh, ms, string(notes), r.Optional(), string(programNotes))
 	if err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM packages WHERE agent_id = ?`, agentID); err != nil {
 		return err
 	}
-	st, err := tx.PrepareContext(ctx, `INSERT OR REPLACE INTO packages (agent_id, name, arch, action, current, available, repo, security, title, channel, size)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	st, err := tx.PrepareContext(ctx, `INSERT OR REPLACE INTO packages (agent_id, name, arch, action, current, available, repo, security, title, channel, size, kind)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
@@ -144,7 +146,7 @@ func (s *Store) SaveScan(ctx context.Context, agentID string, r *api.ScanReport)
 			continue
 		}
 		if _, err := st.ExecContext(ctx, agentID, clip(p.Name), clip(p.Arch), p.Action, clip(p.Current), clip(p.Available), clip(p.Repo), boolInt(p.Security),
-			clip(p.Title), clip(p.Channel), p.Size); err != nil {
+			clip(p.Title), clip(p.Channel), p.Size, clip(p.Kind)); err != nil {
 			return err
 		}
 	}
@@ -159,16 +161,16 @@ func boolInt(b bool) int {
 }
 
 const scanCols = `manager, scanned_at, attempted_at, received_at, error, pending, security, security_known, removals,
-	reboot_required, reboot_reasons, services_restart, held, refresh_warnings, reboot_since, notes, optional`
+	reboot_required, reboot_reasons, services_restart, held, refresh_warnings, reboot_since, notes, optional, program_notes`
 
 func scanScan(sc interface{ Scan(...any) error }, extra ...any) (*Scan, error) {
 	var r Scan
 	var scanned, rebootSince sql.NullInt64
 	var attempted, received int64
 	var secKnown, reboot int
-	var reasons, svcs, held, notes string
+	var reasons, svcs, held, notes, programNotes string
 	dest := append(extra, &r.Manager, &scanned, &attempted, &received, &r.Error, &r.Pending, &r.Security, &secKnown, &r.Removals,
-		&reboot, &reasons, &svcs, &held, &r.RefreshWarnings, &rebootSince, &notes, &r.Optional)
+		&reboot, &reasons, &svcs, &held, &r.RefreshWarnings, &rebootSince, &notes, &r.Optional, &programNotes)
 	if err := sc.Scan(dest...); err != nil {
 		return nil, err
 	}
@@ -179,6 +181,7 @@ func scanScan(sc interface{ Scan(...any) error }, extra ...any) (*Scan, error) {
 	_ = json.Unmarshal([]byte(svcs), &r.ServicesRestart)
 	_ = json.Unmarshal([]byte(held), &r.Held)
 	_ = json.Unmarshal([]byte(notes), &r.Notes)
+	_ = json.Unmarshal([]byte(programNotes), &r.ProgramNotes)
 	return &r, nil
 }
 
@@ -211,10 +214,11 @@ func (s *Store) ListScans(ctx context.Context) (map[string]*Scan, error) {
 	return out, rows.Err()
 }
 
-// ListPackages returns an agent's package list: security first, then name.
+// ListPackages returns an agent's package list: security first, then name;
+// what isn't a normal update after that.
 func (s *Store) ListPackages(ctx context.Context, agentID string) ([]Package, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT name, arch, action, current, available, repo, security, title, channel, size FROM packages
-		WHERE agent_id = ? ORDER BY action = 'remove', security DESC, channel IN ('optional', 'definitions'), name, arch`, agentID)
+	rows, err := s.db.QueryContext(ctx, `SELECT name, arch, action, current, available, repo, security, title, channel, size, kind FROM packages
+		WHERE agent_id = ? ORDER BY action = 'remove', security DESC, channel IN ('optional', 'definitions', 'programs'), channel = 'programs', name, arch`, agentID)
 	if err != nil {
 		return nil, err
 	}
@@ -223,7 +227,7 @@ func (s *Store) ListPackages(ctx context.Context, agentID string) ([]Package, er
 	for rows.Next() {
 		var p Package
 		var sec int
-		if err := rows.Scan(&p.Name, &p.Arch, &p.Action, &p.Current, &p.Available, &p.Repo, &sec, &p.Title, &p.Channel, &p.Size); err != nil {
+		if err := rows.Scan(&p.Name, &p.Arch, &p.Action, &p.Current, &p.Available, &p.Repo, &sec, &p.Title, &p.Channel, &p.Size, &p.Kind); err != nil {
 			return nil, err
 		}
 		p.Security = sec == 1

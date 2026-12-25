@@ -6,10 +6,12 @@
     <span class="sub">{{.Status}}{{if and (not .St.Since.IsZero) (not .Problems)}} for {{duration .Since}}{{end}} · {{.Kind}} · <span class="mono">{{.D.Address}}</span> · checked {{ago .St.CheckedAt}}</span>
   </div>
   <div class="pageactions">
+  {{template "maintenancemenu" dict "CSRF" .CSRF "Field" "device" "ID" .D.ID}}
   {{if .D.Enabled}}<form method="post" action="/devices/{{.D.ID}}/check"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="small">Check now</button></form>{{end}}
   <a class="button small ghost" href="/devices/{{.D.ID}}/edit">Edit</a>
   </div>
 </div>
+{{range .Notices}}<p class="notice">{{.Text}} <a href="{{.Link}}">{{.Label}}</a></p>{{end}}
 {{range .Warn}}<p class="flash error">{{.}}</p>{{end}}
 {{if .Problems}}
 <section class="card">
@@ -23,6 +25,8 @@
     <dl>
       {{if .D.Config.Ping}}<dt>Ping</dt><dd>{{if .St.RTT}}{{printf "%.1f" .St.RTT}} ms{{if .St.Lost}}, <span class="warn">{{.St.Lost}} of 3 lost</span>{{end}}{{else}}no answer{{end}}</dd>{{end}}
       {{range .Uptimes}}<dt>Last {{.ID}}</dt><dd>{{.Name}} up</dd>{{end}}
+      {{if .Through}}<dt>Behind</dt><dd>{{.Through}}</dd>{{end}}
+      {{if .Within}}<dt>Behind it</dt><dd>{{.Within}} <span class="muted small">(one alert, for this device, if it goes down)</span></dd>{{end}}
     </dl>
   </section>
   {{with .St.Web}}

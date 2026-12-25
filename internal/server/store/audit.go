@@ -97,6 +97,37 @@ func (s *Store) QueryAudit(ctx context.Context, f AuditFilter) ([]AuditEntry, er
 	return out, rows.Err()
 }
 
+// Backups is what the audit log says about MiniRMM's own backups.
+type Backups struct {
+	Last   time.Time // the latest try; zero: none on record
+	Failed bool      // it failed
+	Error  string    // why
+	Good   time.Time // the latest that worked; zero: none on record
+}
+
+// LastBackups looks up MiniRMM's own latest backups.
+func (s *Store) LastBackups(ctx context.Context) (Backups, error) {
+	var b Backups
+	// The same words as in the index audit_backup, so that it is used.
+	const backups = `SELECT at, action, detail FROM audit WHERE action IN ('backup', 'backup.failed')`
+	get := func(more string) (at time.Time, failed bool, detail string, err error) {
+		var sec int64
+		var action string
+		err = s.db.QueryRowContext(ctx, backups+more+` ORDER BY id DESC LIMIT 1`).Scan(&sec, &action, &detail)
+		if errors.Is(err, sql.ErrNoRows) {
+			return time.Time{}, false, "", nil
+		}
+		return time.Unix(sec, 0), action == "backup.failed", detail, err
+	}
+	var err error
+	if b.Last, b.Failed, b.Error, err = get(""); err != nil || !b.Failed {
+		b.Good, b.Error = b.Last, ""
+		return b, err
+	}
+	b.Good, _, _, err = get(` AND action = 'backup'`)
+	return b, err
+}
+
 // GetSetting returns a setting value, or ErrNotFound.
 func (s *Store) GetSetting(ctx context.Context, key string) (string, error) {
 	var v string

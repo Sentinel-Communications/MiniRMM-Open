@@ -16,7 +16,7 @@
 {{range .Rows}}
 <tr>
   <td><span class="dot {{.Dot}}"></span>{{.Status}}</td>
-  <td><a href="/devices/{{.D.ID}}">{{.D.Name}}</a></td>
+  <td><a href="/devices/{{.D.ID}}">{{.D.Name}}</a>{{if .Maintenance}} <a class="tag" href="/maintenance" title="{{.Maintenance}}">maintenance</a>{{end}}</td>
   <td class="mono">{{.D.Address}}</td>
   <td>{{.Kind}}</td>
   <td class="num">{{if .St.RTT}}{{printf "%.1f" .St.RTT}} ms{{else if and .St.Web .St.Web.Millis}}{{printf "%.0f" .St.Web.Millis}} ms{{else}}–{{end}}</td>

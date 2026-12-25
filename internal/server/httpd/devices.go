@@ -42,6 +42,19 @@ type deviceState struct {
 	Problems  []problem          `json:"problems,omitempty"`
 	Web       *monitor.WebResult `json:"web,omitempty"`
 	DownAlert int64              `json:"down_alert,omitempty"` // alert ID
+	// OKAt is the last check that got an answer, FailedAt the first one
+	// since that got none. Held: down, but the alert waits.
+	OKAt     time.Time `json:"ok_at,omitzero"`
+	FailedAt time.Time `json:"failed_at,omitzero"`
+	Held     *held     `json:"held,omitempty"`
+}
+
+// silence is when a device that doesn't answer went silent.
+func (st *deviceState) silence() silence {
+	if st.FailedAt.IsZero() { // stored by an older version
+		return silence{To: st.Since}
+	}
+	return silence{st.OKAt, st.FailedAt}
 }
 
 const (
@@ -107,6 +120,9 @@ func (s *Server) deviceLane(ctx context.Context, failing bool, atOnce int) {
 					s.log.Error("devices", "err", err)
 				}
 				return
+			}
+			if !failing {
+				due = append(s.devSoon.take(), due...)
 			}
 			for _, id := range due {
 				if s.devLocks.isBusy(id) {
@@ -350,41 +366,79 @@ func (s *Server) judgeDevice(ctx context.Context, d *store.Device, prev, st *dev
 	if st.Status != prev.Status || st.Since.IsZero() {
 		st.Since = now
 	}
+	switch {
+	case st.Fails == 1:
+		st.FailedAt = now
+	case st.Status == devUp && st.Fails == 0:
+		st.OKAt, st.FailedAt = now, time.Time{}
+	}
 	path := "/devices/" + d.ID
 	switch {
-	case st.Status == devDown && prev.Status != devDown:
-		why := "It doesn't answer " + checkedBy(d.Config) + "."
-		if st.Web != nil {
-			why = "Last: " + st.Web.Error + "."
-		}
-		if st.PingError != "" {
-			why += "\nPing: " + st.PingError
-		}
-		if st.SNMPError != "" {
-			why += "\nSNMP: " + st.SNMPError
-		}
-		id, err := s.raiseID(ctx, now, alertIn{Type: alertDeviceDown, Key: d.ID, Path: path,
-			Title: d.Name + " is down", Body: fmt.Sprintf("%s (%s) is down: %d checks in a row failed. %s", d.Name, d.Address, st.Fails, why)})
-		if err != nil {
+	case st.Status == devDown && st.DownAlert == 0:
+		if err := s.deviceDown(ctx, d, st, now); err != nil {
 			return err
 		}
-		st.DownAlert = id
 	case st.Status == devUp && prev.Status == devDown:
-		if err := s.endAlert(ctx, now, st.DownAlert, alertIn{Type: alertDeviceUp, Key: d.ID, Path: path,
-			Title: d.Name + " is back up", Body: fmt.Sprintf("%s (%s) %s again after %s.", d.Name, d.Address, map[bool]string{true: "works", false: "answers"}[st.Web != nil], now.Sub(prev.Since).Round(time.Second))}); err != nil {
-			return err
+		if st.DownAlert != 0 {
+			if err := s.endAlert(ctx, now, st.DownAlert, alertIn{Type: alertDeviceUp, Key: d.ID, Path: path,
+				Title: d.Name + " is back up", Body: fmt.Sprintf("%s (%s) %s again after %s.", d.Name, d.Address, map[bool]string{true: "works", false: "answers"}[st.Web != nil], now.Sub(prev.Since).Round(time.Second))}); err != nil {
+				return err
+			}
 		}
 		st.DownAlert = 0
+	}
+	if st.Status != devDown || st.DownAlert != 0 {
+		st.Held = nil
 	}
 	// Restarts: the uptime went back. A 32-bit counter of hundredths of a
 	// second starts over after 497 days, which isn't a restart.
 	if p, r := prev.Reading, st.Reading; p != nil && r != nil && st.SNMPError == "" && d.Config.SNMP &&
-		r.UptimeSec > 0 && p.UptimeSec > 0 && r.UptimeSec+60 < p.UptimeSec && p.UptimeSec < 496*24*3600 {
+		r.UptimeSec > 0 && p.UptimeSec > 0 && r.UptimeSec+60 < p.UptimeSec && p.UptimeSec < 496*24*3600 && !s.maintained(ctx, d.ID, now) {
 		s.raiseNow(ctx, now, alertIn{Type: alertDeviceRestarted, Key: d.ID, Path: path,
 			Title: d.Name + " restarted",
 			Body:  fmt.Sprintf("%s (%s) has been up for %s; before, it had been up for %s.", d.Name, d.Address, upFor(r.UptimeSec), upFor(p.UptimeSec))})
 	}
 	return s.judgeProblems(ctx, d, st, now)
+}
+
+// deviceDown raises the alert for a device that is down, or notes why that
+// has to wait.
+func (s *Server) deviceDown(ctx context.Context, d *store.Device, st *deviceState, now time.Time) error {
+	v, err := s.look(ctx, now)
+	if err != nil {
+		return err
+	}
+	t := thing{Device: true, ID: d.ID}
+	was := st.Held
+	if st.Held, err = v.wait(ctx, t, st.silence(), st.Since, was); err != nil || st.Held != nil {
+		return err
+	}
+	why := "It doesn't answer " + checkedBy(d.Config) + "."
+	if st.Web != nil {
+		why = "Last: " + st.Web.Error + "."
+	}
+	if st.PingError != "" {
+		why += "\nPing: " + st.PingError
+	}
+	if st.SNMPError != "" {
+		why += "\nSNMP: " + st.SNMPError
+	}
+	if s := was.after(); s != "" {
+		why = "Down since " + st.Since.Format(time.RFC1123) + "." + s + " " + why
+	}
+	st.DownAlert, err = s.raiseID(ctx, now, alertIn{Type: alertDeviceDown, Key: d.ID, Path: "/devices/" + d.ID,
+		Title: d.Name + " is down", Body: fmt.Sprintf("%s (%s) is down: %d checks in a row failed. %s%s", d.Name, d.Address, st.Fails, why, v.l.inside(t))})
+	return err
+}
+
+// maintained reports whether a device is in maintenance.
+func (s *Server) maintained(ctx context.Context, id string, now time.Time) bool {
+	v, err := s.look(ctx, now)
+	if err != nil {
+		s.log.Error("maintenance", "device", id, "err", err)
+		return false
+	}
+	return v.maintenance(thing{Device: true, ID: id}) != nil
 }
 
 func checkedBy(c store.DeviceConfig) string {
@@ -426,7 +480,7 @@ func (s *Server) judgeProblems(ctx context.Context, d *store.Device, st *deviceS
 		}
 		p.Checks++
 		// Losing mains power can't wait for a second check.
-		if !p.Raised && (p.Checks >= problemAfter || strings.HasPrefix(p.Key, "ups:")) {
+		if !p.Raised && (p.Checks >= problemAfter || strings.HasPrefix(p.Key, "ups:")) && !s.maintained(ctx, d.ID, now) {
 			typ := alertDeviceProblem
 			if strings.HasPrefix(p.Key, "ups:") {
 				typ = alertDeviceUPS

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sentinel-communications/minirmm-open/internal/api"
 	"github.com/sentinel-communications/minirmm-open/internal/server/store"
 )
 
@@ -110,8 +111,28 @@ func Validate(p *store.Policy) error {
 	if p.SnapshotKeep < 1 || p.SnapshotKeep > 20 {
 		return errors.New("keep 1 to 20 snapshots per guest")
 	}
+	for _, x := range p.Extras {
+		switch x {
+		case api.KindDriver, api.KindFeature, api.KindOther, store.ExtraPrograms:
+		default:
+			return fmt.Errorf("unknown kind of Windows update %q", x)
+		}
+	}
+	if len(p.ProgramSkip) > maxSkip {
+		return fmt.Errorf("at most %d programs can be left alone", maxSkip)
+	}
+	for _, id := range p.ProgramSkip {
+		if !programRE.MatchString(id) {
+			return fmt.Errorf("%q is not a program ID as winget has them, like Mozilla.Firefox or Mozilla.*", id)
+		}
+	}
 	return nil
 }
+
+// programRE is a winget ID, or the beginning of one with a * at the end.
+var programRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9+._~@-]{0,199}\*?$`)
+
+const maxSkip = 500
 
 func clock(s string) (int, int, error) {
 	t, err := time.Parse("15:04", s)

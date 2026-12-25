@@ -25,9 +25,14 @@ import (
 // Patching runs a second script, wua_install.ps1, with exactly the update
 // IDs that passed the patch limits.
 type Wua struct {
-	env  Env
-	last *wuaOutput // the latest scan, for RebootRequired
+	env   Env
+	last  *wuaOutput // the latest scan, for RebootRequired
+	fresh bool       // ask winget now, however new its last list is
 }
+
+// Fresh makes the next scan a thorough one: somebody waits for it, or
+// something was installed.
+func (w *Wua) Fresh() { w.fresh = true }
 
 //go:embed wua_scan.ps1
 var wuaScanScript []byte
@@ -60,6 +65,11 @@ func (w *Wua) Scan(ctx context.Context) (Result, error) {
 	if conflict != "" {
 		res.Notes = append([]string{conflict}, res.Notes...)
 	}
+	if err == nil {
+		var list []api.PackageUpdate
+		list, res.ProgramNotes = w.programs(ctx)
+		res.Packages = append(res.Packages, list...)
+	}
 	return res, err
 }
 
@@ -72,7 +82,12 @@ func (w *Wua) RebootRequired(ctx context.Context) (Reboot, error) {
 		}
 		w.last = out
 	}
-	return w.last.reboot(), nil
+	rb := w.last.reboot()
+	if l := w.winget().restarts(); len(l) > 0 {
+		rb.Required = true
+		rb.Reasons = append(rb.Reasons, "to finish the update of "+strings.Join(l, ", "))
+	}
+	return rb, nil
 }
 
 // Simulate searches again and returns the requested updates as Windows
@@ -133,7 +148,7 @@ func (w *Wua) Apply(ctx context.Context, ids []string, _ bool, out io.Writer) er
 		return err
 	}
 	w.last = nil // the reboot flags change
-	_, code, err := w.env.Stream(ctx, out, powershell(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-Ids", idPath, "-Out", outPath)
+	_, code, err := w.env.Stream(ctx, out, osutil.PowerShell(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-Ids", idPath, "-Out", outPath)
 	if err != nil {
 		return fmt.Errorf("running PowerShell: %w", err)
 	}
@@ -229,15 +244,6 @@ func (r *wuaInstallResult) report(out io.Writer) error {
 	return nil
 }
 
-// powershell is Windows PowerShell 5.1 by its full path, never from PATH.
-func powershell() string {
-	root := os.Getenv("SystemRoot")
-	if root == "" {
-		root = `C:\Windows`
-	}
-	return filepath.Join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
-}
-
 func (w *Wua) workDir() (string, error) {
 	dir := w.env.WorkDir
 	if dir == "" {
@@ -257,7 +263,7 @@ func (w *Wua) run(ctx context.Context) (*wuaOutput, error) {
 	if err := os.WriteFile(script, wuaScanScript, 0o600); err != nil {
 		return nil, err
 	}
-	stdout, stderr, code, err := w.env.Run(ctx, powershell(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-Out", outPath)
+	stdout, stderr, code, err := w.env.Run(ctx, osutil.PowerShell(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-Out", outPath)
 	if err != nil {
 		return nil, fmt.Errorf("running PowerShell: %w", err)
 	}
@@ -365,6 +371,26 @@ func (u wuaUpdate) channel() string {
 	return api.ChannelUpdate
 }
 
+// kind says what an optional update is; "" for the others.
+func (u wuaUpdate) kind() string {
+	if u.channel() != api.ChannelOptional {
+		return ""
+	}
+	kind := api.KindOther
+	if u.Type == 2 {
+		kind = api.KindDriver
+	}
+	for _, c := range u.Categories {
+		switch strings.ToLower(c.ID) {
+		case classUpgrades:
+			return api.KindFeature // whatever else it is: it takes the longest and changes the most
+		case classDrivers:
+			kind = api.KindDriver
+		}
+	}
+	return kind
+}
+
 // category is the update's classification name, for display.
 func (u wuaUpdate) category() string {
 	for _, c := range u.Categories {
@@ -407,6 +433,7 @@ func (o *wuaOutput) result() (Result, error) {
 			Title:     u.Title,
 			Channel:   ch,
 			Size:      u.Size,
+			Kind:      u.kind(),
 		})
 	}
 	sort.Strings(res.Held)

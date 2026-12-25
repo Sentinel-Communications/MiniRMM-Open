@@ -35,6 +35,93 @@ type SMARTDisk struct {
 	Note        string `json:"note,omitempty"` // why it could not be read
 }
 
+// Protection is what protects a Windows machine, read about once an hour.
+type Protection struct {
+	At    time.Time `json:"at"`
+	Error string    `json:"error,omitempty"` // why nothing could be read
+	// Defender is Microsoft Defender Antivirus; nil if it isn't installed
+	// or, with DefenderError, can't be read though it runs.
+	Defender      *Defender `json:"defender,omitempty"`
+	DefenderError string    `json:"defender_error,omitempty"`
+	// Others are other antivirus programs. Windows Server doesn't know of
+	// any, whatever is installed: OthersKnown is false.
+	OthersKnown bool        `json:"others_known,omitempty"`
+	Others      []Antivirus `json:"others,omitempty"`
+	// Drives and their encryption with BitLocker; DrivesKnown is false
+	// where BitLocker isn't installed (Windows Server) or, with DrivesError,
+	// can't be read.
+	DrivesKnown bool              `json:"drives_known,omitempty"`
+	DrivesError string            `json:"drives_error,omitempty"`
+	Drives      []DriveProtection `json:"drives,omitempty"`
+}
+
+// Defender is the state of Microsoft Defender Antivirus.
+type Defender struct {
+	On            bool      `json:"on"`
+	Realtime      bool      `json:"realtime"`          // checks files as they are used
+	Passive       bool      `json:"passive,omitempty"` // leaves that to another product
+	Tamper        bool      `json:"tamper,omitempty"`  // programs can't switch it off
+	Definitions   string    `json:"definitions,omitempty"`
+	DefinitionsAt time.Time `json:"definitions_at,omitzero"`
+	ScannedAt     time.Time `json:"scanned_at,omitzero"`
+	Threats       []string  `json:"threats,omitempty"` // found and not removed
+	ThreatsError  string    `json:"threats_error,omitempty"`
+}
+
+// Antivirus is another antivirus program, as Windows Security Center has it.
+type Antivirus struct {
+	Name    string `json:"name"`
+	On      bool   `json:"on"`
+	Current bool   `json:"current"` // its definitions are up to date
+}
+
+// DriveProtection is one drive's encryption.
+type DriveProtection struct {
+	Drive   string `json:"drive"` // "C:"
+	System  bool   `json:"system,omitempty"`
+	State   string `json:"state"`             // Drive*
+	Percent int    `json:"percent,omitempty"` // encrypted
+	Method  string `json:"method,omitempty"`
+}
+
+// States of a drive's encryption.
+const (
+	DriveOn         = "on"
+	DriveOff        = "off"
+	DriveSuspended  = "suspended" // encrypted, with the key next to it
+	DriveWaiting    = "waiting"   // the same, because it was never activated
+	DriveEncrypting = "encrypting"
+	DriveDecrypting = "decrypting"
+	DriveLocked     = "locked"
+)
+
+// Other returns another antivirus program that is on, or nil.
+func (p *Protection) Other() *Antivirus {
+	for i := range p.Others {
+		if p.Others[i].On {
+			return &p.Others[i]
+		}
+	}
+	return nil
+}
+
+// Guarded reports whether an antivirus program protects the machine in real
+// time. known is false if that can't be told.
+func (p *Protection) Guarded() (ok, known bool) {
+	switch d := p.Defender; {
+	case p.Error != "":
+		return false, false
+	case p.Other() != nil:
+		return true, true
+	case d != nil && !d.Passive:
+		return d.On && d.Realtime, true
+	case p.DefenderError != "":
+		return false, false
+	}
+	// On a server, another one may be in charge without Windows knowing it.
+	return false, p.OthersKnown
+}
+
 // Inventory is a host's hardware and installed software, sent once a day
 // and when asked for (POST /api/agent/inventory).
 type Inventory struct {

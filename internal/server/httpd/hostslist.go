@@ -34,7 +34,7 @@ func hostAttention(v hostView) []attention {
 	add := func(bad bool, text, title, link string) { out = append(out, attention{text, title, link, bad}) }
 	switch v.Status {
 	case "offline":
-		add(true, "offline, seen "+web.Ago(a.LastSeen), "", page)
+		add(true, "offline, seen "+web.Ago(a.LastSeen), v.Waits, page)
 	case "never", "expired":
 		add(true, v.StatusText, "", page+"?tab=agent")
 	}

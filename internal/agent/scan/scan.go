@@ -133,6 +133,9 @@ func (s *Scanner) Run(ctx context.Context, jobID string) (*api.ScanReport, error
 	if err != nil {
 		r = &api.ScanReport{Manager: "none", ScannedAt: time.Now().UTC(), Error: err.Error(), Packages: []api.PackageUpdate{}}
 	} else {
+		if f, ok := p.(interface{ Fresh() }); ok && jobID != "" {
+			f.Fresh()
+		}
 		r = patcher.Scan(ctx, p)
 	}
 	r.JobID = jobID
@@ -192,6 +195,9 @@ func Summary(r *api.ScanReport) string {
 	}
 	if len(r.Held) > 0 {
 		fmt.Fprintf(&b, ", %d held", len(r.Held))
+	}
+	if n := r.Programs(); n > 0 {
+		fmt.Fprintf(&b, ", %d other programs with an update", n)
 	}
 	if r.RebootRequired {
 		b.WriteString("; reboot required: " + strings.Join(r.RebootReasons, "; "))

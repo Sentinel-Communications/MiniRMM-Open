@@ -115,6 +115,11 @@ func TestLongLists(t *testing.T) {
 		t.Errorf("summary: %.600s", text)
 	}
 
+	// Alerts that wait: the first ones.
+	b.post("/maintenance", url.Values{"name": {"all"}, "repeat": {"once"}, "until": {time.Now().UTC().Add(2 * time.Hour).Format("2006-01-02T15:04")}, "time_zone": {"UTC"}, "scope": {"all"}})
+	ts.srv.AlertsOnce(context.Background(), time.Now().Add(time.Hour))
+	page("/maintenance", "<td>offline</td>", 200, "Only the first 200 of 450", `href="/hosts?show=offline"`)
+
 	// A message that names every host stays short enough for an address.
 	r, _ := b.post("/hosts/bulk", url.Values{"action": {"scan"}, "id": manyIDs(n), "query": {"/hosts?page=2&per=1000"}})
 	if f := flashOf(r); f == "" || len(r.Header.Get("Location")) > 8000 {

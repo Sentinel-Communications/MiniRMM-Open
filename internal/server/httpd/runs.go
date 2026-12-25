@@ -158,7 +158,7 @@ func (s *Server) startRun(ctx context.Context, g store.Group, p store.Policy, tr
 		if name == "" {
 			name = a.ID
 		}
-		hosts = append(hosts, store.RunHost{AgentID: a.ID, Hostname: name, State: store.HostPending})
+		hosts = append(hosts, store.RunHost{AgentID: a.ID, Hostname: name, State: store.HostPending, Order: a.PatchOrder})
 	}
 	r := &store.Run{GroupID: g.ID, GroupName: g.Name, Policy: p, Trigger: trigger, CreatedBy: by,
 		StartedAt: start, WindowEnd: start.Add(time.Duration(p.WindowMinutes) * time.Minute)}
@@ -215,8 +215,13 @@ func (s *Server) advance(ctx context.Context, r *store.Run, now time.Time) error
 	stopped := failed >= p.FailureThreshold
 	windowOver := !now.Before(r.WindowEnd)
 	// 2. Pending hosts: skip them if the run is over for them, else
-	// release up to the batch size.
-	for _, h := range hosts {
+	// release up to the batch size. Hosts with different places in the
+	// patch order are never worked on at the same time. The earlier ones go
+	// first, but don't hold up the others while they can't start (off,
+	// locked); once they can, they are next.
+	place := placeBusy(hosts)
+	next := 0
+	for _, h := range hosts { // by their place
 		if h.State != store.HostPending {
 			continue
 		}
@@ -227,7 +232,23 @@ func (s *Server) advance(ctx context.Context, r *store.Run, now time.Time) error
 		case stopped:
 			h.State, h.Detail = store.HostSkipped, fmt.Sprintf("not started: the run stopped after %d failures", failed)
 		case windowOver:
+			if h.Detail == "" && place != 0 && h.Order != place {
+				h.Detail = fmt.Sprintf("place %d in the patch order wasn't finished", place)
+			}
 			h.State, h.Detail = store.HostSkipped, "not started before the window ended"+waitingWhy(h.Detail)
+		case next != 0 && h.Order != next:
+			continue
+		case place != 0 && h.Order != place:
+			if h.Order > place {
+				continue
+			}
+			a, err := s.ready(ctx, h, now)
+			if err != nil {
+				return err
+			}
+			if a != nil {
+				next, h.Detail = h.Order, ""
+			}
 		case active >= p.BatchSize, slow():
 			continue
 		default:
@@ -237,6 +258,7 @@ func (s *Server) advance(ctx context.Context, r *store.Run, now time.Time) error
 			}
 			if started {
 				active++
+				place = h.Order
 			}
 		}
 		if *h == before {
@@ -280,6 +302,18 @@ func (s *Server) advance(ctx context.Context, r *store.Run, now time.Time) error
 	return nil
 }
 
+// placeBusy is the place in the patch order that a run works on now; 0:
+// none.
+func placeBusy(hosts []*store.RunHost) int {
+	for _, h := range hosts {
+		switch h.State {
+		case store.HostSnapshotting, store.HostPatching, store.HostRebooting:
+			return h.Order
+		}
+	}
+	return 0
+}
+
 func waitingWhy(detail string) string {
 	if detail == "" {
 		return ""
@@ -302,49 +336,60 @@ func runSummary(c map[string]int) string {
 	return strings.Join(parts, ", ")
 }
 
+// ready returns the agent of a pending host if nothing keeps the host from
+// starting now, as far as the server knows. If it is nil, h is updated with
+// why the host waits, or its final state.
+func (s *Server) ready(ctx context.Context, h *store.RunHost, now time.Time) (*store.Agent, error) {
+	a, err := s.st.GetAgent(ctx, h.AgentID)
+	if err != nil {
+		h.State, h.Detail = store.HostSkipped, "host no longer exists"
+		return nil, nil
+	}
+	if a.Revoked() {
+		h.State, h.Detail = store.HostSkipped, "agent revoked"
+		return nil, nil
+	}
+	if now.Sub(a.LastSeen) > s.cfg.OfflineAfter() {
+		h.Detail = "offline; waiting for it within the window"
+		return nil, nil
+	}
+	if !h.RetryAt.IsZero() && now.Before(h.RetryAt) {
+		return nil, nil // a locked guest; h.Detail says so
+	}
+	if a.Protocol < minFullProtocol() {
+		h.Detail = "waiting: its agent needs an update (old protocol)"
+		return nil, nil
+	}
+	if blocked, err := s.rollingBlocksGuest(ctx, a); err != nil {
+		return nil, err
+	} else if blocked {
+		h.Detail = "waiting: a rolling Proxmox node update is running"
+		return nil, nil
+	}
+	if busy, err := s.relupActive(ctx, a.ID); err != nil {
+		return nil, err
+	} else if busy {
+		h.Detail = "waiting: a release upgrade is running on the host"
+		return nil, nil
+	}
+	for _, typ := range []string{"patch", typeUpdateAgent} {
+		if open, err := s.st.HasOpenJob(ctx, a.ID, typ); err != nil {
+			return nil, err
+		} else if open {
+			h.Detail = "a " + typ + " job is open on this host; waiting"
+			return nil, nil
+		}
+	}
+	return a, nil
+}
+
 // release starts a pending host if it can start now. It reports whether a
 // patch job was queued; otherwise h is updated with why it waits or its
 // final state.
 func (s *Server) release(ctx context.Context, r *store.Run, h *store.RunHost, now time.Time) (bool, error) {
-	a, err := s.st.GetAgent(ctx, h.AgentID)
-	if err != nil {
-		h.State, h.Detail = store.HostSkipped, "host no longer exists"
-		return false, nil
-	}
-	if a.Revoked() {
-		h.State, h.Detail = store.HostSkipped, "agent revoked"
-		return false, nil
-	}
-	if now.Sub(a.LastSeen) > s.cfg.OfflineAfter() {
-		h.Detail = "offline; waiting for it within the window"
-		return false, nil
-	}
-	if !h.RetryAt.IsZero() && now.Before(h.RetryAt) {
-		return false, nil // a locked guest; h.Detail says so
-	}
-	if a.Protocol < minFullProtocol() {
-		h.Detail = "waiting: its agent needs an update (old protocol)"
-		return false, nil
-	}
-	if blocked, err := s.rollingBlocksGuest(ctx, a); err != nil {
+	a, err := s.ready(ctx, h, now)
+	if a == nil || err != nil {
 		return false, err
-	} else if blocked {
-		h.Detail = "waiting: a rolling Proxmox node update is running"
-		return false, nil
-	}
-	if busy, err := s.relupActive(ctx, a.ID); err != nil {
-		return false, err
-	} else if busy {
-		h.Detail = "waiting: a release upgrade is running on the host"
-		return false, nil
-	}
-	for _, typ := range []string{"patch", typeUpdateAgent} {
-		if open, err := s.st.HasOpenJob(ctx, a.ID, typ); err != nil {
-			return false, err
-		} else if open {
-			h.Detail = "a " + typ + " job is open on this host; waiting"
-			return false, nil
-		}
 	}
 	params, approvalID, final, detail, err := s.planHost(ctx, r.Policy, a)
 	if err != nil {
@@ -409,6 +454,17 @@ func (s *Server) planHost(ctx context.Context, p store.Policy, a *store.Agent) (
 	if p.AcceptNewer {
 		params[api.ParamAcceptNewer] = "1"
 	}
+	// Windows: what this policy installs besides the normal updates.
+	optional, programs := 0, []string{}
+	for _, pk := range pkgs {
+		switch {
+		case !p.Takes(pk):
+		case pk.Channel == api.ChannelOptional:
+			optional++
+		case pk.Channel == api.ChannelPrograms:
+			programs = append(programs, pk.Name)
+		}
+	}
 	switch p.ApprovalMode {
 	case store.ModeAuto:
 		n := sc.Pending
@@ -418,11 +474,24 @@ func (s *Server) planHost(ctx context.Context, p store.Policy, a *store.Agent) (
 			}
 			n = sc.Security
 		}
-		if n == 0 {
+		if n+optional+len(programs) == 0 {
 			return nil, 0, store.HostDone, "up to date", nil
 		}
 		params[api.ParamScope] = p.Scope
-		return params, 0, "", fmt.Sprintf("%d updates in scope", n), nil
+		what := fmt.Sprintf("%d updates in scope", n)
+		if optional > 0 {
+			params[api.ParamExtras] = strings.Join(optionalKinds(p), ",")
+			what += fmt.Sprintf(", %d optional", optional)
+		}
+		if len(programs) > 0 {
+			b, err := json.Marshal(programs)
+			if err != nil {
+				return nil, 0, "", "", err
+			}
+			params[api.ParamPrograms] = string(b)
+			what += fmt.Sprintf(", %d program%s", len(programs), plural(len(programs)))
+		}
+		return params, 0, "", what, nil
 	}
 	// approve and auto-security: an approved transaction.
 	dec, err := s.st.LatestDecision(ctx, a.ID)
@@ -432,7 +501,12 @@ func (s *Server) planHost(ctx context.Context, p store.Policy, a *store.Agent) (
 	var tx []api.PackageUpdate
 	why := ""
 	if dec != nil && dec.State == store.ApprovalActive {
-		tx, approvalID = append(tx, dec.Packages...), dec.ID
+		for _, t := range dec.Packages {
+			if t.Channel != api.ChannelPrograms || p.TakesProgram(t.Name) { // the policy may have changed since
+				tx = append(tx, t)
+			}
+		}
+		approvalID = dec.ID
 		why = fmt.Sprintf("approval #%d by %s", dec.ID, dec.CreatedBy)
 	}
 	if p.ApprovalMode == store.ModeAutoSecurity && sc.SecurityKnown {
@@ -449,10 +523,11 @@ func (s *Server) planHost(ctx context.Context, p store.Policy, a *store.Agent) (
 		}
 	}
 	if upgrades == 0 {
-		if sc.Pending == 0 {
+		n := sc.Pending + optional + len(programs)
+		if n == 0 {
 			return nil, 0, store.HostDone, "up to date", nil
 		}
-		return nil, 0, store.HostWaitingApproval, fmt.Sprintf("%d updates pending approval", sc.Pending), nil
+		return nil, 0, store.HostWaitingApproval, fmt.Sprintf("%d updates pending approval", n), nil
 	}
 	b, err := json.Marshal(tx)
 	if err != nil {
@@ -461,6 +536,17 @@ func (s *Server) planHost(ctx context.Context, p store.Policy, a *store.Agent) (
 	params[api.ParamScope] = "all"
 	params[api.ParamTransaction] = string(b)
 	return params, approvalID, "", why, nil
+}
+
+// optionalKinds are the kinds of optional Windows updates a policy installs.
+func optionalKinds(p store.Policy) []string {
+	var out []string
+	for _, x := range p.Extras {
+		if x != store.ExtraPrograms {
+			out = append(out, x)
+		}
+	}
+	return out
 }
 
 // securityTransaction is what auto-security installs without an approval:
@@ -476,20 +562,18 @@ func securityTransaction(pkgs []store.Package) []api.PackageUpdate {
 	return out
 }
 
-// approvalPackages is what an approval of the given kind covers. Defender
-// definitions are never approved (Windows installs them itself); optional
-// Windows updates only with ApproveOptional.
-func approvalPackages(kind string, pkgs []store.Package) []api.PackageUpdate {
+// approvalPackages is what an approval of the given kind covers under the
+// host's policy. Defender definitions are never approved (Windows installs
+// them itself); optional Windows updates that the policy doesn't install,
+// only with ApproveOptional.
+func approvalPackages(kind string, p store.Policy, pkgs []store.Package) []api.PackageUpdate {
 	if kind == store.ApproveSecurity {
 		return securityTransaction(pkgs)
 	}
 	out := make([]api.PackageUpdate, 0, len(pkgs))
-	for _, p := range pkgs {
-		switch {
-		case p.Channel == api.ChannelDefinitions:
-		case p.Channel == api.ChannelOptional && kind != store.ApproveOptional:
-		default:
-			out = append(out, toUpdate(p))
+	for _, pk := range pkgs {
+		if p.Takes(pk) || pk.Channel == api.ChannelOptional && kind == store.ApproveOptional {
+			out = append(out, toUpdate(pk))
 		}
 	}
 	return out
@@ -497,18 +581,7 @@ func approvalPackages(kind string, pkgs []store.Package) []api.PackageUpdate {
 
 func toUpdate(p store.Package) api.PackageUpdate {
 	return api.PackageUpdate{Name: p.Name, Arch: p.Arch, Current: p.Current, Available: p.Available, Repo: p.Repo, Security: p.Security, Action: p.Action,
-		Title: p.Title, Channel: p.Channel}
-}
-
-// approvable counts the packages an approval can cover (not definitions).
-func approvable(pkgs []store.Package) int {
-	n := 0
-	for _, p := range pkgs {
-		if p.Channel != api.ChannelDefinitions {
-			n++
-		}
-	}
-	return n
+		Title: p.Title, Channel: p.Channel, Kind: p.Kind}
 }
 
 func mergeTx(a, b []api.PackageUpdate) []api.PackageUpdate {
@@ -543,6 +616,11 @@ func (s *Server) followPatch(ctx context.Context, r *store.Run, h *store.RunHost
 			_ = s.st.SetApprovalState(ctx, h.ApprovalID, store.ApprovalUsed, "installed by run "+r.ID)
 		}
 		s.afterPatch(ctx, r, h)
+		for l := range strings.Lines(j.Output) {
+			if l = strings.TrimSpace(l); strings.HasPrefix(l, api.NotePrograms) {
+				h.Detail = strings.TrimPrefix(h.Detail+"; "+api.Clip(l, 500), "; ")
+			}
+		}
 		mode := ""
 		switch r.Policy.Reboot {
 		case store.RebootIfRequired:

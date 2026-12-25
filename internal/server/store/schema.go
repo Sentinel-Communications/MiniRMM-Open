@@ -750,4 +750,31 @@ INSERT INTO vuln_hosts SELECT h.agent_id, count(DISTINCT CASE WHEN h.state = 'fi
 -- host by host instead.
 DROP INDEX host_vulns_cve;
 `,
+	// 22: milestone 23. Maintenance times; the place in a group's patch order;
+	// what a policy installs besides the normal updates.
+	`
+CREATE TABLE maintenance (
+	id         INTEGER PRIMARY KEY,
+	name       TEXT NOT NULL,
+	scope      TEXT NOT NULL,              -- JSON Scope
+	start_at   INTEGER NOT NULL DEFAULT 0, -- once
+	end_at     INTEGER NOT NULL DEFAULT 0,
+	days       INTEGER NOT NULL DEFAULT 0, -- every week: bit 0 = Sunday; 0 = once
+	start_time TEXT NOT NULL DEFAULT '',   -- HH:MM in time_zone
+	minutes    INTEGER NOT NULL DEFAULT 0,
+	time_zone  TEXT NOT NULL DEFAULT '',   -- '' = the server's
+	skip_until INTEGER NOT NULL DEFAULT 0, -- every week: ended early
+	created_by TEXT NOT NULL,
+	created_at INTEGER NOT NULL
+);
+CREATE INDEX audit_backup ON audit(id) WHERE action IN ('backup', 'backup.failed');
+ALTER TABLE agents ADD COLUMN patch_order INTEGER NOT NULL DEFAULT 5;
+ALTER TABLE run_hosts ADD COLUMN patch_order INTEGER NOT NULL DEFAULT 5;
+ALTER TABLE packages ADD COLUMN kind TEXT NOT NULL DEFAULT '';     -- of an optional Windows update: api.Kind*
+ALTER TABLE scans ADD COLUMN program_notes TEXT NOT NULL DEFAULT ''; -- JSON
+ALTER TABLE agent_health ADD COLUMN protection TEXT NOT NULL DEFAULT ''; -- JSON api.Protection
+ALTER TABLE policies ADD COLUMN extras TEXT NOT NULL DEFAULT '';   -- Policy.Extras, with commas
+ALTER TABLE policies ADD COLUMN program_skip TEXT NOT NULL         -- Policy.ProgramSkip, with commas; the default: SelfUpdating
+	DEFAULT 'Brave.Brave*,Google.Chrome*,Microsoft.Edge*,Microsoft.Office*,Microsoft.OneDrive*,Microsoft.Teams*,Mozilla.Firefox*,Opera.Opera*';
+`,
 }

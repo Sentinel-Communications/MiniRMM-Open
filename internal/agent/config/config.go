@@ -68,6 +68,9 @@ type Config struct {
 	// ContainerUpdates: false refuses updates of Docker Compose projects
 	// from the dashboard. Left out of the file when unset (on).
 	ContainerUpdates *bool `yaml:"container_updates,omitempty"`
+	// ProgramUpdates (Windows): false doesn't look for updates of other
+	// programs with winget, and refuses them. Left out when unset (on).
+	ProgramUpdates *bool `yaml:"program_updates,omitempty"`
 	// LogLevel is debug, info, warn or error.
 	LogLevel string `yaml:"log_level"`
 }

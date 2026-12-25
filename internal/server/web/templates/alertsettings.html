@@ -61,6 +61,9 @@
   </table>
   </div>
   <p><a href="/settings/alerts/rules/new">Add a rule</a></p>
+  {{if .Unrouted}}<details><summary class="small">{{len .Unrouted}} kind{{if ne (len .Unrouted) 1}}s{{end}} of alert go{{if eq (len .Unrouted) 1}}es{{end}} nowhere</summary>
+  <p class="muted small">No rule that is on sends these to a channel that is on. They are only kept in the alert history.</p>
+  <ul class="plain">{{range .Unrouted}}<li>{{.}}</li>{{end}}</ul></details>{{end}}
 </section>
 
 <form method="post" action="/settings/alerts" class="policy">
@@ -79,6 +82,8 @@
   <label>Grouping window, minutes <input name="dedup_minutes" type="number" min="1" max="1440" value="{{.C.DedupMinutes}}"></label>
   <p class="muted small">The first alert goes out at once; repeats of the same alert for the same host within the window are sent as one message when it ends.</p>
   <label>Alert when a reboot has been pending for, days <input name="reboot_days" type="number" min="1" max="365" value="{{.C.RebootDays}}"></label>
+  <label>MiniRMM's own backup should run every, days (0: don't check) <input name="backup_days" type="number" min="0" max="365" value="{{.C.BackupDays}}"></label>
+  <p class="muted small">{{.Backup}}.</p>
   <label class="check"><input type="checkbox" name="weekly_enabled" {{if .C.WeeklyEnabled}}checked{{end}}> Weekly report</label>
   <label>On <select name="weekly_day">{{range $i, $d := .Days}}<option value="{{$i}}" {{if eq $i $.C.WeeklyDay}}selected{{end}}>{{$d}}</option>{{end}}</select></label>
   <label>At hour (0-23, quiet-hours time zone) <input name="weekly_hour" type="number" min="0" max="23" value="{{.C.WeeklyHour}}"></label>

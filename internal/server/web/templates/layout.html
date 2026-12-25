@@ -100,6 +100,35 @@
   </details>
 </section>
 {{end}}
+{{/* What something applies to (httpd.scopeForm). The lists count only with
+     the last choice; app.js turns them off otherwise. */}}
+{{define "scope"}}
+<div class="scope">
+  {{if .Nothing}}<label class="check"><input type="radio" name="scope" value="none" {{if eq .Mode "none"}}checked{{end}}> Nothing</label>{{end}}
+  <label class="check"><input type="radio" name="scope" value="all" {{if eq .Mode "all"}}checked{{end}}> {{.AllText}}</label>
+  <label class="check"><input type="radio" name="scope" value="some" {{if eq .Mode "some"}}checked{{end}}> Only what is ticked here:</label>
+  <fieldset class="lists">
+  {{range .Lists}}{{$name := .Name}}<details {{if .Ticked}}open{{end}}><summary>{{.Title}}{{if .Ticked}} ({{.Ticked}} ticked){{end}}</summary>
+    <div class="pick">{{range .Items}}<label class="check"><input type="checkbox" name="{{$name}}" value="{{.Value}}" {{if .Checked}}checked{{end}}> <span>{{.Label}} <span class="muted small">{{.Note}}</span></span></label>{{else}}<span class="muted small">None yet.</span>{{end}}</div>
+  </details>
+  {{end}}
+  </fieldset>
+</div>
+{{end}}
+
+{{/* The places in the patch order, as options; . is the chosen one. */}}
+{{define "places"}}{{$place := .}}{{range $i, $name := list "1 (first)" "2" "3" "4" "5 (normal)" "6" "7" "8" "9 (last)"}}<option value="{{inc $i}}" {{if eq (inc $i) $place}}selected{{end}}>{{$name}}</option>{{end}}{{end}}
+
+{{/* Starts a maintenance time for one host or device (Field, ID). */}}
+{{define "maintenancemenu"}}<details class="drop quiet"><summary>Maintenance</summary><div>
+  <form method="post" action="/maintenance/now">
+    <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="{{.Field}}" value="{{.ID}}">
+    <label>No alerts for <select name="hours"><option value="1">1 hour</option><option value="2">2 hours</option><option value="4">4 hours</option><option value="8">8 hours</option><option value="24">24 hours</option></select></label>
+    <button type="submit" class="small">Start</button>
+  </form>
+  <a class="small" href="/maintenance/new?{{if eq .Field "host"}}id{{else}}device{{end}}={{.ID}}">Plan one</a>
+</div></details>{{end}}
+
 {{define "severity"}}{{if .Exploited}}<span class="tag sec">exploited</span> {{end}}{{if .Severity}}<span class="tag{{if eq .Severity "critical" "high"}} warn{{end}}">{{.Severity}}</span>{{else}}<span class="muted">not rated</span>{{end}}{{end}}
 {{define "vulnstate"}}{{if eq .State "fix"}}update the host{{else if eq .State "restart"}}restart the host: the fixed kernel is installed{{else if eq .State "pro"}}the fix needs Ubuntu Pro{{else}}<span class="muted">no fix yet</span>{{end}}{{end}}
 {{define "containergroups"}}{{range .Groups}}
@@ -118,3 +147,6 @@
   {{if and .Project (not .CanUpdate)}}<p class="muted small">Can't be updated from here: {{.WhyNot}}.</p>{{end}}
 </section>
 {{end}}{{end}}
+
+{{/* What kind of update a package is. */}}
+{{define "pkgtags"}}{{if .Security}}<span class="tag sec">security</span>{{end}}{{if eq .Channel "optional"}}<span class="tag"{{if eq .Kind "feature"}} title="a new version of Windows"{{end}}>{{if eq .Kind "driver"}}driver{{else if eq .Kind "feature"}}new Windows{{else}}optional{{end}}</span>{{else if eq .Channel "definitions"}}<span class="tag" title="Windows installs these itself">definitions</span>{{else if eq .Channel "programs"}}<span class="tag">program</span>{{end}}{{if eq .Action "install"}}<span class="tag">new</span>{{else if eq .Action "remove"}}<span class="tag warn">remove</span>{{end}}{{end}}

@@ -63,6 +63,14 @@ func (s *Server) AdminHandler() http.Handler {
 	mux.Handle("POST /settings/alerts/rules/{id}/delete", s.requireSession(s.handleDeleteRule))
 	mux.Handle("POST /settings/alerts/rules/{id}/move", s.requireSession(s.handleMoveRule))
 	mux.Handle("GET /alerts", s.requireSession(s.handleAlerts))
+	mux.Handle("GET /maintenance", s.requireSession(s.handleMaintenanceList))
+	mux.Handle("POST /maintenance", s.requireSession(s.handleSaveMaintenance))
+	mux.Handle("GET /maintenance/new", s.requireSession(s.handleMaintenanceForm))
+	mux.Handle("POST /maintenance/now", s.requireSession(s.handleStartMaintenance))
+	mux.Handle("GET /maintenance/{id}", s.requireSession(s.handleMaintenanceForm))
+	mux.Handle("POST /maintenance/{id}", s.requireSession(s.handleSaveMaintenance))
+	mux.Handle("POST /maintenance/{id}/end", s.requireSession(s.handleEndMaintenance))
+	mux.Handle("POST /maintenance/{id}/delete", s.requireSession(s.handleDeleteMaintenance))
 	mux.Handle("GET /settings/proxmox", s.requireSession(s.handlePVESettings))
 	mux.Handle("POST /settings/proxmox", s.requireSession(s.handleSavePVESettings))
 	mux.Handle("POST /settings/proxmox/test", s.requireSession(s.handleTestPVE))
@@ -92,6 +100,8 @@ func (s *Server) AdminHandler() http.Handler {
 	mux.Handle("POST /hosts/{id}/jobs", s.requireSession(s.handleHostAction))
 	mux.Handle("POST /hosts/bulk", s.requireSession(s.handleBulk))
 	mux.Handle("POST /hosts/{id}/group", s.requireSession(s.handleHostGroup))
+	mux.Handle("POST /hosts/{id}/order", s.requireSession(s.handleHostOrder))
+	mux.Handle("POST /hosts/{id}/programs", s.requireSession(s.handleHostPrograms))
 	mux.Handle("POST /hosts/{id}/console", s.requireSession(s.handleOpenConsole))
 	mux.Handle("GET /console/{id}", s.requireSession(s.handleConsolePage))
 	mux.Handle("GET /console/{id}/ws", s.requireSession(s.handleConsoleSocket))
@@ -275,6 +285,8 @@ type hostView struct {
 	Upgrading      bool        // a release upgrade is under way
 	IP             string      // hosts list
 	Attention      []attention // hosts list
+	Waits          string      // hosts list: why its "offline" alert waits
+	Maintenance    string      // hosts list: the maintenance time it is in
 }
 
 func (s *Server) view(a *store.Agent, sc *store.Scan) hostView {
@@ -340,9 +352,17 @@ func (s *Server) hostsData(r *http.Request) (*hostsData, error) {
 			upgrading[x.AgentID] = true
 		}
 	}
+	open, err := s.openNow(r.Context(), time.Now(), agents)
+	if err != nil {
+		return nil, err
+	}
+	waiting := s.waitingHosts()
 	for _, a := range agents {
 		v := s.view(a, scans[a.ID])
-		v.Upgrading = upgrading[a.ID]
+		v.Upgrading, v.Maintenance = upgrading[a.ID], open.tag(thing{ID: a.ID})
+		if h := waiting[a.ID]; h != nil {
+			v.Waits = "its alert waits: " + h.Why
+		}
 		if v.Scan != nil && !a.Revoked() {
 			d.Counts.Pending += v.Scan.Pending
 			d.Counts.Security += v.Scan.Security
@@ -456,11 +476,17 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 	}
 	groups, _ := s.st.ListGroups(ctx)
 	dec, _ := s.st.LatestDecision(ctx, a.ID)
-	hash := store.PackagesHash(pkgs)
+	pol, err := s.st.GetPolicy(ctx, a.GroupID)
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	hash, toDecide := store.PackagesHash(pol.Concern(pkgs)), countApproval(pol, pkgs)
 	apStatus := ""
 	if sc != nil && !sc.ScannedAt.IsZero() {
-		apStatus = approvalStatus(dec, hash, approvable(pkgs))
+		apStatus = approvalStatus(dec, hash, toDecide.all(), sc.ScannedAt)
 	}
+	pkgs, programs := splitPrograms(pol, pkgs)
 	open := map[string]bool{}
 	for _, j := range jobs {
 		if j.Open() {
@@ -511,6 +537,16 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		inv.Open, _ = s.st.HasOpenJob(ctx, a.ID, api.TypeInventory)
 	}
 	notices := hostNotices(v, tab, relup)
+	through := ""
+	if !a.Revoked() {
+		look, err := s.look(ctx, time.Now())
+		if err != nil {
+			s.pageError(w, r, err)
+			return
+		}
+		through = look.l.through(thing{ID: a.ID})
+		notices = append(look.notices(thing{ID: a.ID}, s.waitingHosts()[a.ID]), notices...)
+	}
 	vt, err := s.hostVulns(ctx, a, tab == "vulns", r.URL.Query().Get("show"))
 	if err != nil {
 		s.pageError(w, r, err)
@@ -566,6 +602,8 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		Approval   string
 		Decision   *store.Approval
 		Hash       string
+		ToDecide   approvalCounts
+		Programs   hostPrograms
 		Snapshots  []*store.Snapshot
 		PVELink    string
 		Relup      relupCard
@@ -574,7 +612,8 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		Inv        hostInventory
 		Vulns      hostVulnTab
 		Containers hostContainers
-	}{p, v, tab, notices, views[:min(3, len(views))], hist, pkgs, views, open["scan"], open, jobActions, a.Role == api.RolePVENode, standalone, replaced, other, cluster, groups, apStatus, dec, hash, snaps, pveLink, relup, s.consoleCardFor(r, a), health, inv, vt, ct})
+		Through    string // what it is behind
+	}{p, v, tab, notices, views[:min(3, len(views))], hist, pkgs, views, open["scan"], open, jobActions, a.Role == api.RolePVENode, standalone, replaced, other, cluster, groups, apStatus, dec, hash, toDecide, programs, snaps, pveLink, relup, s.consoleCardFor(r, a), health, inv, vt, ct, through})
 }
 
 // hostInventory is the host page's Inventory tab.

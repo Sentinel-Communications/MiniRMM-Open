@@ -154,3 +154,41 @@ func (a *Agent) smart(ctx context.Context, f *api.Facts) *api.SMARTReport {
 	}
 	return a.smartLast
 }
+
+// protection reads what protects a Windows machine at the start and about
+// once an hour, and returns the last reading for the facts. Windows can take
+// minutes to answer, above all right after it started, so the check-in
+// doesn't wait: the next one has the answer.
+func (a *Agent) protection(ctx context.Context) *api.Protection {
+	if a.protectionRun == nil {
+		return nil
+	}
+	due := false
+	if a.protectionNew == nil {
+		// Until then, what was known before the agent started: otherwise
+		// problems would look solved for a moment.
+		a.protectionNew, due = make(chan *api.Protection, 1), true
+		a.protectionLast = health.LastProtection(a.cfg.StateDir)
+	}
+	select {
+	case a.protectionLast = <-a.protectionNew:
+		a.protectionBusy = false
+		if err := health.SaveProtection(a.cfg.StateDir, a.protectionLast); err != nil {
+			a.log.Warn("saving the reading of antivirus and encryption", "err", err)
+		}
+	default:
+	}
+	if last := a.protectionLast; !due && last != nil {
+		age := time.Since(last.At)
+		due = age >= health.ProtectionEvery(last) || age < 0
+	}
+	if (due || a.protectionLast == nil) && !a.protectionBusy {
+		a.protectionBusy = true
+		go func() {
+			ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+			defer cancel()
+			a.protectionNew <- health.Protection(ctx, a.protectionRun, time.Now())
+		}()
+	}
+	return a.protectionLast
+}

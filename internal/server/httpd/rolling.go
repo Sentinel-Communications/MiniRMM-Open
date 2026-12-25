@@ -6,12 +6,12 @@ package httpd
 // server's own container moving to another node).
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -115,15 +115,24 @@ func (s *Server) startRolling(ctx context.Context, g store.Group, p store.Policy
 	if len(v.Nodes) == 0 {
 		return nil, "no Proxmox node agent has reported cluster facts yet", nil
 	}
-	// By name, the node that runs the MiniRMM server last.
+	agents, err := s.st.ListAgents(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	place := map[string]int{}
+	for _, a := range agents {
+		place[a.ID] = a.PatchOrder
+	}
+	// By the patch order, then by name; the node that runs the MiniRMM
+	// server last.
 	nodes := slices.Clone(v.Nodes)
-	sort.SliceStable(nodes, func(i, j int) bool {
-		return nodes[i].AgentID != v.serverAgent && nodes[j].AgentID == v.serverAgent
+	slices.SortStableFunc(nodes, func(a, b *store.NodeFacts) int {
+		return cmp.Or(boolInt(a.AgentID == v.serverAgent)-boolInt(b.AgentID == v.serverAgent), place[a.AgentID]-place[b.AgentID])
 	})
 	var hosts []store.RunHost
 	var ids, order []string
 	for _, n := range nodes {
-		hosts = append(hosts, store.RunHost{AgentID: n.AgentID, Hostname: n.Node, State: store.HostPending})
+		hosts = append(hosts, store.RunHost{AgentID: n.AgentID, Hostname: n.Node, State: store.HostPending, Order: place[n.AgentID]})
 		ids = append(ids, n.AgentID)
 		order = append(order, n.Node)
 	}

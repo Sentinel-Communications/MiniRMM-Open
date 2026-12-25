@@ -72,7 +72,7 @@ type Server struct {
 	engineMu sync.Mutex // one scheduler/batcher pass at a time; before runMu
 	runMu    sync.Mutex // guards the runs' progress; never held while Proxmox is asked (offLock)
 
-	alertMu   sync.Mutex    // one alert worker pass at a time
+	alertMu   sync.Mutex    // one alert worker pass at a time; guards backupLooked
 	raiseMu   sync.Mutex    // one raise at a time (grouping reads, then writes)
 	alertKick chan struct{} // wakes the alert worker
 	paceMu    sync.Mutex
@@ -126,8 +126,13 @@ type Server struct {
 	vulnURL  func(string) string // tests: where the lists come from
 	vulnHTTP *http.Client        // tests
 
+	backupLooked time.Time                        // backupwatch.go
+	waiting      atomic.Pointer[map[string]*held] // outage.go: hosts whose "offline" alert waits
+	layout       atomic.Pointer[layout]           // the last one, kept for a few seconds
+
 	devLocks deviceLocks
 	devProbe deviceProbe
+	devSoon  soonList
 
 	consoles *consoleHub
 }
@@ -356,6 +361,9 @@ func (s *Server) watchdogOnce(ctx context.Context) {
 	}
 	if _, err := s.st.PruneAlerts(ctx, time.Now().Add(-alertsKeptFor)); err != nil {
 		s.log.Error("prune alerts", "err", err)
+	}
+	if err := s.st.PruneMaintenance(ctx, time.Now().Add(-maintenanceKept)); err != nil {
+		s.log.Error("prune maintenance times", "err", err)
 	}
 	s.pruneConsoles(ctx, time.Now())
 }

@@ -3,6 +3,7 @@ package store
 // Milestone 5: groups, policies, approvals and patch runs.
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -10,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -65,7 +67,10 @@ func (s *Store) GetGroup(ctx context.Context, id int64) (*Group, error) {
 	return &g, err
 }
 
-// CreateGroup adds a group.
+// lastGroupKey is the setting with the highest number of a deleted group.
+const lastGroupKey = "groups.last_id"
+
+// CreateGroup adds a group. It never gets the number of a deleted one.
 func (s *Store) CreateGroup(ctx context.Context, name string) (int64, error) {
 	var n int
 	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM groups WHERE lower(name) = lower(?)`, name).Scan(&n); err != nil {
@@ -74,7 +79,8 @@ func (s *Store) CreateGroup(ctx context.Context, name string) (int64, error) {
 	if n > 0 {
 		return 0, ErrExists
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT INTO groups (name, created_at) VALUES (?, ?)`, name, time.Now().Unix())
+	res, err := s.db.ExecContext(ctx, `INSERT INTO groups (id, name, created_at) SELECT 1 + max((SELECT max(id) FROM groups),
+		coalesce((SELECT CAST(value AS INTEGER) FROM settings WHERE key = ?), 0)), ?, ?`, lastGroupKey, name, time.Now().Unix())
 	if err != nil {
 		return 0, err
 	}
@@ -107,6 +113,12 @@ func (s *Store) DeleteGroup(ctx context.Context, id int64) error {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM groups WHERE id = ?`, id); err != nil {
+		return err
+	}
+	// Its number stays its own: alert rules, maintenance times and devices
+	// may still name it.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?1, ?2)
+		ON CONFLICT(key) DO UPDATE SET value = max(CAST(value AS INTEGER), ?2)`, lastGroupKey, id); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -169,10 +181,69 @@ type Policy struct {
 	NodeGuided      bool   `json:"node_guided"`
 	NodeTwoNodeAuto bool   `json:"node_two_node_auto"`
 	NodeStandalone  bool   `json:"node_standalone"`
-	LastSlot        int64  `json:"-"`
-	UpdatedAt       time.Time
-	UpdatedBy       string
-	Exists          bool `json:"-"` // false: the defaults, never saved
+	// Extras is what the policy installs on Windows besides the normal
+	// updates: kinds of optional ones (api.Kind*) and ExtraPrograms.
+	Extras []string `json:"extras,omitempty"`
+	// ProgramSkip are the programs that are left alone: winget IDs, or
+	// beginnings of them that end in *.
+	ProgramSkip []string `json:"program_skip,omitempty"`
+	LastSlot    int64    `json:"-"`
+	UpdatedAt   time.Time
+	UpdatedBy   string
+	Exists      bool `json:"-"` // false: the defaults, never saved
+}
+
+// ExtraPrograms in Policy.Extras: programs that Windows Update doesn't know
+// (api.ChannelPrograms).
+const ExtraPrograms = "programs"
+
+// SelfUpdating are programs that keep themselves up to date; a policy
+// leaves them alone unless an admin says otherwise. Schema 22 has the same
+// list for the policies from before it.
+var SelfUpdating = []string{"Brave.Brave*", "Google.Chrome*", "Microsoft.Edge*", "Microsoft.Office*", "Microsoft.OneDrive*", "Microsoft.Teams*",
+	"Mozilla.Firefox*", "Opera.Opera*"}
+
+// Takes reports whether the policy installs an update, once it is approved
+// where the policy asks for that.
+func (p Policy) Takes(pk Package) bool {
+	switch pk.Channel {
+	case api.ChannelDefinitions:
+		return false // Windows installs them itself
+	case api.ChannelOptional:
+		return pk.Kind != "" && slices.Contains(p.Extras, pk.Kind)
+	case api.ChannelPrograms:
+		return p.TakesProgram(pk.Name)
+	}
+	return true
+}
+
+// TakesProgram is Takes for a program (api.ChannelPrograms).
+func (p Policy) TakesProgram(id string) bool {
+	return slices.Contains(p.Extras, ExtraPrograms) && !p.Skips(id)
+}
+
+// Skips reports whether the policy leaves a program alone.
+func (p Policy) Skips(id string) bool {
+	id = strings.ToLower(id)
+	return slices.ContainsFunc(p.ProgramSkip, func(s string) bool {
+		s = strings.ToLower(s)
+		if begin, ok := strings.CutSuffix(s, "*"); ok {
+			return strings.HasPrefix(id, begin)
+		}
+		return id == s
+	})
+}
+
+// Concern leaves out the programs that a policy doesn't update: its
+// approvals aren't about them.
+func (p Policy) Concern(pkgs []Package) []Package {
+	out := make([]Package, 0, len(pkgs))
+	for _, pk := range pkgs {
+		if pk.Channel != api.ChannelPrograms || p.Takes(pk) {
+			out = append(out, pk)
+		}
+	}
+	return out
 }
 
 // DefaultPolicy is the plan's defaults: Sunday 03:00 server time,
@@ -181,23 +252,25 @@ type Policy struct {
 func DefaultPolicy(groupID int64) Policy {
 	return Policy{GroupID: groupID, Enabled: true, Days: 1, StartTime: "03:00", ApprovalMode: ModeApprove, Scope: "all",
 		BatchSize: 5, FailureThreshold: 2, Reboot: RebootIfRequired, WindowMinutes: 120,
-		SnapshotFallback: FallbackSkip, SnapshotKeep: 2, NodeUnmovable: "shutdown", NodeLocalDisks: "shutdown"}
+		SnapshotFallback: FallbackSkip, SnapshotKeep: 2, NodeUnmovable: "shutdown", NodeLocalDisks: "shutdown", ProgramSkip: slices.Clone(SelfUpdating)}
 }
 
 const policyColumns = `group_id, enabled, days, start_time, time_zone, approval_mode, scope, batch_size, failure_threshold,
 	reboot, window_minutes, accept_newer, last_slot, updated_at, updated_by, snapshot, snapshot_fallback, vzdump_storage, snapshot_keep,
-	node_unmovable, node_local_disks, node_move_back, node_guided, node_two_node_auto, node_standalone`
+	node_unmovable, node_local_disks, node_move_back, node_guided, node_two_node_auto, node_standalone, extras, program_skip`
 
 func scanPolicy(sc interface{ Scan(...any) error }) (*Policy, error) {
 	var p Policy
 	var enabled, accept, snap, back, guided, two, alone int
 	var updated int64
+	var extras, skip string
 	if err := sc.Scan(&p.GroupID, &enabled, &p.Days, &p.StartTime, &p.TimeZone, &p.ApprovalMode, &p.Scope, &p.BatchSize,
 		&p.FailureThreshold, &p.Reboot, &p.WindowMinutes, &accept, &p.LastSlot, &updated, &p.UpdatedBy,
 		&snap, &p.SnapshotFallback, &p.VzdumpStorage, &p.SnapshotKeep,
-		&p.NodeUnmovable, &p.NodeLocalDisks, &back, &guided, &two, &alone); err != nil {
+		&p.NodeUnmovable, &p.NodeLocalDisks, &back, &guided, &two, &alone, &extras, &skip); err != nil {
 		return nil, err
 	}
+	p.Extras, p.ProgramSkip = splitList(extras), splitList(skip)
 	p.NodeMoveBack, p.NodeGuided, p.NodeTwoNodeAuto, p.NodeStandalone = back == 1, guided == 1, two == 1, alone == 1
 	p.Enabled, p.AcceptNewer, p.Snapshot, p.Exists = enabled == 1, accept == 1, snap == 1, true
 	p.UpdatedAt = time.Unix(updated, 0)
@@ -239,17 +312,27 @@ func (s *Store) ListPolicies(ctx context.Context) (map[int64]Policy, error) {
 func (s *Store) SavePolicy(ctx context.Context, p Policy, by string) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO policies (group_id, enabled, days, start_time, time_zone, approval_mode, scope, batch_size,
 			failure_threshold, reboot, window_minutes, accept_newer, updated_at, updated_by, snapshot, snapshot_fallback, vzdump_storage, snapshot_keep,
-			node_unmovable, node_local_disks, node_move_back, node_guided, node_two_node_auto, node_standalone)
-		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)
+			node_unmovable, node_local_disks, node_move_back, node_guided, node_two_node_auto, node_standalone, extras, program_skip)
+		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
 		ON CONFLICT(group_id) DO UPDATE SET enabled = ?2, days = ?3, start_time = ?4, time_zone = ?5, approval_mode = ?6, scope = ?7,
 			batch_size = ?8, failure_threshold = ?9, reboot = ?10, window_minutes = ?11, accept_newer = ?12, updated_at = ?13, updated_by = ?14,
 			snapshot = ?15, snapshot_fallback = ?16, vzdump_storage = ?17, snapshot_keep = ?18,
-			node_unmovable = ?19, node_local_disks = ?20, node_move_back = ?21, node_guided = ?22, node_two_node_auto = ?23, node_standalone = ?24`,
+			node_unmovable = ?19, node_local_disks = ?20, node_move_back = ?21, node_guided = ?22, node_two_node_auto = ?23, node_standalone = ?24,
+			extras = ?25, program_skip = ?26`,
 		p.GroupID, b2i(p.Enabled), p.Days, p.StartTime, p.TimeZone, p.ApprovalMode, p.Scope, p.BatchSize, p.FailureThreshold,
 		p.Reboot, p.WindowMinutes, b2i(p.AcceptNewer), time.Now().Unix(), by,
 		b2i(p.Snapshot), p.SnapshotFallback, p.VzdumpStorage, p.SnapshotKeep,
-		p.NodeUnmovable, p.NodeLocalDisks, b2i(p.NodeMoveBack), b2i(p.NodeGuided), b2i(p.NodeTwoNodeAuto), b2i(p.NodeStandalone))
+		p.NodeUnmovable, p.NodeLocalDisks, b2i(p.NodeMoveBack), b2i(p.NodeGuided), b2i(p.NodeTwoNodeAuto), b2i(p.NodeStandalone),
+		strings.Join(p.Extras, ","), strings.Join(p.ProgramSkip, ","))
 	return err
+}
+
+// splitList is the opposite of strings.Join with a comma.
+func splitList(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, ",")
 }
 
 // SetPolicySlot records the window a scheduled run was made for. It
@@ -312,20 +395,43 @@ type Approval struct {
 }
 
 // PackagesHash identifies a scan's package set: names, architectures,
-// actions and versions.
+// actions and versions. If there are programs in it, the same follows
+// without their versions, after a space (see Covers).
 func PackagesHash(pkgs []Package) string {
-	keys := make([]string, 0, len(pkgs))
+	keys, loose, programs := make([]string, 0, len(pkgs)), make([]string, 0, len(pkgs)), false
 	for _, p := range pkgs {
 		if p.Channel == api.ChannelDefinitions {
 			// Defender definitions change several times a day and are never
 			// approved: they must not make an approval "changed".
 			continue
 		}
-		keys = append(keys, strings.Join([]string{p.Name, p.Arch, p.Action, p.Current, p.Available}, "\x00"))
+		k := strings.Join([]string{p.Name, p.Arch, p.Action, p.Current, p.Available}, "\x00")
+		keys = append(keys, k)
+		if p.Channel == api.ChannelPrograms {
+			k, programs = p.Name+"\x00"+p.Channel, true
+		}
+		loose = append(loose, k)
 	}
-	sort.Strings(keys)
-	h := sha256.Sum256([]byte(strings.Join(keys, "\n")))
-	return hex.EncodeToString(h[:12])
+	hash := func(keys []string) string {
+		sort.Strings(keys)
+		h := sha256.Sum256([]byte(strings.Join(keys, "\n")))
+		return hex.EncodeToString(h[:12])
+	}
+	if programs {
+		return hash(keys) + " " + hash(loose)
+	}
+	return hash(keys)
+}
+
+// Covers reports whether a decision was about the package set with this
+// hash. An approval that is still to be used holds for a program whatever
+// its version: older versions often can't be had any more.
+func (a *Approval) Covers(hash string) bool {
+	if a.State != ApprovalActive {
+		return a.ScanHash == hash
+	}
+	loose := func(h string) string { return h[strings.LastIndexByte(h, ' ')+1:] }
+	return loose(a.ScanHash) == loose(hash)
 }
 
 // CreateApproval records a decision and supersedes the host's earlier ones.
@@ -476,6 +582,7 @@ type RunHost struct {
 	UpdatedAt  time.Time
 	SnapID     int64     // the snapshot or backup for this run (snapshots.id)
 	RetryAt    time.Time // a locked guest: not before this
+	Order      int       // its place in the patch order when the run started; 0 in CreateRun: PatchNormal
 }
 
 // CreateRun stores a new run and its hosts.
@@ -503,8 +610,8 @@ func (s *Store) CreateRun(ctx context.Context, r *Run, hosts []RunHost) error {
 	}
 	now := time.Now().Unix()
 	for _, h := range hosts {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO run_hosts (run_id, agent_id, hostname, state, detail, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
-			r.ID, h.AgentID, h.Hostname, h.State, h.Detail, now); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO run_hosts (run_id, agent_id, hostname, state, detail, updated_at, patch_order) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			r.ID, h.AgentID, h.Hostname, h.State, h.Detail, now, cmp.Or(h.Order, PatchNormal)); err != nil {
 			return err
 		}
 	}
@@ -555,6 +662,18 @@ func (s *Store) GetRun(ctx context.Context, id string) (*Run, error) {
 		return nil, err
 	}
 	return r, s.runCounts(ctx, r)
+}
+
+// NodeInUpdate returns the agent of the Proxmox node that a rolling update
+// works on now, or "".
+func (s *Store) NodeInUpdate(ctx context.Context) (string, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, `SELECT h.agent_id FROM runs r JOIN run_hosts h ON h.run_id = r.id
+		WHERE r.state = ? AND r.kind = ? AND h.state IN (?, ?) LIMIT 1`, RunRunning, RunKindRolling, HostPatching, HostRebooting).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return id, err
 }
 
 // ListRuns lists runs newest first; state "" means any.
@@ -608,10 +727,12 @@ func (s *Store) CountRuns(ctx context.Context, after time.Time) (map[string]int,
 	return out, rows.Err()
 }
 
-// RunHosts lists a run's hosts by host name.
+// RunHosts lists a run's hosts by their place in the patch order, then by
+// host name.
 func (s *Store) RunHosts(ctx context.Context, runID string) ([]*RunHost, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT run_id, agent_id, hostname, state, coalesce(patch_job, ''), coalesce(reboot_job, ''),
-		coalesce(approval_id, 0), detail, updated_at, coalesce(snap_id, 0), retry_at FROM run_hosts WHERE run_id = ? ORDER BY hostname, agent_id`, runID)
+		coalesce(approval_id, 0), detail, updated_at, coalesce(snap_id, 0), retry_at, patch_order FROM run_hosts WHERE run_id = ?
+		ORDER BY patch_order, hostname, agent_id`, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -621,7 +742,7 @@ func (s *Store) RunHosts(ctx context.Context, runID string) ([]*RunHost, error) 
 		var h RunHost
 		var upd int64
 		var retry sql.NullInt64
-		if err := rows.Scan(&h.RunID, &h.AgentID, &h.Hostname, &h.State, &h.PatchJob, &h.RebootJob, &h.ApprovalID, &h.Detail, &upd, &h.SnapID, &retry); err != nil {
+		if err := rows.Scan(&h.RunID, &h.AgentID, &h.Hostname, &h.State, &h.PatchJob, &h.RebootJob, &h.ApprovalID, &h.Detail, &upd, &h.SnapID, &retry, &h.Order); err != nil {
 			return nil, err
 		}
 		h.UpdatedAt = time.Unix(upd, 0)

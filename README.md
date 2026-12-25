@@ -32,9 +32,10 @@ MiniRMM is a self-hosted tool for monitoring and patching the machines in a smal
 **Patching**
 - Package scans with apt, dnf, apk and Windows Update: pending updates, security updates, reboot needed.
 - Scan, patch and reboot jobs for one host or many, with live output. Patch limits are enforced on the agent itself.
-- Groups with patch policies and time-zone-aware schedules. Runs go in batches and stop at a failure threshold.
+- Groups with patch policies and time-zone-aware schedules. Runs go in batches and stop at a failure threshold, in an order you choose (the DNS server last, for example).
 - Three approval modes: `approve`, `auto-security` and `auto`. An approval covers the exact set of updates you saw.
 - On Windows, MiniRMM sets Windows Update to "download, don't install", so Windows doesn't install or restart on its own. The original settings come back on uninstall.
+- If a policy says so, Windows hosts also get drivers, previews, new versions of Windows, and updates of other programs through winget.
 
 **Release upgrades**
 - Moves a host to the next release: Debian 11 → 12 → 13, Ubuntu 22.04 → 24.04 → 26.04.
@@ -48,6 +49,7 @@ MiniRMM is a self-hosted tool for monitoring and patching the machines in a smal
 
 **Monitoring**
 - Host health: limits and alerts for every disk, memory, load, failed services and disk health (SMART), with 30-day graphs.
+- Windows: Microsoft Defender, other antivirus programs and BitLocker, with alerts when something is off.
 - Devices without an agent: ping and SNMP (v2c and v3) checks of switches, UPS units, NAS boxes, printers and your own OIDs.
 - Inventory: hardware, serial numbers and installed software of every host, searchable.
 
@@ -62,6 +64,8 @@ MiniRMM is a self-hosted tool for monitoring and patching the machines in a smal
 **Alerts**
 - ntfy, email and webhooks (Discord, or a signed JSON body for Home Assistant, Node-RED and the like), chosen per alert type.
 - Quiet hours and grouping of repeats. Expected reboots don't raise offline alerts.
+- Maintenance times without alerts, and one alert instead of many when a switch or a Proxmox node goes down.
+- An alert when MiniRMM's own backup fails or doesn't run.
 - Patch run summaries and a weekly email report.
 
 **Security**

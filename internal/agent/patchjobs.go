@@ -27,6 +27,14 @@ func (a *Agent) patchJob(ctx context.Context, job api.Job, out *jobs.Output) (st
 		return a.nodePatch(ctx, job, out)
 	}
 	req := patcher.PatchRequest{Scope: job.Params[api.ParamScope], AcceptNewer: job.Params[api.ParamAcceptNewer] == "1"}
+	if x := job.Params[api.ParamExtras]; x != "" {
+		req.Extras = strings.Split(x, ",")
+	}
+	if x := job.Params[api.ParamPrograms]; x != "" {
+		if err := json.Unmarshal([]byte(x), &req.Programs); err != nil {
+			return api.JobFailed, "refused: the list of programs could not be read"
+		}
+	}
 	if tx, ok := job.Params[api.ParamTransaction]; ok {
 		if err := json.Unmarshal([]byte(tx), &req.Approved); err != nil || req.Approved == nil {
 			return api.JobFailed, "refused: the approved transaction could not be read"
@@ -54,7 +62,7 @@ func (a *Agent) patchJob(ctx context.Context, job api.Job, out *jobs.Output) (st
 	if errors.As(err, &left) {
 		// It goes on by itself: a scan now would show it half-way.
 		summary = a.scanLater()
-	} else if o != nil && len(o.Transaction) > 0 {
+	} else if o != nil && len(o.Transaction)+len(o.Programs) > 0 {
 		// Something may have been installed (even on failure): scan again
 		// so the dashboard is current. The job's own deadline may have
 		// passed, so the rescan gets its own.

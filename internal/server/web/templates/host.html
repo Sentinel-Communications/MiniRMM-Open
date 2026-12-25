@@ -8,6 +8,7 @@
   </div>
   {{if not .A.Revoked}}
   <div class="actions">
+    {{template "maintenancemenu" dict "CSRF" $.CSRF "Field" "host" "ID" .A.ID}}
     <form method="post" action="/hosts/{{.A.ID}}/scan" class="inline">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <button type="submit" class="small" {{if $.ScanQueued}}disabled title="a scan is queued"{{end}}>{{if $.ScanQueued}}Scan queued{{else}}Scan now{{end}}</button>
@@ -49,7 +50,7 @@
   <p class="muted small">{{if $.Replaced}}Another agent on a node with this name reports, and MiniRMM uses that one. If this is an old entry of the same node, revoke it.{{else if $.Other}}This node is in {{$.Other.Label}}. MiniRMM works with one Proxmox cluster, {{$.Cluster}}, and only watches this node: it does not patch or reboot it. Update it in its own Proxmox interface.{{else if $.Standalone}}This is a standalone Proxmox VE machine, not part of your cluster: MiniRMM watches it but does not patch or reboot it. Update it in its own Proxmox interface.{{else}}This is a Proxmox VE node: it is patched and rebooted through the node rollout, which moves guests off first, not with single jobs.{{end}}</p>
   {{else}}
   <div class="actions">
-    {{range $.Actions}}{{if and (eq .Type "patch") (or (not .WindowsOnly) (eq $.H.A.OSID "windows"))}}
+    {{range $.Actions}}{{if and (eq .Type "patch") (ne .Key "patch-programs") (or (not .WindowsOnly) (eq $.H.A.OSID "windows"))}}
     <form method="post" action="/hosts/{{$.H.A.ID}}/jobs" class="inline" data-confirm="{{$.H.A.Hostname}}: {{.Confirm}}">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <input type="hidden" name="action" value="{{.Key}}">
@@ -69,6 +70,7 @@
     {{if .ServicesRestart}}<dt>Services to restart</dt><dd class="mono small">{{join .ServicesRestart ", "}}</dd>{{end}}
     {{if .Held}}<dt>Held back</dt><dd class="mono small">{{join .Held ", "}}</dd>{{end}}
     {{if .Notes}}<dt>Windows Update</dt><dd class="warn">{{range .Notes}}<div>{{.}}</div>{{end}}</dd>{{end}}
+    {{if .ProgramNotes}}<dt>Other programs</dt><dd class="muted">{{range .ProgramNotes}}<div>{{.}}</div>{{end}}</dd>{{end}}
     {{if .RefreshWarnings}}<dt>Refresh warnings</dt><dd class="warn"><pre class="small">{{.RefreshWarnings}}</pre></dd>{{end}}
   </dl>
   {{else}}
@@ -79,7 +81,7 @@
     Approval: <span class="tag ap-{{$.Approval}}">{{$.Approval}}</span>
     {{with $.Decision}}<span class="muted small">{{.Kind}} by {{.CreatedBy}}, {{ago .CreatedAt}}{{if .Note}} · {{.Note}}{{end}}</span>{{end}}
     {{range $k := list "all" "security" "optional" "reject"}}
-    {{if and (or (ne $k "security") (and $.H.Scan.SecurityKnown $.H.Scan.Security)) (or (ne $k "optional") $.H.Scan.Optional)}}
+    {{if and (or (ne $k "security") (and $.H.Scan.SecurityKnown $.H.Scan.Security)) (or (ne $k "optional") $.ToDecide.Optional)}}
     <form method="post" action="/approvals/{{$.H.A.ID}}" class="inline">
       <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="hash" value="{{$.Hash}}">
       <input type="hidden" name="kind" value="{{$k}}"><input type="hidden" name="back" value="/hosts/{{$.H.A.ID}}">
@@ -153,7 +155,7 @@
   <tbody>
   {{range $.Packages}}
   <tr class="{{if or (eq .Channel "optional") (eq .Channel "definitions")}}muted{{end}}">
-    <td>{{if .Security}}<span class="tag sec">security</span>{{else if eq .Channel "optional"}}<span class="tag">optional</span>{{else if eq .Channel "definitions"}}<span class="tag" title="Windows installs these itself">definitions</span>{{end}}</td>
+    <td>{{template "pkgtags" .}}</td>
     <td class="mono" title="update ID {{.Available}}">{{.Name}}</td><td>{{.Title}}</td><td class="small">{{.Repo}}</td>
   </tr>
   {{end}}
@@ -167,7 +169,7 @@
   <tbody>
   {{range $.Packages}}
   <tr class="{{if eq .Action "remove"}}warn{{end}}">
-    <td>{{if .Security}}<span class="tag sec">security</span>{{end}}{{if eq .Action "install"}}<span class="tag">new</span>{{end}}{{if eq .Action "remove"}}<span class="tag warn">remove</span>{{end}}</td>
+    <td>{{template "pkgtags" .}}</td>
     <td class="mono">{{.Name}}</td><td class="mono">{{.Arch}}</td>
     <td class="mono">{{.Current}}</td><td class="mono">{{.Available}}</td><td class="small">{{.Repo}}</td>
   </tr>
@@ -176,6 +178,30 @@
   </table>
   </div>
   {{end}}
+</section>
+{{end}}
+
+{{with $.Programs.Rows}}
+<section class="card area-packages">
+  <h2>{{len .}} other program{{if ne (len .) 1}}s{{end}} with an update</h2>
+  <form method="post" action="/hosts/{{$.H.A.ID}}/programs" data-confirm="{{$.H.A.Hostname}}: update the ticked programs now? An installer may close a program that is open.">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <div class="scroll">
+  <table class="small packages">
+  <thead><tr><th></th><th>Program</th><th>winget ID</th><th>Installed</th><th>Available</th></tr></thead>
+  <tbody>
+  {{range .}}
+  <tr class="{{if .Skip}}muted{{end}}">
+    <td><input type="checkbox" name="program" value="{{.Name}}" aria-label="Update {{.Title}}" {{if not .Skip}}checked{{end}}></td>
+    <td>{{.Title}}{{if .Skip}} <span class="muted">(left alone by the policy)</span>{{end}}</td><td class="mono">{{.Name}}</td><td class="mono">{{.Current}}</td><td class="mono">{{.Available}}</td>
+  </tr>
+  {{end}}
+  </tbody>
+  </table>
+  </div>
+  <p><button type="submit" class="small" {{if index $.OpenTypes "patch"}}disabled title="a patch job is queued or running"{{end}}>Update ticked programs</button></p>
+  </form>
+  <p class="muted small">{{if $.Programs.Policy}}The group's policy updates these in its patch runs, except those it leaves alone.{{else}}The group's policy doesn't update other programs in its patch runs.{{end}} <a href="/policies/{{$.H.A.GroupID}}">Policy</a></p>
 </section>
 {{end}}
 </div>
@@ -227,6 +253,30 @@
   <p class="muted small">Read {{ago .H.SMART.At}}, every 6 hours.</p>
   {{else}}<p class="muted">Read on physical machines only, with smartctl (package smartmontools).</p>{{end}}
 </section>
+{{if eq $.H.A.OSID "windows"}}
+<section class="card">
+  <h2>Protection</h2>
+  {{if and .H .H.Protection}}{{with .H.Protection}}
+  {{if .Error}}<p class="warn">Can't be read: {{.Error}}</p>{{else}}
+  <dl>
+    <dt>Microsoft Defender</dt>
+    {{$other := .Other}}
+    {{with .Defender}}
+    <dd>{{if .Passive}}passive: it leaves the protection to another program{{else if and (not .On) $other}}off, because another program protects this machine{{else if not .On}}<span class="tag warn">off</span>{{else if .Realtime}}<span class="tag good">on</span>{{else}}on, but its <span class="warn">real-time protection is off</span>{{end}}{{if and .On .Tamper}} <span class="muted">programs can't switch it off (tamper protection)</span>{{end}}</dd>
+    {{if .Definitions}}<dt>Definitions</dt><dd>{{.Definitions}}{{if not (isZero .DefinitionsAt)}} <span class="muted">from {{date .DefinitionsAt}} ({{ago .DefinitionsAt}})</span>{{end}}</dd>{{end}}
+    <dt>Last scan</dt><dd>{{if isZero .ScannedAt}}<span class="muted">none known</span>{{else}}{{date .ScannedAt}} ({{ago .ScannedAt}}){{end}}</dd>
+    <dt>Threats</dt><dd>{{if .ThreatsError}}<span class="warn">can't be read: {{.ThreatsError}}</span>{{else}}{{range .Threats}}<div class="warn">{{.}}</div>{{else}}none that are left{{end}}{{end}}</dd>
+    {{else}}<dd>{{if .DefenderError}}<span class="warn">can't be read: {{.DefenderError}}</span>{{else}}<span class="muted">not installed</span>{{end}}</dd>{{end}}
+    {{range .Others}}<dt>{{.Name}}</dt><dd>{{if .On}}<span class="tag good">on</span>{{if not .Current}} <span class="warn">its definitions are out of date</span>{{end}}{{else}}<span class="tag warn">off</span>{{end}}</dd>
+    {{else}}<dt>Other antivirus</dt><dd class="muted">{{if .OthersKnown}}none{{else}}not known (Windows Server doesn't keep track of it){{end}}</dd>{{end}}
+    {{range .Drives}}<dt>Drive {{.Drive}}</dt><dd>{{if eq .State "on"}}<span class="tag good">encrypted</span>{{else if eq .State "off"}}not encrypted{{else if eq .State "suspended"}}<span class="tag warn">BitLocker suspended</span> <span class="muted">encrypted, but its key is open to anyone</span>{{else if eq .State "waiting"}}encrypted, but BitLocker was never activated: its key is open to anyone{{else if eq .State "encrypting"}}being encrypted ({{.Percent}}%){{else if eq .State "decrypting"}}being decrypted ({{.Percent}}% left){{else if eq .State "locked"}}locked{{else}}{{.State}}{{end}}{{if and .Method (ne .State "off")}} <span class="muted">{{.Method}}</span>{{end}}</dd>
+    {{else}}<dt>Drives</dt><dd>{{if .DrivesError}}<span class="warn">can't be read: {{.DrivesError}}</span>{{else}}<span class="muted">{{if .DrivesKnown}}none{{else}}not encrypted: BitLocker isn't installed{{end}}</span>{{end}}</dd>{{end}}
+  </dl>
+  {{end}}
+  <p class="muted small">Read {{ago .At}}, about every hour. Recovery keys are never read. What to alert on is set in <a href="/settings/health">Host health</a>; to leave this host out, add <code>antivirus</code> or <code>bitlocker</code> to what it ignores on the <a href="?tab=agent">Agent and network</a> tab.</p>
+  {{end}}{{else}}<p class="muted">This host's agent doesn't report its antivirus and drive encryption yet. Update it to 0.22 or later.</p>{{end}}
+</section>
+{{end}}
 </div>
 {{end}}
 {{end}}
@@ -371,6 +421,12 @@
         <select name="group_id">{{range $.Groups}}<option value="{{.ID}}" {{if eq .ID $.H.A.GroupID}}selected{{end}}>{{.Name}}</option>{{end}}</select>
         <button type="submit" class="small">Move</button>
       </form>{{end}}</dd>
+    {{if not .A.Revoked}}<dt>Patch order</dt><dd>
+      <form method="post" action="/hosts/{{.A.ID}}/order" class="inline">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <select name="place" aria-label="Place in the patch order">{{template "places" .A.PatchOrder}}</select>
+        <button type="submit" class="small">Set</button>
+      </form></dd>{{end}}
     <dt>Version</dt><dd class="mono">{{.A.AgentVersion}} <span class="muted">(protocol {{.A.Protocol}})</span>{{if .UpdateRequired}} <span class="tag warn">update required</span> <span class="small">it gets only agent updates until then</span>{{end}}</dd>
     <dt>Enrolled</dt><dd>{{date .A.EnrolledAt}}</dd>
     <dt>Certificate</dt><dd class="{{if .CertWarn}}warn{{end}}">expires {{date .A.CertNotAfter}} ({{until .A.CertNotAfter}})<br><span class="mono small">serial {{.A.CertSerial}}</span></dd>
@@ -383,7 +439,7 @@
   <details><summary class="small">Failed services to ignore{{if .A.HealthIgnore}} ({{len .A.HealthIgnore}}){{end}}</summary>
   <form method="post" action="/hosts/{{.A.ID}}/health-ignore">
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
-    <label>One per line, for example <code>ModemManager.service</code>
+    <label>{{if eq .A.OSID "windows"}}One per line. <code>antivirus</code> and <code>bitlocker</code> leave this host out of those checks{{else}}One per line, for example <code>ModemManager.service</code>{{end}}
     <textarea name="ignore" rows="3">{{range .A.HealthIgnore}}{{.}}
 {{end}}</textarea></label>
     <button type="submit" class="small">Save</button>
@@ -398,6 +454,7 @@
     <dt>MACs</dt><dd class="mono">{{join .A.MACs ", "}}</dd>
     <dt>Last connected from</dt><dd class="mono">{{.A.LastIP}}</dd>
     <dt>Last check-in via</dt><dd>{{if .A.LastTransport}}{{.A.LastTransport}}{{else}}–{{end}}</dd>
+    {{if $.Through}}<dt>Behind</dt><dd>{{$.Through}} <span class="muted small">(if that is down, its alert covers this host)</span></dd>{{end}}
     <dt>Transport</dt>
     <dd>
       <form method="post" action="/hosts/{{.A.ID}}/transport" class="inline">

@@ -1,0 +1,27 @@
+{{define "title"}}{{if .M.ID}}{{.M.Name}}{{else}}Add maintenance{{end}} · MiniRMM{{end}}
+{{define "content"}}
+<h1>{{if .M.ID}}Edit {{.M.Name}}{{else}}Add maintenance{{end}}</h1>
+<section class="card">
+<form method="post" action="/maintenance{{if .M.ID}}/{{.M.ID}}{{end}}" class="policy wide">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <label>Name <input name="name" value="{{.M.Name}}" maxlength="100" placeholder="New switch in the rack" required></label>
+  <div class="formgrid">
+  <fieldset><legend>When</legend>
+    <label class="check"><input type="radio" name="repeat" value="once" {{if not .In.Weekly}}checked{{end}}> Once</label>
+    <label>From (empty: now) <input name="from" type="datetime-local" value="{{.In.From}}"></label>
+    <label>Until <input name="until" type="datetime-local" value="{{.In.Until}}"></label>
+    <label class="check"><input type="radio" name="repeat" value="weekly" {{if .In.Weekly}}checked{{end}}> Every week</label>
+    <div class="days">{{range .Days}}<label class="check"><input type="checkbox" name="day" value="{{.Bit}}" {{if .On}}checked{{end}}> {{.Name}}</label>{{end}}</div>
+    <label>Start time (24h) <input name="start_time" value="{{.M.StartTime}}" pattern="[0-2][0-9]:[0-5][0-9]"></label>
+    <label>Length, minutes <input name="minutes" type="number" min="5" max="1440" value="{{.In.Minutes}}"></label>
+    <label>Time zone (such as Europe/Berlin; empty: server time, {{.ServerTZ}}) <input name="time_zone" value="{{.M.TimeZone}}" placeholder="{{.ServerTZ}}"></label>
+  </fieldset>
+  <fieldset><legend>What it covers</legend>
+    <p class="muted small">And what is behind it: with a switch, everything it was given, with a Proxmox node, its guests.</p>
+    {{template "scope" .Scope}}
+  </fieldset>
+  </div>
+  <button type="submit">Save</button>
+</form>
+</section>
+{{end}}

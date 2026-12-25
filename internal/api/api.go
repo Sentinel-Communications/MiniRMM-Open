@@ -74,6 +74,8 @@ type Facts struct {
 	ServicesKnown  bool         `json:"services_known,omitempty"`
 	FailedServices []string     `json:"failed_services,omitempty"`
 	SMART          *SMARTReport `json:"smart,omitempty"`
+	// Protection (0.22, Windows): antivirus and drive encryption.
+	Protection *Protection `json:"protection,omitempty"`
 }
 
 // EnrollRequest is sent once, with a one-time enrollment token, to obtain an
@@ -254,6 +256,9 @@ type PackageUpdate struct {
 	Title   string `json:"title,omitempty"`
 	Channel string `json:"channel,omitempty"`
 	Size    int64  `json:"size,omitempty"`
+	// Kind is what an optional update is (Kind*); "" from an agent before
+	// 0.22, which doesn't tell them apart.
+	Kind string `json:"kind,omitempty"`
 }
 
 // Channels of Windows updates. A patch's "security" scope installs
@@ -265,17 +270,35 @@ const (
 	ChannelUpdate      = "update"
 	ChannelOptional    = "optional"
 	ChannelDefinitions = "definitions"
+	// ChannelPrograms are updates of other programs, found and installed by
+	// winget, Microsoft's package manager: Name is the program's winget ID,
+	// Title its name. Also only when chosen (ParamPrograms, or approved).
+	ChannelPrograms = "programs"
+
+	// Kinds of optional updates. A policy can have each installed too
+	// (ParamExtras).
+	KindDriver  = "driver"
+	KindFeature = "feature" // a new version of Windows
+	KindOther   = "other"   // previews, feature packs
 
 	// NoteWUConflict starts the scan note a Windows agent sends when Windows
 	// Update's settings were changed after MiniRMM set them; the server
 	// alerts on it once.
 	NoteWUConflict = "Windows Update settings were changed after MiniRMM set them"
+
+	// NotePrograms starts the line in a patch job's output that names the
+	// programs winget couldn't update: the job is done all the same.
+	NotePrograms = "programs not updated: "
 )
 
 // Counted reports whether an update counts as pending: not a removal, not
-// optional, not Defender definitions.
+// optional, not Defender definitions, not another program's.
 func (p PackageUpdate) Counted() bool {
-	return p.Action != ActionRemove && p.Channel != ChannelOptional && p.Channel != ChannelDefinitions
+	switch p.Channel {
+	case ChannelOptional, ChannelDefinitions, ChannelPrograms:
+		return false
+	}
+	return p.Action != ActionRemove
 }
 
 // ScanReport is the result of a package scan, sent to POST /api/agent/scan
@@ -301,6 +324,9 @@ type ScanReport struct {
 	// Notes are things the admin should know about how this host gets its
 	// updates (Windows: WSUS, Group Policy deferrals, MDM).
 	Notes []string `json:"notes,omitempty"`
+	// ProgramNotes say what is wrong with the updates of other programs on
+	// Windows (ChannelPrograms): winget is missing, for example.
+	ProgramNotes []string `json:"program_notes,omitempty"`
 }
 
 // Counts returns pending and security update counts: removals, optional
@@ -329,6 +355,16 @@ func (r *ScanReport) Optional() (n int) {
 	return
 }
 
+// Programs counts other programs with an update.
+func (r *ScanReport) Programs() (n int) {
+	for _, p := range r.Packages {
+		if p.Channel == ChannelPrograms {
+			n++
+		}
+	}
+	return
+}
+
 // JobProgress is a running job's output so far, sent every few seconds so
 // the dashboard can show it live. Output is the tail of the output.
 type JobProgress struct {
@@ -344,6 +380,8 @@ const (
 	ParamScope       = "scope"        // patch: security or all
 	ParamTransaction = "transaction"  // patch: JSON []PackageUpdate of an approval (milestone 5)
 	ParamAcceptNewer = "accept_newer" // patch: "1" lets approved packages install at newer versions
+	ParamExtras      = "extras"       // patch: kinds of optional updates to install with the scope, "driver,other"
+	ParamPrograms    = "programs"     // patch: JSON []string of the programs (winget IDs) to update as well, or alone with scope "programs"
 	ParamRunID       = "run"          // informational: the patch run that queued the job
 	ParamMode        = "mode"         // reboot: if-required or now
 	RebootIfRequired = "if-required"

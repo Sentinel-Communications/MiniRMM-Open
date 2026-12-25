@@ -12,8 +12,11 @@
     <label>Memory and load must stay over for, minutes <input type="number" name="sustain_min" min="0" max="240" value="{{.C.SustainMin}}" required></label>
     <label class="check"><input type="checkbox" name="services" {{if .C.Services}}checked{{end}}> Alert on failed services (after 5 minutes)</label>
     <label class="check"><input type="checkbox" name="smart" {{if .C.SMART}}checked{{end}}> Alert on failing disks (SMART)</label>
+    <label class="check"><input type="checkbox" name="antivirus" {{if .C.Antivirus}}checked{{end}}> Windows: alert when no antivirus is on, its definitions are over a week old, or Microsoft Defender found something it couldn't remove</label>
+    <label class="check"><input type="checkbox" name="suspended" {{if .C.Suspended}}checked{{end}}> Windows: alert when BitLocker is suspended for a day</label>
+    <label class="check"><input type="checkbox" name="encryption" {{if .C.Encryption}}checked{{end}}> Windows: alert when the Windows drive isn't encrypted with BitLocker</label>
     <button type="submit">Save</button>
   </form>
-  <p class="muted small">Every disk counts, not only the system disk. Containers see the host's load, so load is not checked in them; Windows has no load average. Hosts on agents before 0.16 are checked for their main disk and memory only. Each host can ignore failed services by name (its Agent and network tab).</p>
+  <p class="muted small">Every disk counts, not only the system disk. Containers see the host's load, so load is not checked in them; Windows has no load average. Hosts on agents before 0.16 are checked for their main disk and memory only. Each host can ignore failed services by name, and <code>antivirus</code> or <code>bitlocker</code> (its Agent and network tab).</p>
 </section>
 {{end}}

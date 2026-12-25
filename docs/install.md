@@ -145,12 +145,23 @@ curl.exe -fsSk --pinnedpubkey "sha256//PIN" -o "$env:ProgramFiles\minirmm-instal
 - **What gets installed:**
   - **Scope `security`:** the security channel.
   - **Scope `all`:** security and update.
-  - **Optional updates** (drivers, previews, feature updates): only with **Patch all + optional updates** on the host page, or **Approve all + optional** on the approvals page. Patch policies never include them on their own.
+  - **Optional updates** (drivers, previews, new versions of Windows): with **Patch all + optional updates** on the host page, or **Approve all + optional** on the approvals page. In patch runs only the kinds you tick on the policy's page, under **Also on Windows** (agents 0.22 and later, which tell the kinds apart).
   - **Never:** Defender definitions, which Windows installs itself. They are listed, but never approved or installed by MiniRMM, and their frequent changes don't make an approval "changed".
 - **Exact updates only:** the agent searches again, checks the patch limits, then downloads and installs exactly those update IDs, and accepts their license terms.
   - An approval names each update's revision. If Microsoft re-releases an update, the run stops with "needs re-approval" and installs nothing.
 - **Restarts:** the agent never restarts Windows during a patch job. The output says when Windows needs a restart, and the host shows "reboot required". Restart with a reboot job, or let a patch run do it.
 - **Longer timeouts on Windows:** patch jobs get 4 hours (a cumulative update can be 4.8 GB); after a restart, the agent and server wait 45 minutes for the host to come back.
+
+**Other programs** (agents 0.22 and later): programs that Windows Update doesn't know, such as 7-Zip or VLC, are updated with winget, Microsoft's package manager.
+- **Which ones:** programs that winget knows and that are installed for all users. Those of a single user, apps from the Store, and programs whose publisher only wants them updated by name aren't found.
+- **Where:** Windows 10, 11 and Server 2025 come with winget. Elsewhere the host page says that it is missing. Microsoft doesn't support winget for SYSTEM, the account the agent runs as. It works, but a new version of winget could change that.
+- **By hand:** tick them on the host page and click **Update ticked programs**, or choose **Update programs** for many hosts at once. The job fails if one of them can't be updated.
+- **In patch runs:** tick **Other programs, with winget** on the policy's page, under **Also on Windows**. The list of programs to leave alone starts with browsers and others that keep themselves up to date. Here a program that can't be updated doesn't fail the host; the run names it and the reason.
+- **Approvals:** the approval of a program also holds for versions newer than the one you saw, because the publisher often removes the old installer.
+- **What an installer may do:** close its program if that is open. One that hangs is never stopped: after 30 minutes the job leaves it running and updates no further program.
+- **Not counted** as pending updates. The list is about a day old at most, and new after every scan you start.
+- **Connections:** winget gets its list from Microsoft (about 5 MB, older versions of winget about 25 MB) and each installer from its publisher, and compares the installer with the checksum in the list.
+- **To refuse this on a host:** set `program_updates: false` in its `agent.yaml` and restart the agent. Then it doesn't look for them either.
 
 **Windows Update control:** when the agent starts, it sets Windows Update to **download, don't install**, so Windows never installs updates or restarts on its own:
 - **What it changes:** the local policy values `NoAutoUpdate=0`, `AUOptions=3` and `NoAutoRebootWithLoggedOnUsers=1` under `HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU`.
@@ -174,7 +185,7 @@ curl.exe -fsSk --pinnedpubkey "sha256//PIN" -o "$env:ProgramFiles\minirmm-instal
 - **Channels:**
   - **security:** security and critical updates, which include the monthly cumulative update;
   - **update:** other Microsoft updates, such as .NET or servicing stack updates;
-  - **optional:** drivers, preview updates and feature updates;
+  - **optional:** drivers, preview updates and feature updates (new versions of Windows);
   - **definitions:** Defender's virus definitions.
 - **Pending** counts security and update. Optional updates are counted apart, and definitions are only listed, because Windows installs them itself.
 - **Hidden updates** (hidden in Windows Update) show as **Held back**.
@@ -197,6 +208,7 @@ curl.exe -fsSk --pinnedpubkey "sha256//PIN" -o "$env:ProgramFiles\minirmm-instal
 **Remove:** `& "C:\Program Files\MiniRMM\minirmm-agent.exe" service uninstall`. Then delete `C:\Program Files\MiniRMM` and `C:\ProgramData\MiniRMM`, and revoke the host in the dashboard.
 
 **What the host shows:**
+- **Defender, other antivirus programs and BitLocker:** on the **Health** tab, see [Host health](#host-health).
 - **OS:** the Windows edition and version, for example "Windows 11 Pro 24H2". Windows 11 still calls itself "Windows 10" in the registry, and the agent corrects that.
 - **Build:** shown in place of the kernel, with the update revision (`10.0.26100.2605`). It goes up with each cumulative update.
 - **Load:** Windows has no load average, so the column shows a dash.
@@ -343,6 +355,15 @@ A policy sets:
   - `auto`: everything in the policy's scope (all, or security only) installs.
 - **Batch size** (hosts patched at once), **failure threshold** (after that many failed hosts, no more start; the run ends as `stopped`), **reboot** after patching (if required, always, never).
 - **Accept newer versions**: see below.
+- **Also on Windows**: which optional updates (drivers, previews, new versions of Windows) and whether other programs are installed too, all off at first. In `auto` they install whatever the scope; in the other modes they wait for an approval. See [Windows hosts](#windows-hosts-alpha).
+
+**Patch order:** hosts that others need, such as the DNS server or the database, can go first or last. Every host has a place from 1 (first) to 9 (last), normally 5. Set it on the host's **Agent and network** tab, or for many at once on **Hosts**; the policy's page shows the resulting order.
+
+- Hosts with different places are never patched or restarted at the same time. A run goes on to the next place when nobody in the current one is being worked on.
+- A host that is off, locked or busy doesn't hold up the others. If it can start later within the window, it is next.
+- A failed host doesn't hold them up either, until the failure threshold stops the run.
+- The rolling node update follows the order too. The node with the MiniRMM server stays last.
+- A run keeps the order it was started with.
 
 **Updates › Approvals** lists the hosts in `approve` and `auto-security` groups whose updates need a decision, with the packages. **Approve all**, **Approve security** and **Reject** record the exact transaction the host's latest scan simulated (names, architectures, versions, new packages). At the window the agent installs only that:
 
@@ -521,10 +542,33 @@ Set up under **Settings › Alerts** (`/settings/alerts`), then press **Send tes
 - **Quiet hours:** alerts that are not urgent are held and sent when quiet hours end. Urgent ones (failed patch, run stopped at its threshold, failed agent update, failed release upgrade) always go out at once.
 - **Grouping:** the first alert goes out at once. Repeats of the same alert for the same host within the window (default 60 minutes) are sent as one message with a count when the window ends.
 - **Many at once:** when more than 10 alerts of one kind are due on a channel at the same time, say because a site is down, they come as one message. After 10 separate messages of one kind, the rest is collected and comes as one message at the end of the hour, those of high priority every 5 minutes. Urgent alerts and JSON webhooks don't wait. The **Alerts** page shows every one.
+- **Fewer alerts:** those about a host's or device's state can wait during [maintenance](#maintenance-times), or while [something in front of it](#one-alert-instead-of-many) is down.
 - **Offline:** a host is reported offline after 3 missed check-ins and again when it is back. Nothing is sent while it has an open reboot, agent-update or release-upgrade job, or during the first 3 check-in intervals after the server starts. If it comes back before a held offline alert was sent, neither message goes out.
 - **Weekly report:** by email, on the day and hour you pick (default Monday 08:00).
 - The **Dashboard URL** sets the links in messages, if the default (the first DNS name or IP and the admin port) is not what you open in a browser.
+- **MiniRMM's own backup:** an alert when one fails, or when none has worked for the usual time plus 6 hours, and an all-clear. Set how often it runs under **Settings › Alerts** (default: every day; 0 turns the check off). It needs a backup key in `server.yaml` ([Backups](#backups)). If the server itself is gone, it can't tell you.
+- **Not sent anywhere:** the settings page lists the alert types that no rule sends to a channel. Rules with chosen types don't pick up new ones by themselves.
 - Alert history is kept for 90 days ([how long everything is kept](#what-is-kept-and-how-long)).
+
+### Maintenance times
+
+While you work on something, its alerts can wait: **Maintenance** on the page of a host or device starts a time without them, for 1 to 24 hours. Under **Alerts › Maintenance** you can plan one, once or every week, for everything or for chosen groups, hosts and devices. **End now** ends it early.
+
+- **What waits:** offline, host health, device down, limits, restarts and UPS. What is still wrong when the time is over is reported then; what was solved meanwhile isn't.
+- **What always comes:** consoles, scripts, changes of admins and settings, certificates, failed patches and updates, vulnerabilities, and MiniRMM's own backup. So nobody can hide what they do on a host with a maintenance time.
+- It also covers what is behind the chosen things (next section): the guests of a Proxmox node, for example.
+- It only holds back alerts. Checks go on, and patch runs aren't affected.
+
+### One alert instead of many
+
+When a switch goes down, you want one alert for the switch, not one for each host behind it. Say so on the switch's page: **Edit › What is behind it**, either everything or chosen groups, hosts and devices. Proxmox guests are behind their node by themselves.
+
+- The alert about the switch names what is behind it. The others wait, and **Alerts › Maintenance** shows why.
+- If it isn't clear yet whether the switch is down, MiniRMM checks it at once, and the other alerts wait for that, 5 minutes at most.
+- Once the switch is back, the rest has 10 minutes to come back too. What is still missing then is reported.
+- What still answered several minutes after the switch went silent doesn't depend on it, and gets its own alert. So a dead management port hides nothing.
+- An alert only waits if everyone who would get it also gets the one about the switch.
+- Only one device can have everything behind it: your router, for example.
 
 ## Monitoring devices (ping and SNMP)
 
@@ -547,6 +591,8 @@ Until then, devices checked only by ping show **unknown** with the reason, and n
   - **Something else:** ports, plus your own OIDs. Every kind can have up to 20 of those, with a unit, a factor and a limit.
 - **SNMP version:** use version 3 with authentication and encryption where the device has it. Version 2c sends its community unencrypted: make it read-only, and let the device accept only the server's address. Communities and passwords are stored encrypted with `secret.key` and never shown again.
 - **Ports:** after the first check, tick the ports that should always be up on the device's page. Only those raise an alert, and only their traffic is kept for graphs.
+
+**What is behind it:** if other things can only be reached through the device, tick them there. Then you get one alert when it goes down, not one for each of them ([One alert instead of many](#one-alert-instead-of-many)).
 
 **When a device counts as down:** when neither ping nor SNMP answers for 3 checks in a row (changeable). If ping answers but SNMP doesn't, that is a problem, not an outage.
 
@@ -649,6 +695,17 @@ Then open the host's page, type a fresh authenticator code and click **Open cons
 Agents 0.16 and later report every disk, the number of CPUs, failed services and, on physical Linux machines with `smartctl` (package `smartmontools`; Proxmox VE has it), disk health every 6 hours. Older agents are checked for their main disk and memory only.
 
 In **Settings › Host health** set the limits (defaults: disks 90% full, memory 95% and load 2.0 per CPU for 15 minutes, failed services after 5 minutes, failing disks at once). Load is not checked in containers, which see their host's load, or on Windows. Add **Host limit crossed** to an alert rule; the all-clear comes with it. The host page's **Health** tab has the graphs (30 days). To ignore a failed service on one host, list it on that host's **Agent and network** tab.
+
+**Windows** (agents 0.22 and later): the **Health** tab also shows Microsoft Defender, other antivirus programs and the encryption of the drives. It is read about once an hour, every 10 minutes while something is wrong. Recovery keys are never read. There is an alert when
+
+- no antivirus program has been on for 15 minutes, or Defender doesn't check files as they are used;
+- the virus definitions are more than a week old;
+- Defender found something it couldn't remove;
+- BitLocker has been suspended for a day: the drive is encrypted, but its key is open to anyone who has the disk;
+- the antivirus couldn't be checked for a day;
+- the Windows drive isn't encrypted. This one is off at first.
+
+Windows Server doesn't know which other antivirus programs are installed. If you use one there and have turned Defender off, MiniRMM reports that no antivirus is on: add `antivirus` to what that host ignores (**Agent and network** tab). `bitlocker` works the same way.
 
 ## Inventory
 
@@ -788,6 +845,8 @@ Every host keeps its last 10 jobs, however old they are, and every group its las
 - a consistent copy of the database (`VACUUM INTO`, safe while the server runs);
 - `pki/` (including the CA keys);
 - `secret.key`.
+
+When a backup fails or doesn't run, there is an [alert](#alerts).
 
 The backup is a `.tar.gz` encrypted with [age](https://age-encryption.org) to a public key whose secret half is **not** on the server. A stolen backup, or a stolen copy of the server, can't be read without it.
 

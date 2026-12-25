@@ -8,6 +8,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -59,6 +60,8 @@ type deviceRow struct {
 	Summary  string
 	Problems []problem
 	Uptime   string // last 24 hours
+	// Maintenance is the maintenance time it is in.
+	Maintenance string
 }
 
 func newDeviceRow(d *store.Device) deviceRow {
@@ -157,10 +160,16 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 		s.pageError(w, r, err)
 		return
 	}
+	open, err := s.openNow(ctx, time.Now(), nil)
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
 	d := devicesData{page: s.basePage(r, "devices")}
 	d.Flash = r.URL.Query().Get("flash")
 	for _, x := range list {
 		row := newDeviceRow(x)
+		row.Maintenance = open.tag(thing{Device: true, ID: x.ID})
 		if v, ok := up[x.ID]; ok {
 			row.Uptime = fmtUptime(v)
 		}
@@ -202,6 +211,9 @@ type deviceData struct {
 
 	Since      time.Duration // in this status
 	RunningFor string
+	Notices    []hostNotice
+	Through    string // what it is behind
+	Within     string // what is behind it
 }
 
 type portRow struct {
@@ -248,6 +260,16 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 	ctx, now := r.Context(), time.Now()
 	d := deviceData{page: s.basePage(r, "devices"), deviceRow: newDeviceRow(dev)}
 	d.Flash = r.URL.Query().Get("flash")
+	look, err := s.look(ctx, now)
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	t := thing{Device: true, ID: dev.ID}
+	d.Through, d.Within = look.l.through(t), namesText(look.l.within(t))
+	if dev.Enabled {
+		d.Notices = look.notices(t, d.St.Held)
+	}
 	rng := deviceRanges[0]
 	for _, x := range deviceRanges {
 		d.Ranges = append(d.Ranges, option{x.id, x.name})
@@ -459,11 +481,21 @@ type deviceFormData struct {
 	PrivProtos []string
 	OIDs       []store.CustomOID // with empty rows to fill in
 	Ops        []string
+	Behind     scopeForm
 }
 
 const maxOIDs = 20
 
 func (s *Server) deviceForm(w http.ResponseWriter, r *http.Request, code int, d *store.Device, isNew bool, errMsg string) {
+	var c store.Scope
+	if d.Config.Behind != nil {
+		c = *d.Config.Behind
+	}
+	behind, err := s.scopeForm(r.Context(), c, true, d.ID, "Everything else (for what the whole network hangs on)")
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
 	if d.Kind == monitor.KindWeb {
 		p := s.basePage(r, "devices")
 		p.Error = errMsg
@@ -472,10 +504,11 @@ func (s *Server) deviceForm(w http.ResponseWriter, r *http.Request, code int, d 
 			D         *store.Device
 			New       bool
 			Intervals []option
-		}{p, d, isNew, webIntervals})
+			Behind    scopeForm
+		}{p, d, isNew, webIntervals, behind})
 		return
 	}
-	f := deviceFormData{page: s.basePage(r, "devices"), D: d, New: isNew, Kinds: deviceKinds, Intervals: deviceIntervals,
+	f := deviceFormData{page: s.basePage(r, "devices"), D: d, New: isNew, Kinds: deviceKinds, Intervals: deviceIntervals, Behind: behind,
 		AuthProtos: []string{"SHA", "SHA224", "SHA256", "SHA384", "SHA512", "MD5"},
 		PrivProtos: []string{"AES", "AES192", "AES256", "AES192C", "AES256C", "DES"},
 		Ops:        []string{">", "<", "=", "!="}}
@@ -664,7 +697,7 @@ func webFromForm(r *http.Request, d *store.Device) error {
 	v := func(k string) string { return strings.TrimSpace(r.PostFormValue(k)) }
 	num := func(k string) int { n, err := strconv.Atoi(v(k)); return map[bool]int{true: n, false: -1}[err == nil] }
 	d.Kind, d.Name, d.Enabled = monitor.KindWeb, v("name"), v("enabled") == "1"
-	d.Config = store.DeviceConfig{IntervalSec: num("interval"), DownAfter: num("down_after"), URL: v("url"), Text: v("text"),
+	d.Config = store.DeviceConfig{Behind: d.Config.Behind, IntervalSec: num("interval"), DownAfter: num("down_after"), URL: v("url"), Text: v("text"),
 		CertDays: num("cert_days"), AnyCert: v("any_cert") == "1"}
 	c := &d.Config
 	if v("status") != "" {
@@ -704,7 +737,12 @@ func (s *Server) handleSaveDevice(w http.ResponseWriter, r *http.Request) {
 	if d.Kind == monitor.KindWeb || isNew && r.PostFormValue("kind") == monitor.KindWeb {
 		read = webFromForm
 	}
-	if err := read(r, d); err != nil {
+	was := d.Config.Behind
+	err := read(r, d)
+	if behindErr := s.behindFromForm(r, d); err == nil {
+		err = behindErr
+	}
+	if err != nil {
 		s.deviceForm(w, r, http.StatusBadRequest, d, isNew, err.Error())
 		return
 	}
@@ -712,16 +750,76 @@ func (s *Server) handleSaveDevice(w http.ResponseWriter, r *http.Request) {
 		s.pageError(w, r, err)
 		return
 	}
+	s.layout.Store(nil)
+	detail := fmt.Sprintf("name=%s address=%s kind=%s ping=%t snmp=%t", d.Name, d.Address, d.Kind, d.Config.Ping, d.Config.SNMP)
+	if !reflect.DeepEqual(was, d.Config.Behind) {
+		detail += fmt.Sprintf(" behind=%q", s.behindText(ctx, d))
+	}
 	action := "device.edit"
 	if isNew {
 		action = "device.add"
 	}
-	_ = s.st.Audit(ctx, sessionFrom(r).Username, action, d.ID, fmt.Sprintf("name=%s address=%s kind=%s ping=%t snmp=%t", d.Name, d.Address, d.Kind, d.Config.Ping, d.Config.SNMP), remoteIP(r))
+	_ = s.st.Audit(ctx, sessionFrom(r).Username, action, d.ID, detail, remoteIP(r))
 	if !d.Enabled {
 		redirectFlash(w, r, "/devices/"+d.ID, "Saved. Checks are paused.")
 		return
 	}
 	redirectFlash(w, r, "/devices/"+d.ID, "Saved. "+s.checkNow(ctx, d.ID))
+}
+
+// behindFromForm reads what is behind a device. Older forms don't have it.
+func (s *Server) behindFromForm(r *http.Request, d *store.Device) error {
+	if !r.PostForm.Has("scope") {
+		return nil
+	}
+	c, err := s.scopeFromForm(r)
+	c.Devices = slices.DeleteFunc(c.Devices, func(id string) bool { return id == d.ID })
+	d.Config.Behind = nil
+	if !c.Empty() {
+		d.Config.Behind = &c
+	}
+	if err != nil {
+		return err
+	}
+	all, err := s.st.ListDevices(r.Context())
+	if err != nil {
+		return err
+	}
+	others := map[string]*store.Device{}
+	for _, x := range all {
+		if x.ID != d.ID {
+			others[x.ID] = x
+			if c.All && x.Config.Behind != nil && x.Config.Behind.All {
+				return errForm{"Everything is behind " + x.Name + " already, and only one device can have that. Tick what is behind this one."}
+			}
+		}
+	}
+	// Nothing can be behind itself, by whatever way.
+	seen := map[string]bool{}
+	for todo := c.Devices; len(todo) > 0; todo = todo[1:] {
+		x := others[todo[0]]
+		if x == nil || seen[x.ID] || x.Config.Behind == nil {
+			continue
+		}
+		seen[x.ID] = true
+		if slices.Contains(x.Config.Behind.Devices, d.ID) {
+			return errForm{"That would be a circle: this device is behind " + x.Name + "."}
+		}
+		todo = append(todo, x.Config.Behind.Devices...)
+	}
+	return nil
+}
+
+func (s *Server) behindText(ctx context.Context, d *store.Device) string {
+	groups, err := s.st.ListGroups(ctx)
+	if err != nil || d.Config.Behind == nil {
+		return "nothing"
+	}
+	l, err := s.newLayout(ctx, nil)
+	if err != nil {
+		return ""
+	}
+	return scopeText(*d.Config.Behind, groups, l)
 }
 
 // checkNow checks a device and says how it went.
@@ -807,6 +905,7 @@ func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 	if d == nil {
 		return
 	}
+	defer s.layout.Store(nil)
 	st := loadState(d)
 	ids := []int64{st.DownAlert}
 	for _, p := range st.Problems {
