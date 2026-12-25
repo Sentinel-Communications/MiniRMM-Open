@@ -10,10 +10,14 @@ import "time"
 // PVEFacts is what a Proxmox node agent reports.
 type PVEFacts struct {
 	CollectedAt time.Time `json:"collected_at"`
-	Node        string    `json:"node"`         // this node's name in the cluster
-	Version     string    `json:"version"`      // pve-manager version, e.g. 8.3.2
-	CPUModel    string    `json:"cpu_model"`    // /proc/cpuinfo model name
-	Cluster     string    `json:"cluster"`      // "" for a standalone node
+	Node        string    `json:"node"`      // this node's name in the cluster
+	Version     string    `json:"version"`   // pve-manager version, e.g. 8.3.2
+	CPUModel    string    `json:"cpu_model"` // /proc/cpuinfo model name
+	Cluster     string    `json:"cluster"`   // "" for a standalone node
+	// ClusterID tells clusters apart whatever they are called: the SHA-256
+	// fingerprint of the root certificate that every node of a cluster
+	// shares. A standalone node has its own. "": unknown.
+	ClusterID   string    `json:"cluster_id,omitempty"`
 	Quorum      PVEQuorum `json:"quorum"`       // from pvecm status
 	Nodes       []PVENode `json:"nodes"`        // every node in the cluster
 	Guests      []PVEVM   `json:"guests"`       // every guest in the cluster

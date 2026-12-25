@@ -56,14 +56,20 @@ if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
 }
 if ($Token -eq '') { Die '-Token is required (or set MINIRMM_ENROLL_TOKEN)' }
 if (-not $BaseUrl.StartsWith('https://')) { Die '-BaseUrl must be https' }
-switch ($env:PROCESSOR_ARCHITECTURE) {
+# A 32-bit PowerShell on 64-bit Windows says x86 in PROCESSOR_ARCHITECTURE,
+# and what the machine really is in PROCESSOR_ARCHITEW6432.
+$arch = $env:PROCESSOR_ARCHITEW6432
+if (-not $arch) { $arch = $env:PROCESSOR_ARCHITECTURE }
+$Platform = 'windows/amd64'
+switch ($arch) {
     'AMD64' { }
     'ARM64' { Write-Host 'ARM64 Windows: installing the x64 agent, which Windows runs under emulation' }
-    default { Die "unsupported architecture $($env:PROCESSOR_ARCHITECTURE)" }
+    'x86' { $Platform = 'windows/386' }
+    default { Die "unsupported architecture $arch" }
 }
 $curl = Join-Path ([Environment]::SystemDirectory) 'curl.exe'
 if (-not (Test-Path $curl)) { Die "curl.exe not found ($curl); it ships with Windows 10 1803 and later" }
-$Name = 'minirmm-agent-windows-amd64.exe'
+$Name = "minirmm-agent-$($Platform.Replace('/', '-')).exe"
 
 $Tmp = Join-Path $Programs ('minirmm-install-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $Tmp | Out-Null
@@ -77,6 +83,9 @@ function Fetch($file) {
         & $curl -fsSk --proto '=https' --pinnedpubkey $Pin -o $dest $url
     } else {
         & $curl -fsS --proto '=https' -o $dest $url
+    }
+    if ($LASTEXITCODE -eq 22 -and $file -eq 'minirmm-agent-windows-386.exe') {
+        Die "the server doesn't offer the agent for 32-bit Windows. If it was upgraded from the dashboard, run its release's install-server.sh once more on the server, with --force"
     }
     if ($LASTEXITCODE -ne 0) { Die "could not download $file (curl exit $LASTEXITCODE)" }
     return $dest
@@ -203,7 +212,7 @@ if ($ReleasePub -eq '') {
     $m = [Text.Encoding]::UTF8.GetString($manBytes) | ConvertFrom-Json
     if ($m.sha256 -ne $got) { Die "$Name does not match its signed manifest" }
     if ([int64]$m.size -ne (Get-Item $exe).Length) { Die "$Name size does not match its signed manifest" }
-    if ($m.platform -ne 'windows/amd64') { Die "the signed manifest is for $($m.platform), not windows/amd64" }
+    if ($m.platform -ne $Platform) { Die "the signed manifest is for $($m.platform), not $Platform" }
     Write-Host "Release signature OK ($($m.version))"
 }
 Write-Host "Agent: $(& $exe version)"

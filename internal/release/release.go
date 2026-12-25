@@ -94,7 +94,7 @@ type Manifest struct {
 }
 
 // Platforms MiniRMM builds agents for.
-var Platforms = []string{"linux/amd64", "linux/arm64", "windows/amd64"}
+var Platforms = []string{"linux/amd64", "linux/arm64", "windows/amd64", "windows/386"}
 
 // BinaryName is the agent's file name for a platform, as make dist and
 // GitHub releases name it: minirmm-agent-linux-amd64,

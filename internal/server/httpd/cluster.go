@@ -34,6 +34,7 @@ type clusterGuestRow struct {
 	Local    int64
 	Server   bool
 	Host     *store.Agent
+	UsedBy   string // the standalone machine whose guest has this number, too
 }
 
 func (s *Server) handleCluster(w http.ResponseWriter, r *http.Request) {
@@ -54,7 +55,7 @@ func (s *Server) handleCluster(w http.ResponseWriter, r *http.Request) {
 	for _, a := range agents {
 		byID[a.ID] = a
 		if a.Role == api.RolePVENode && !a.Revoked() {
-			if v.isStandalone(a.ID) {
+			if v.apart(a.ID) {
 				continue
 			}
 			nodeAgents = append(nodeAgents, a)
@@ -85,12 +86,10 @@ func (s *Server) handleCluster(w http.ResponseWriter, r *http.Request) {
 	if f != nil {
 		topo, guided = pveroll.Topology(f), pveroll.Guided(f, nodeOptions(pol))
 		cpuRisk := map[string]string{} // node → CPURisk for guests there
-		for _, n := range f.Nodes {
-			cpuRisk[n.Name] = pveroll.CPURisk(v.Cluster.CPUs, n.Name, pveroll.MigrationTargets(f, n.Name))
-		}
-		for _, n := range f.Nodes {
-			row := clusterNodeRow{Name: n.Name, N: n, F: v.ByNode[n.Name], Server: n.Name == v.ServerNode}
+		addNode := func(n api.PVENode, nf *store.NodeFacts) {
+			row := clusterNodeRow{Name: n.Name, N: n, F: nf, Server: n.Name == v.ServerNode}
 			if row.F != nil {
+				row.Server = row.F.AgentID == v.serverAgent
 				row.Agent = byID[row.F.AgentID]
 				if row.Agent != nil {
 					row.Online = time.Since(row.Agent.LastSeen) < s.cfg.OfflineAfter()
@@ -103,17 +102,43 @@ func (s *Server) handleCluster(w http.ResponseWriter, r *http.Request) {
 			}
 			nodes = append(nodes, row)
 		}
-		for _, g := range f.Guests {
+		addGuest := func(g api.PVEVM, usedBy string) {
 			if g.Template {
-				continue
+				return
 			}
-			row := clusterGuestRow{G: g, Blockers: pveroll.Blockers(g, cpuRisk[g.Node]), Server: g.VMID == v.Cluster.ServerVMID, Host: byVMID[g.VMID]}
+			row := clusterGuestRow{G: g, Blockers: pveroll.Blockers(g, cpuRisk[g.Node]), UsedBy: usedBy,
+				Server: g.VMID == v.Cluster.ServerVMID && g.Node == v.ServerNode}
+			// With an API token, hosts may be mapped in another cluster.
+			if h := byVMID[g.VMID]; h != nil && usedBy == "" && (h.PVENode == g.Node || f.Cluster != "" && listsNode(f, h.PVENode)) {
+				row.Host = h
+			}
 			for _, d := range g.LocalDisks {
 				row.Local += d.Size
 			}
 			guests = append(guests, row)
 		}
-		sort.Slice(guests, func(i, j int) bool { return guests[i].G.VMID < guests[j].G.VMID })
+		if f.Cluster == "" { // every machine on its own
+			if len(v.Nodes) > 1 {
+				topo = fmt.Sprintf("%d standalone machines", len(v.Nodes))
+			}
+			for _, nf := range v.Nodes {
+				for _, n := range nf.Facts.Nodes {
+					addNode(n, nf)
+				}
+			}
+			for _, g := range v.left {
+				addGuest(g.PVEVM, g.usedBy)
+			}
+		} else {
+			for _, n := range f.Nodes {
+				cpuRisk[n.Name] = pveroll.CPURisk(v.Cluster.CPUs, n.Name, pveroll.MigrationTargets(f, n.Name))
+				addNode(n, v.ByNode[n.Name])
+			}
+		}
+		for _, g := range f.Guests {
+			addGuest(g, "")
+		}
+		sort.SliceStable(guests, func(i, j int) bool { return guests[i].G.VMID < guests[j].G.VMID })
 	}
 	pg := s.basePage(r, "cluster")
 	pg.Flash = r.URL.Query().Get("flash")
@@ -132,7 +157,8 @@ func (s *Server) handleCluster(w http.ResponseWriter, r *http.Request) {
 		// Agents that say they are Proxmox nodes, not yet confirmed.
 		Unconfirmed []*store.Agent
 		Reported    map[string]string // agent ID → node name it reports
-	}{pg, f, topo, guided, nodes, guests, nodeAgents, nodeGroup, pol, active, v.ServerNode, unconfirmed, s.reportedNodes(ctx, unconfirmed)})
+		Others      []*pveCluster
+	}{pg, f, topo, guided, nodes, guests, nodeAgents, nodeGroup, pol, active, v.ServerNode, unconfirmed, s.reportedNodes(ctx, unconfirmed), v.Others})
 }
 
 // reportedNodes is the node name each unconfirmed agent reports.
@@ -160,7 +186,15 @@ func (s *Server) handleConfirmNode(w http.ResponseWriter, r *http.Request) {
 	node, _ := s.st.ReportedNode(ctx, id)
 	s.log.Info("node agent confirmed", "agent", id, "node", node, "by", user)
 	_ = s.st.Audit(ctx, user, "node.confirm", id, "node="+node, remoteIP(r))
-	redirectFlash(w, r, "/cluster", "Node agent confirmed. Its facts are used from now on.")
+	msg := "Node agent confirmed. Its facts are used from now on."
+	if v, err := s.clusterView(ctx); err == nil {
+		if c := v.otherCluster(id); c != nil {
+			msg = fmt.Sprintf("Node agent confirmed. It is in %s; MiniRMM works with one cluster, %s, and only watches this node.", c.Label, v.Latest.Cluster)
+		} else if v.isStandalone(id) {
+			msg = fmt.Sprintf("Node agent confirmed. It is not in the cluster %s, so MiniRMM only watches it.", v.Latest.Cluster)
+		}
+	}
+	redirectFlash(w, r, "/cluster", msg)
 }
 
 // handleClusterRefresh: POST /cluster/refresh queues a precheck (fresh
@@ -180,7 +214,7 @@ func (s *Server) handleClusterRefresh(w http.ResponseWriter, r *http.Request) {
 	user := sessionFrom(r).Username
 	n := 0
 	for _, a := range agents {
-		if a.Role != api.RolePVENode || a.Revoked() || v.isStandalone(a.ID) {
+		if a.Role != api.RolePVENode || a.Revoked() || v.apart(a.ID) {
 			continue
 		}
 		if _, err := s.st.QueueOnly(ctx, a.ID, jobs.TypePVEPrecheck, map[string]string{api.ParamScope: "full"}, user); errors.Is(err, store.ErrExists) {

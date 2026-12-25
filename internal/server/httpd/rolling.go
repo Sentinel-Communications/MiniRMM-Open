@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -98,83 +100,8 @@ func (s *Server) SetServerMACs(m []string) {
 	s.macs = m
 }
 
-// splitNodes sets standalone Proxmox machines apart from the cluster: they
-// have their own guests, quorum and updates. Without any cluster there is
-// nothing to set them apart from. A machine the cluster counts as a member
-// stays, whatever it says itself.
-func splitNodes(nf []*store.NodeFacts) (cluster, standalone []*store.NodeFacts) {
-	member := map[string]bool{}
-	clustered := false
-	for _, n := range nf {
-		if n.Cluster != "" {
-			clustered = true
-			for _, m := range n.Facts.Nodes {
-				member[m.Name] = true
-			}
-		}
-	}
-	for _, n := range nf {
-		if clustered && n.Cluster == "" && !member[n.Node] {
-			standalone = append(standalone, n)
-		} else {
-			cluster = append(cluster, n)
-		}
-	}
-	return cluster, standalone
-}
-
-// clusterView is what the server knows about the cluster from its node
-// agents.
-type clusterView struct {
-	Nodes      []*store.NodeFacts // one per node agent of the cluster, by node name
-	Standalone []*store.NodeFacts // Proxmox machines outside it
-	ByNode     map[string]*store.NodeFacts
-	Latest     *api.PVEFacts // the freshest facts
-	Cluster    pveroll.Cluster
-	ServerNode string
-}
-
-func (s *Server) clusterView(ctx context.Context) (*clusterView, error) {
-	nf, err := s.st.ListNodeFacts(ctx)
-	if err != nil {
-		return nil, err
-	}
-	nf, alone := splitNodes(nf)
-	v := &clusterView{Nodes: nf, Standalone: alone, ByNode: map[string]*store.NodeFacts{},
-		Cluster: pveroll.Cluster{Versions: map[string]string{}, CPUs: map[string]string{}, Agents: map[string]bool{}, Members: map[string]bool{}}}
-	for _, n := range nf {
-		if n.Cluster != "" {
-			for _, m := range n.Facts.Nodes {
-				v.Cluster.Members[m.Name] = true
-			}
-		}
-		v.ByNode[n.Node] = n
-		v.Cluster.Versions[n.Node] = n.Facts.Version
-		v.Cluster.CPUs[n.Node] = n.Facts.CPUModel
-		v.Cluster.Agents[n.Node] = true
-		if v.Latest == nil || n.Facts.CollectedAt.After(v.Latest.CollectedAt) {
-			v.Latest = n.Facts
-		}
-	}
-	if v.Latest != nil {
-		v.Cluster.ServerVMID, v.ServerNode = pveroll.ServerGuest(v.Latest, s.serverMACs())
-	}
-	return v, nil
-}
-
-// isStandalone reports whether an agent is on a Proxmox machine outside the
-// cluster.
-func (v *clusterView) isStandalone(agentID string) bool {
-	for _, n := range v.Standalone {
-		if n.AgentID == agentID {
-			return true
-		}
-	}
-	return false
-}
-
-// startRolling creates a rolling run over every node agent of the cluster. refusal is a
-// reason for the admin.
+// startRolling creates a rolling run over every node agent of the cluster,
+// or over every standalone machine. refusal is a reason for the admin.
 func (s *Server) startRolling(ctx context.Context, g store.Group, p store.Policy, trigger, by string, start time.Time) (*store.Run, string, error) {
 	if r, err := s.st.ActiveRolling(ctx); err != nil {
 		return nil, "", err
@@ -185,33 +112,20 @@ func (s *Server) startRolling(ctx context.Context, g store.Group, p store.Policy
 	if err != nil {
 		return nil, "", err
 	}
-	agents, err := s.st.ListAgents(ctx)
-	if err != nil {
-		return nil, "", err
-	}
-	nodeAgent := map[string]*store.Agent{}
-	var names []string
-	for _, a := range agents {
-		if a.Role != api.RolePVENode || a.Revoked() {
-			continue
-		}
-		for _, n := range v.Nodes {
-			if n.AgentID == a.ID {
-				nodeAgent[n.Node] = a
-				names = append(names, n.Node)
-			}
-		}
-	}
-	if len(names) == 0 {
+	if len(v.Nodes) == 0 {
 		return nil, "no Proxmox node agent has reported cluster facts yet", nil
 	}
-	order := pveroll.Order(names, v.ServerNode)
+	// By name, the node that runs the MiniRMM server last.
+	nodes := slices.Clone(v.Nodes)
+	sort.SliceStable(nodes, func(i, j int) bool {
+		return nodes[i].AgentID != v.serverAgent && nodes[j].AgentID == v.serverAgent
+	})
 	var hosts []store.RunHost
-	var ids []string
-	for _, n := range order {
-		a := nodeAgent[n]
-		hosts = append(hosts, store.RunHost{AgentID: a.ID, Hostname: n, State: store.HostPending})
-		ids = append(ids, a.ID)
+	var ids, order []string
+	for _, n := range nodes {
+		hosts = append(hosts, store.RunHost{AgentID: n.AgentID, Hostname: n.Node, State: store.HostPending})
+		ids = append(ids, n.AgentID)
+		order = append(order, n.Node)
 	}
 	r := &store.Run{Kind: store.RunKindRolling, GroupID: g.ID, GroupName: g.Name, Policy: p, Trigger: trigger, CreatedBy: by,
 		StartedAt: start, WindowEnd: start.Add(time.Duration(p.WindowMinutes) * time.Minute)}
@@ -466,7 +380,7 @@ func (s *Server) stepResult(ctx context.Context, r *store.Run, ro *store.Rolling
 		if err := s.st.SaveNodeFacts(ctx, h.AgentID, f); err != nil {
 			return false, "", err
 		}
-		v, err := s.clusterView(ctx)
+		v, err := s.clusterViewOf(ctx, h.AgentID)
 		if err != nil {
 			return false, "", err
 		}
@@ -516,7 +430,6 @@ func (s *Server) stepResult(ctx context.Context, r *store.Run, ro *store.Rolling
 		if !ok || f == nil {
 			problems = []string{"the node agent has not answered yet"}
 		} else {
-			_ = s.st.SaveNodeFacts(ctx, h.AgentID, f)
 			var base pveroll.Baseline
 			_ = json.Unmarshal([]byte(ro.Baseline), &base)
 			problems = pveroll.Health(base, []*api.PVEFacts{f})

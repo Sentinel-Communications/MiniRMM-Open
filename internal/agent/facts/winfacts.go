@@ -23,9 +23,8 @@ func ParseSMBIOSUUID(raw []byte) string {
 		return ""
 	}
 	major, minor := raw[1], raw[2]
-	n := int(binary.LittleEndian.Uint32(raw[4:8]))
 	t := raw[8:]
-	if n < len(t) {
+	if n := binary.LittleEndian.Uint32(raw[4:8]); uint64(n) < uint64(len(t)) {
 		t = t[:n]
 	}
 	for len(t) >= 4 {
@@ -171,9 +170,8 @@ func ParseSMBIOSSerial(raw []byte) string {
 	if len(raw) < 8 {
 		return ""
 	}
-	n := int(binary.LittleEndian.Uint32(raw[4:8]))
 	t := raw[8:]
-	if n < len(t) {
+	if n := binary.LittleEndian.Uint32(raw[4:8]); uint64(n) < uint64(len(t)) {
 		t = t[:n]
 	}
 	for len(t) >= 4 {

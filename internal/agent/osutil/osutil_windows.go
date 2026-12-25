@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -120,3 +122,24 @@ func ConfigDir(dir string) error {
 
 // IsAdmin reports whether the process runs elevated (or as SYSTEM).
 func IsAdmin() bool { return windows.GetCurrentProcessToken().IsElevated() }
+
+// Emulated reports whether this is a 32-bit program on a 64-bit Windows.
+// Windows then shows it other files and registry keys in many places.
+func Emulated() bool {
+	var wow bool
+	return windows.IsWow64Process(windows.CurrentProcess(), &wow) == nil && wow
+}
+
+var getTickCount64 = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetTickCount64")
+
+// SinceBoot is how long Windows has been running, sleep included. On 32-bit
+// Windows, windows.DurationSinceBoot drops the upper half of the answer:
+// after 49.7 days it starts again at zero.
+func SinceBoot() time.Duration {
+	low, high, _ := getTickCount64.Call()
+	ms := uint64(low)
+	if unsafe.Sizeof(low) == 4 {
+		ms |= uint64(high) << 32
+	}
+	return time.Duration(ms) * time.Millisecond
+}

@@ -115,7 +115,11 @@ func TestPrecheckThreeNodes(t *testing.T) {
 	}
 	c.Do(func() { c.Nodes[1].Maintenance = false })
 
-	// Mixed majors.
+	// Mixed majors, but only the cluster's own nodes count.
+	x.Versions["elsewhere"] = "9.0.3"
+	if p = pveroll.Precheck(facts(c, "pve1"), "pve1", opts, x, nil); has(p.Problems, "mixed major versions") {
+		t.Errorf("a machine outside the cluster: %v", p.Problems)
+	}
 	x.Versions["pve3"] = "9.0.3"
 	if p = pveroll.Precheck(facts(c, "pve1"), "pve1", opts, x, nil); !has(p.Problems, "mixed major versions (PVE 8 on pve1, pve2; PVE 9 on pve3)") {
 		t.Errorf("versions: %v", p.Problems)
@@ -179,7 +183,7 @@ func TestTopologiesAndHealth(t *testing.T) {
 	}
 }
 
-func TestRestoreAndOrder(t *testing.T) {
+func TestRestoreAndServerGuest(t *testing.T) {
 	c := pvesim.New("lab", 3)
 	c.AddGuest(&pvesim.Guest{VMID: 101, Type: "qemu", Node: "pve3", MaxMem: 1 << 30})
 	c.AddGuest(&pvesim.Guest{VMID: 102, Type: "qemu", Node: "pve1", MaxMem: 1 << 30, Status: "stopped"})
@@ -194,9 +198,6 @@ func TestRestoreAndOrder(t *testing.T) {
 	r = pveroll.Restore(f, "pve1", done, true)
 	if len(r) != 2 || r[0].VMID != 101 || r[0].From != "pve3" || r[0].Target != "pve1" {
 		t.Errorf("move back %+v", r)
-	}
-	if o := pveroll.Order([]string{"pve3", "pve1", "pve2"}, "pve1"); strings.Join(o, ",") != "pve2,pve3,pve1" {
-		t.Errorf("order %v", o)
 	}
 	c.Do(func() { c.Guests[0].Config["net0"] = "virtio=BC:24:11:AA:BB:CC" })
 	if id, n := pveroll.ServerGuest(facts(c, "pve1"), []string{"bc:24:11:aa:bb:cc"}); id != 101 || n != "pve3" {

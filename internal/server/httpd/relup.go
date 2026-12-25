@@ -183,25 +183,25 @@ func (s *Server) startRelupSnapshot(ctx, asking context.Context, a *store.Agent,
 		}
 	}
 	if c.agentMode() {
-		g, err := s.guestByID(ctx, a.PVEVMID)
+		v, err := s.clusterView(ctx)
 		if err != nil {
 			return nil, "", err
 		}
+		g, na := v.guest(a.PVEVMID)
 		if g == nil {
 			return nil, fmt.Sprintf("guest %d is not in the node agents' facts", a.PVEVMID), nil
 		}
+		if why := v.otherMachine(a, g); why != "" {
+			return nil, "not its Proxmox guest: " + why, nil
+		}
 		if g.Lock != "" {
 			return nil, "the guest is locked (" + g.Lock + "); try again later", nil
-		}
-		na, err := s.nodeAgentFor(ctx, g.Node)
-		if err != nil {
-			return nil, "", err
 		}
 		if na == nil {
 			return nil, "no MiniRMM agent on node " + g.Node + " to take the snapshot", nil
 		}
 		name := pve.RelupSnapName(now.In(time.Local), taken)
-		id, err := s.st.QueueJob(ctx, na.ID, "pve-snapshot",
+		id, err := s.st.QueueJob(ctx, na.AgentID, "pve-snapshot",
 			map[string]string{api.ParamVMID: strconv.Itoa(g.VMID), api.ParamName: name, api.ParamDesc: desc}, "system")
 		if err != nil {
 			return nil, "", err
@@ -447,17 +447,8 @@ func (s *Server) pruneRelups(ctx context.Context, now time.Time) bool {
 func (s *Server) deleteRelupSnapshot(ctx context.Context, c *pveSettings, a *store.Agent, sn *store.Snapshot, now time.Time) {
 	why := fmt.Sprintf("release-upgrade snapshot past %d days", c.RelupRetentionDays)
 	if c.agentMode() {
-		na, err := s.nodeAgentFor(ctx, sn.Node)
-		if err != nil || na == nil {
-			return
-		}
-		if open, _ := s.st.HasOpenJob(ctx, na.ID, "pve-snapshot"); open {
-			return
-		}
-		id, err := s.st.QueueJob(ctx, na.ID, "pve-snapshot",
-			map[string]string{api.ParamAction: "delete", api.ParamVMID: strconv.Itoa(sn.VMID), api.ParamName: sn.Name}, "system")
-		if err == nil {
-			_ = s.st.Audit(ctx, "system", "snapshot.delete", a.ID, fmt.Sprintf("vmid=%d name=%s (%s) job=%s", sn.VMID, sn.Name, why, id), "")
+		if v, err := s.clusterView(ctx); err == nil {
+			s.dropSnapshot(ctx, v, sn, why)
 		}
 		return
 	}

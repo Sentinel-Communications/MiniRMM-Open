@@ -233,6 +233,43 @@ func TestCollectAndActions(t *testing.T) {
 	if err := e.DeleteSnapshot(ctx, 200, "minirmm-20261212-0300", &out); err != nil || len(c.Guest(200).Snaps) != 0 {
 		t.Errorf("delete: %v", err)
 	}
+	// Gone already: fine. Still there after a failed task: a failure.
+	if err := e.DeleteSnapshot(ctx, 200, "minirmm-20261212-0300", &out); err != nil || !strings.Contains(out.String(), "gone already") {
+		t.Errorf("deleting it again: %v", err)
+	}
+	c.Do(func() {
+		c.Guests[2].Snaps = []string{"minirmm-20261212-0400"}
+		c.Hook = func(_, call string) (string, int, bool) {
+			return "storage is not online", 2, strings.HasPrefix(call, "pvesh delete ")
+		}
+	})
+	if err := e.DeleteSnapshot(ctx, 200, "minirmm-20261212-0400", &out); err == nil || !strings.Contains(err.Error(), "storage is not online") {
+		t.Errorf("a failed deletion: %v", err)
+	}
+	if err := e.DeleteSnapshot(ctx, 999, "minirmm-20261212-0400", &out); err == nil {
+		t.Error("no such guest: no error")
+	}
+}
+
+// Every node of a cluster sends the same ID, full report or not; another
+// cluster of the same name has its own.
+func TestClusterID(t *testing.T) {
+	ctx := context.Background()
+	c, twin, lone := pvesim.New("homelab", 2), pvesim.New("homelab", 2), pvesim.New("", 1)
+	id := pvenode.Collect(ctx, c.Env("pve1"), true).ClusterID
+	if len(id) != 64 || pvenode.Collect(ctx, c.Env("pve2"), false).ClusterID != id {
+		t.Errorf("one cluster: %q, %q", id, pvenode.Collect(ctx, c.Env("pve2"), false).ClusterID)
+	}
+	a, b := pvenode.Collect(ctx, twin.Env("pve1"), true).ClusterID, pvenode.Collect(ctx, lone.Env("pve1"), true).ClusterID
+	if a == id || b == id || a == b || len(a) != 64 || len(b) != 64 {
+		t.Errorf("others: %q, %q", a, b)
+	}
+	for _, ca := range []string{"", "no certificate"} {
+		c.CA = ca
+		if f := pvenode.Collect(ctx, c.Env("pve1"), true); f.ClusterID != "" || len(f.Errors) != 0 {
+			t.Errorf("root certificate %q: %q %v", ca, f.ClusterID, f.Errors)
+		}
+	}
 }
 
 func TestStandalone(t *testing.T) {

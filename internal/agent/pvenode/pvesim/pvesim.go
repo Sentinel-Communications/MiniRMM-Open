@@ -7,14 +7,17 @@ package pvesim
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sentinel-communications/minirmm-open/internal/agent/pvenode"
@@ -64,6 +67,7 @@ type Storage struct {
 type Cluster struct {
 	mu           sync.Mutex
 	Name         string // "" = standalone
+	CA           string // /etc/pve/pve-root-ca.pem, New makes one; "" = missing
 	QDevice      bool
 	Nodes        []*Node
 	Guests       []*Guest
@@ -91,10 +95,13 @@ type Cluster struct {
 	Calls   []string
 }
 
+var made atomic.Int64
+
 // New makes a cluster of n nodes (pve1..pveN), 64 GiB each, PVE 8.3.2,
 // one shared and one local storage, no guests.
 func New(name string, n int) *Cluster {
 	c := &Cluster{Name: name, CephHealth: "HEALTH_OK", tasks: map[string]string{}, FailMove: map[int]bool{}}
+	c.CA = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: fmt.Appendf(nil, "root certificate %d", made.Add(1))}))
 	for i := 1; i <= n; i++ {
 		c.Nodes = append(c.Nodes, &Node{Name: fmt.Sprintf("pve%d", i), IP: fmt.Sprintf("10.0.0.%d", i), Online: true, Votes: 1,
 			MaxMem: 64 << 30, Mem: 8 << 30, CPU: "AMD EPYC 7302P 16-Core Processor", Version: "8.3.2",
@@ -216,6 +223,10 @@ func (c *Cluster) readFile(node, p string) ([]byte, error) {
 	switch p {
 	case "/proc/cpuinfo":
 		return []byte("processor\t: 0\nmodel name\t: " + n.CPU + "\n"), nil
+	case "/etc/pve/pve-root-ca.pem":
+		if c.CA != "" {
+			return []byte(c.CA), nil
+		}
 	case "/etc/pve/ceph.conf":
 		if c.Ceph {
 			return []byte("[global]\n"), nil
@@ -533,6 +544,17 @@ func (c *Cluster) pvesh(local string, args []string) ([]byte, []byte, int, error
 				return fail(fmt.Sprintf("Configuration file 'nodes/%s/%s/%d.conf' does not exist", parts[1], parts[2], id))
 			}
 			return ok(g.Config)
+		case len(parts) == 5 && parts[0] == "nodes" && parts[4] == "snapshot":
+			id, _ := strconv.Atoi(parts[3])
+			g := c.guest(id)
+			if g == nil || g.Node != parts[1] {
+				return fail("no such guest")
+			}
+			out := []map[string]any{}
+			for _, s := range append(slices.Clone(g.Snaps), "current") {
+				out = append(out, map[string]any{"name": s})
+			}
+			return ok(out)
 		case len(parts) == 5 && parts[0] == "nodes" && parts[2] == "tasks" && parts[4] == "status":
 			exit, found := c.tasks[parts[3]]
 			if !found {
@@ -591,7 +613,7 @@ func (c *Cluster) pvesh(local string, args []string) ([]byte, []byte, int, error
 					return ok(c.task(parts[1], "qmdelsnapshot", "OK"))
 				}
 			}
-			return fail("snapshot does not exist")
+			return ok(c.task(parts[1], "qmdelsnapshot", "snapshot '"+parts[5]+"' does not exist"))
 		}
 	}
 	return fail("pvesh " + verb + " " + p + ": not simulated")

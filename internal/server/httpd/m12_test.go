@@ -299,6 +299,9 @@ func TestReleaseUpgrade(t *testing.T) {
 	if snaps = e.pve.SnapNames(120); len(snaps) != 0 {
 		t.Fatalf("not deleted after 7 days: %v", snaps)
 	}
+	if sn, err := e.ts.st.GetSnapshot(ctx, rel.SnapID); err != nil || sn.State != store.SnapDeleted {
+		t.Errorf("its record: %+v %v", sn, err) // else it is deleted again and again
+	}
 
 	// The server's own host is refused.
 	e.ts.srv.SetServerMACs([]string{"02:00:00:00:12:01"})

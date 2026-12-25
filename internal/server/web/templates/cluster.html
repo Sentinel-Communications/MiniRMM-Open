@@ -40,13 +40,29 @@
   </div>
 </section>
 {{end}}
+{{if .Others}}
+<section class="card">
+  <h2>Other clusters</h2>
+  <p>MiniRMM works with one Proxmox cluster, {{.F.Cluster}}: the first whose node agent was confirmed, as long as it reports. These nodes are only watched. MiniRMM does not update them and takes no snapshots of their guests. To work with their cluster instead, revoke the node agents of {{.F.Cluster}}.</p>
+  <div class="scroll">
+  <table class="small">
+  <thead><tr><th>Cluster</th><th>Node</th><th>PVE</th><th>Last report</th></tr></thead>
+  <tbody>
+  {{range $c := .Others}}{{range .Nodes}}
+  <tr><td>{{$c.Name}}</td><td><a href="/hosts/{{.AgentID}}">{{.Node}}</a></td><td>{{.Facts.Version}}</td><td>{{ago .UpdatedAt}}</td></tr>
+  {{end}}{{end}}
+  </tbody>
+  </table>
+  </div>
+</section>
+{{end}}
 {{if not .F}}
 <section class="card">
 <p>No Proxmox node agent has reported yet. Install the agent on each node with the same install one-liner as for guests: it detects Proxmox VE by itself, joins the <b>Proxmox nodes</b> group and reports the cluster here every 5 minutes.</p>
 <p>Node jobs (maintenance, moving guests, patching the node) run only on nodes where you add <code>pve_host_jobs: true</code> to <code>/etc/minirmm/agent.yaml</code> and restart the agent. The server cannot turn that on.</p>
 </section>
 {{else}}
-<p class="muted">{{.Topology}}{{if .Guided}} · runs are <b>guided</b> (a click after each step){{end}} · quorum {{.F.Quorum.TotalVotes}}/{{.F.Quorum.ExpectedVotes}} votes, {{.F.Quorum.Quorum}} needed{{if .F.Quorum.QDevice}}, QDevice{{end}}{{if not .F.Quorum.Quorate}} · <span class="warn">not quorate</span>{{end}} · {{len .F.HAResources}} HA resource{{if ne (len .F.HAResources) 1}}s{{end}}
+<p class="muted">{{.Topology}}{{if .Guided}} · runs are <b>guided</b> (a click after each step){{end}}{{if .F.Cluster}} · quorum {{.F.Quorum.TotalVotes}}/{{.F.Quorum.ExpectedVotes}} votes, {{.F.Quorum.Quorum}} needed{{if .F.Quorum.QDevice}}, QDevice{{end}}{{if not .F.Quorum.Quorate}} · <span class="warn">not quorate</span>{{end}} · {{len .F.HAResources}} HA resource{{if ne (len .F.HAResources) 1}}s{{end}}{{end}}
 {{with .F.Ceph}} · Ceph {{.Health}}{{if .Checks}} ({{join .Checks ", "}}){{end}}, {{.PGClean}}/{{.PGs}} PGs active+clean{{if .NoOut}}, <span class="warn">noout set</span>{{end}}{{end}}
 · facts {{ago .F.CollectedAt}} · <a href="/policies/{{with .Group}}{{.ID}}{{end}}">node policy</a></p>
 
@@ -94,7 +110,7 @@
     <td>{{bytes .G.MaxMem}}</td>
     <td>{{if .Local}}{{bytes .Local}}{{if .G.Replicated}} <span class="muted">(replicated to {{join .G.Replicated ", "}})</span>{{end}}{{end}}</td>
     <td>{{if .Blockers}}<span class="warn">{{join .Blockers "; "}}</span>{{end}}</td>
-    <td>{{with .Host}}<a href="/hosts/{{.ID}}">{{.Hostname}}</a>{{end}}</td>
+    <td>{{with .Host}}<a href="/hosts/{{.ID}}">{{.Hostname}}</a>{{end}}{{with .UsedBy}}<span class="muted">not used: {{.}} has a guest with this number, too</span>{{end}}</td>
   </tr>
   {{end}}
   </tbody>

@@ -46,7 +46,7 @@
   <div class="head"><h2>Updates</h2></div>
   {{if not .A.Revoked}}
   {{if $.PVE}}
-  <p class="muted small">{{if $.Standalone}}This is a standalone Proxmox VE machine, not part of your cluster: MiniRMM watches it but does not patch or reboot it. Update it in its own Proxmox interface.{{else}}This is a Proxmox VE node: it is patched and rebooted through the node rollout, which moves guests off first, not with single jobs.{{end}}</p>
+  <p class="muted small">{{if $.Replaced}}Another agent on a node with this name reports, and MiniRMM uses that one. If this is an old entry of the same node, revoke it.{{else if $.Other}}This node is in {{$.Other.Label}}. MiniRMM works with one Proxmox cluster, {{$.Cluster}}, and only watches this node: it does not patch or reboot it. Update it in its own Proxmox interface.{{else if $.Standalone}}This is a standalone Proxmox VE machine, not part of your cluster: MiniRMM watches it but does not patch or reboot it. Update it in its own Proxmox interface.{{else}}This is a Proxmox VE node: it is patched and rebooted through the node rollout, which moves guests off first, not with single jobs.{{end}}</p>
   {{else}}
   <div class="actions">
     {{range $.Actions}}{{if and (eq .Type "patch") (or (not .WindowsOnly) (eq $.H.A.OSID "windows"))}}
@@ -127,7 +127,7 @@
 <section class="card">
   {{if $.PVE}}
   <div class="head"><h2>Proxmox</h2>{{if not $.Standalone}}<a class="small" href="/cluster">cluster</a>{{end}}</div>
-  <p>{{if $.Standalone}}Standalone Proxmox VE machine, not part of the cluster{{else}}Proxmox VE node{{end}}</p>
+  <p>{{if $.Replaced}}Proxmox VE node, not used now{{else if $.Other}}Proxmox VE node in {{$.Other.Label}}{{else if $.Standalone}}Standalone Proxmox VE machine, not part of the cluster{{else}}Proxmox VE node{{end}}</p>
   {{else}}
   <div class="head"><h2>Proxmox</h2><a class="small" href="/proxmox">all mappings</a></div>
   <p>{{if .A.Guest}}{{if $.PVELink}}<a href="{{$.PVELink}}" rel="noopener" target="_blank">{{.A.PVEType}} {{.A.PVEVMID}}</a>{{else}}{{.A.PVEType}} {{.A.PVEVMID}}{{end}} on {{.A.PVENode}} ({{if eq .A.PVEMap "manual"}}mapped by hand{{else}}matched automatically{{end}}){{else if eq .A.PVEMap "none"}}Not a Proxmox guest: patched without snapshots.{{else}}<span class="muted">Not mapped to a Proxmox guest.</span>{{end}}{{if .A.PVENote}} <span class="muted">{{.A.PVENote}}</span>{{end}}</p>

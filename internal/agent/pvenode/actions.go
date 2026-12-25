@@ -368,7 +368,8 @@ func (e Env) Snapshot(ctx context.Context, vmid int, name, desc string, out io.W
 	return e.WaitTask(ctx, upid, out)
 }
 
-// DeleteSnapshot deletes one of MiniRMM's snapshots.
+// DeleteSnapshot deletes one of MiniRMM's snapshots. One that is gone
+// already, say deleted in Proxmox by hand, is no failure.
 func (e Env) DeleteSnapshot(ctx context.Context, vmid int, name string, out io.Writer) error {
 	if !ValidSnapName(name) {
 		return fmt.Errorf("refused: %q is not a MiniRMM snapshot", name)
@@ -378,12 +379,26 @@ func (e Env) DeleteSnapshot(ctx context.Context, vmid int, name string, out io.W
 		return err
 	}
 	fmt.Fprintf(out, "deleting snapshot %s of %s %d\n", name, typ, vmid)
+	path := fmt.Sprintf("/nodes/%s/%s/%d/snapshot", node, typ, vmid)
 	var upid string
-	if err := e.pvesh(ctx, &upid, "delete", fmt.Sprintf("/nodes/%s/%s/%d/snapshot/%s", node, typ, vmid, name)); err != nil {
-		return err
+	err = e.pvesh(ctx, &upid, "delete", path+"/"+name)
+	if err == nil && strings.HasPrefix(upid, "UPID:") {
+		err = e.WaitTask(ctx, upid, out)
 	}
-	if !strings.HasPrefix(upid, "UPID:") {
+	if err == nil {
 		return nil
 	}
-	return e.WaitTask(ctx, upid, out)
+	var there []struct {
+		Name string `json:"name"`
+	}
+	if e.pvesh(ctx, &there, "get", path) != nil || len(there) == 0 {
+		return err // the list always has "current"
+	}
+	for _, s := range there {
+		if s.Name == name {
+			return err
+		}
+	}
+	fmt.Fprintf(out, "it was gone already\n")
+	return nil
 }

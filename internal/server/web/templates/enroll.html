@@ -20,7 +20,7 @@
 
   <h3>One Windows host: run in an elevated PowerShell</h3>
   <pre class="copy">{{.WinOneLiner}}</pre>
-  <p class="small muted">Windows 10 1803 or later, or Windows Server 2019 or later (they have <code>curl.exe</code>). The installer checks the release signature itself, enrolls, and installs the MiniRMM Agent service. The agent sets Windows Update to download only; see <code>docs/install.md</code>.</p>
+  <p class="small muted">Windows 10 1803 or later (64-bit or 32-bit), or Windows Server 2019 or later (they have <code>curl.exe</code>). The installer checks the release signature itself, enrolls, and installs the MiniRMM Agent service. The agent sets Windows Update to download only; see <code>docs/install.md</code>.</p>
 
   <h3>Many Windows hosts: PowerShell remoting</h3>
   <p class="small muted">Needs a token with more than one use, and WinRM access to the hosts. It asks for the token without echoing it and skips hosts that are already enrolled.</p>

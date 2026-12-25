@@ -59,6 +59,7 @@ func (n *nodeApt) DistUpgrade(_ context.Context, out io.Writer) error {
 
 type m8node struct {
 	name    string
+	cl      *pvesim.Cluster
 	c       *client.Client
 	id      string
 	apt     *nodeApt
@@ -81,18 +82,14 @@ func (e *m8env) start(t *testing.T, n *m8node) {
 	cfg := agentCfgs[n.c]
 	cfg.PVEHostJobs = n.hostJob
 	a, err := agent.New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), "test",
-		agent.WithPVE(e.cl.Env(n.name)),
+		agent.WithPVE(n.cl.Env(n.name)),
 		agent.WithPatcher(func(context.Context) (patcher.Patcher, error) { return n.apt, nil }),
 		agent.WithInstalling(func() string { return "" }),
+		agent.WithFacts(func(f *api.Facts) { f.MachineID = fmt.Sprintf("%p %s", n.cl, n.name) }),
 		agent.WithReboot(func(context.Context) error {
 			n.reboots++
-			e.cl.Do(func() {
-				for _, x := range e.cl.Nodes {
-					if x.Name == n.name {
-						x.Running = x.Kernels[len(x.Kernels)-1]
-					}
-				}
-			})
+			nd := n.cl.Node(n.name)
+			n.cl.Do(func() { nd.Running = nd.Kernels[len(nd.Kernels)-1] })
 			return nil
 		}))
 	if err != nil {
@@ -113,6 +110,24 @@ func setupM8(t *testing.T, cl *pvesim.Cluster) *m8env {
 	p := store.DefaultPolicy(1)
 	p.Days = 0
 	_ = e.ts.st.SavePolicy(e.ctx, p, "test")
+	e.addNodes(t, cl)
+	e.round(t)
+	a, err := e.ts.st.GetAgent(e.ctx, e.nodes[0].id)
+	if err != nil || a.Role != api.RolePVENode || a.GroupName != "Proxmox nodes" {
+		t.Fatalf("node agent: %v %+v", err, a)
+	}
+	groups, _ := e.ts.st.ListGroups(e.ctx)
+	for _, g := range groups {
+		if g.Builtin == "pve-nodes" {
+			e.gid = g.ID
+		}
+	}
+	return e
+}
+
+// addNodes enrolls and confirms a node agent on every node of cl.
+func (e *m8env) addNodes(t *testing.T, cl *pvesim.Cluster) {
+	t.Helper()
 	for _, nd := range cl.Nodes {
 		tok, _, _ := e.ts.st.CreateEnrollToken(e.ctx, "node", 0, 1, time.Hour, "test")
 		c := newAgent(t, e.ts, e.ts.ca.RootFingerprint())
@@ -126,24 +141,12 @@ func setupM8(t *testing.T, cl *pvesim.Cluster) *m8env {
 		if err := e.ts.st.ConfirmNodeAgent(e.ctx, c.Identity().AgentID); err != nil {
 			t.Fatal(err)
 		}
-		n := &m8node{name: nd.Name, c: c, id: c.Identity().AgentID, hostJob: true,
+		n := &m8node{name: nd.Name, cl: cl, c: c, id: c.Identity().AgentID, hostJob: true,
 			apt: &nodeApt{c: cl, node: nd.Name, newKern: "6.8.12-10-pve", aptSim: aptSim{pkgs: []api.PackageUpdate{
 				{Name: "pve-manager", Arch: "amd64", Current: "8.3.2", Available: "8.3.5", Action: api.ActionUpgrade}}}}}
 		e.start(t, n)
 		e.nodes = append(e.nodes, n)
 	}
-	e.round(t)
-	a, err := e.ts.st.GetAgent(e.ctx, e.nodes[0].id)
-	if err != nil || a.Role != api.RolePVENode || a.GroupName != "Proxmox nodes" {
-		t.Fatalf("node agent: %v %+v", err, a)
-	}
-	groups, _ := e.ts.st.ListGroups(e.ctx)
-	for _, g := range groups {
-		if g.Builtin == "pve-nodes" {
-			e.gid = g.ID
-		}
-	}
-	return e
 }
 
 // round: every node agent checks in once and runs its jobs; a node whose

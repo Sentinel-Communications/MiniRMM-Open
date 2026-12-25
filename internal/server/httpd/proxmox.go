@@ -1,6 +1,7 @@
 package httpd
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -201,7 +202,7 @@ func (s *Server) syncGuests(ctx context.Context, cl *pve.Client, now time.Time) 
 	if err := s.st.ReplaceGuests(ctx, rows, now); err != nil {
 		return err
 	}
-	mapped, err := s.mapAgents(ctx, rows)
+	mapped, err := s.mapAgents(ctx, rows, nil)
 	if err != nil {
 		return err
 	}
@@ -219,11 +220,14 @@ type mapping struct {
 	note string
 }
 
-func (s *Server) mapAgents(ctx context.Context, guests []store.PVEGuest) (int, error) {
+// mapAgents maps hosts to guests; left are guests MiniRMM knows of but does
+// not work with: a host that is one of those gets a note.
+func (s *Server) mapAgents(ctx context.Context, guests []store.PVEGuest, left []leftGuest) (int, error) {
 	agents, err := s.st.ListAgents(ctx)
 	if err != nil {
 		return 0, err
 	}
+	elsewhere := newLeftOut(left)
 	byID := map[int]store.PVEGuest{}
 	byUUID := map[string][]int{}
 	byMAC := map[string][]int{}
@@ -259,8 +263,12 @@ func (s *Server) mapAgents(ctx context.Context, guests []store.PVEGuest) (int, e
 		}
 		switch len(cands) {
 		case 0:
-			want[a.ID] = mapping{note: "no Proxmox guest matches its SMBIOS UUID or MAC addresses"}
+			want[a.ID] = mapping{note: cmp.Or(elsewhere.why(a, store.PVEGuest{}), "no Proxmox guest matches its SMBIOS UUID or MAC addresses")}
 		case 1:
+			if why := elsewhere.why(a, byID[cands[0]]); why != "" {
+				want[a.ID] = mapping{note: why}
+				continue
+			}
 			want[a.ID] = mapping{vmid: cands[0], note: "matched by " + how}
 			owners[cands[0]] = append(owners[cands[0]], a.ID)
 		default:
@@ -306,7 +314,14 @@ func (s *Server) mapAgents(ctx context.Context, guests []store.PVEGuest) (int, e
 			continue
 		case store.MapManual:
 			// Keep it; follow the guest if it moved to another node.
-			if g, ok := byID[a.PVEVMID]; ok {
+			g, ok := byID[a.PVEVMID]
+			if why := elsewhere.why(a, g); why != "" {
+				if a.PVENote != why {
+					if err := s.st.SetAgentGuest(ctx, a.ID, a.PVEVMID, a.PVENode, a.PVEType, store.MapManual, why); err != nil {
+						return 0, err
+					}
+				}
+			} else if ok {
 				mapped++
 				if g.Node != a.PVENode || g.Type != a.PVEType || a.PVENote != "" {
 					if err := s.st.SetAgentGuest(ctx, a.ID, g.VMID, g.Node, g.Type, store.MapManual, ""); err != nil {
@@ -667,7 +682,7 @@ func (s *Server) afterPatch(ctx context.Context, r *store.Run, h *store.RunHost)
 		return
 	}
 	if c, err := s.pveSettings(ctx); err == nil && c.agentMode() {
-		s.pruneAgent(ctx, a, r.Policy.SnapshotKeep, 0, time.Now())
+		s.pruneAgent(ctx, a, r.Policy.SnapshotKeep)
 		return
 	}
 	cl, _, err := s.pveClient(ctx)

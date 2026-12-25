@@ -17,36 +17,35 @@ import (
 	"github.com/sentinel-communications/minirmm-open/internal/server/store"
 )
 
-// guestsFromFacts lists the cluster's guests from the freshest node facts.
-func (s *Server) guestsFromFacts(ctx context.Context) ([]api.PVEVM, error) {
-	v, err := s.clusterView(ctx)
-	if err != nil || v.Latest == nil {
-		return nil, err
-	}
-	return v.Latest.Guests, nil
-}
-
 // syncFromFacts maps hosts to guests from node facts.
 func (s *Server) syncFromFacts(ctx context.Context, now time.Time) error {
-	gs, err := s.guestsFromFacts(ctx)
+	v, err := s.clusterView(ctx)
 	if err != nil {
 		return err
 	}
-	if gs == nil {
-		s.saveSync(ctx, pveSync{At: now, Error: "no Proxmox node agent has reported yet"})
+	return s.syncFromView(ctx, v, now)
+}
+
+func (s *Server) syncFromView(ctx context.Context, v *clusterView, now time.Time) error {
+	if v.Latest == nil || v.Latest.Guests == nil || v.missing != "" {
+		msg := "no Proxmox node agent has reported yet"
+		if v.missing != "" { // its hosts keep their guests until it reports again
+			msg = "the agent on " + v.missing + " could not list its guests"
+		}
+		s.saveSync(ctx, pveSync{At: now, Error: msg})
 		return nil
 	}
-	rows := make([]store.PVEGuest, 0, len(gs))
-	for _, g := range gs {
+	rows := make([]store.PVEGuest, 0, len(v.Latest.Guests))
+	for _, g := range v.Latest.Guests {
 		if g.Template {
 			continue
 		}
-		rows = append(rows, store.PVEGuest{VMID: g.VMID, Node: g.Node, Type: g.Type, Name: g.Name, Status: g.Status, UUID: g.UUID, MACs: g.MACs, Lock: g.Lock})
+		rows = append(rows, guestRow(&g))
 	}
 	if err := s.st.ReplaceGuests(ctx, rows, now); err != nil {
 		return err
 	}
-	mapped, err := s.mapAgents(ctx, rows)
+	mapped, err := s.mapAgents(ctx, rows, v.left)
 	if err != nil {
 		return err
 	}
@@ -54,56 +53,33 @@ func (s *Server) syncFromFacts(ctx context.Context, now time.Time) error {
 	return nil
 }
 
+func guestRow(g *api.PVEVM) store.PVEGuest {
+	return store.PVEGuest{VMID: g.VMID, Node: g.Node, Type: g.Type, Name: g.Name, Status: g.Status, UUID: g.UUID, MACs: g.MACs, Lock: g.Lock}
+}
+
 func (s *Server) pveAgentOnce(ctx context.Context, c *pveSettings, now time.Time) {
-	if err := s.syncFromFacts(ctx, now); err != nil {
+	v, err := s.clusterView(ctx)
+	if err == nil {
+		err = s.syncFromView(ctx, v, now)
+	}
+	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Warn("proxmox sync from node facts failed", "err", err)
 		}
 		return
 	}
-	agents, err := s.st.ListAgents(ctx)
+	// Whichever guest a host is mapped to by now, if any: a snapshot that
+	// nobody deletes fills up the storage.
+	old, err := s.st.SnapshotsBefore(ctx, now.Add(-time.Duration(c.RetentionDays)*24*time.Hour))
 	if err != nil {
+		s.log.Warn("snapshot retention", "err", err)
 		return
 	}
-	for _, a := range agents {
-		if !a.Revoked() && a.Guest() {
-			s.pruneAgent(ctx, a, 0, time.Duration(c.RetentionDays)*24*time.Hour, now)
+	for _, sn := range old {
+		if pve.Ours(sn.Name) {
+			s.dropSnapshot(ctx, v, sn, fmt.Sprintf("older than %d days", c.RetentionDays))
 		}
 	}
-}
-
-// nodeAgentFor returns the node agent on a node of the cluster, or nil.
-func (s *Server) nodeAgentFor(ctx context.Context, node string) (*store.Agent, error) {
-	v, err := s.clusterView(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, n := range v.Nodes {
-		if n.Node == node {
-			a, err := s.st.GetAgent(ctx, n.AgentID)
-			if err != nil {
-				return nil, err
-			}
-			if a.Revoked() || a.Role != api.RolePVENode {
-				return nil, nil
-			}
-			return a, nil
-		}
-	}
-	return nil, nil
-}
-
-func (s *Server) guestByID(ctx context.Context, vmid int) (*api.PVEVM, error) {
-	gs, err := s.guestsFromFacts(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for i := range gs {
-		if gs[i].VMID == vmid {
-			return &gs[i], nil
-		}
-	}
-	return nil, nil
 }
 
 // beforePatchAgent starts a snapshot through the node agent that hosts the
@@ -116,19 +92,19 @@ func (s *Server) beforePatchAgent(ctx context.Context, r *store.Run, h *store.Ru
 		}
 		return s.snapFallback(ctx, r, h, a, nil, nil, why, false, now)
 	}
-	g, err := s.guestByID(ctx, a.PVEVMID)
+	v, err := s.clusterView(ctx)
 	if err != nil {
 		return 0, "", err
 	}
+	g, na := v.guest(a.PVEVMID)
 	if g == nil {
 		return s.snapFallback(ctx, r, h, a, nil, nil, fmt.Sprintf("guest %d is not in the node agents' facts", a.PVEVMID), true, now)
 	}
+	if why := v.otherMachine(a, g); why != "" {
+		return s.snapFallback(ctx, r, h, a, nil, nil, "not its Proxmox guest: "+why, false, now)
+	}
 	if g.Lock != "" {
 		return s.lockedWait(h, g.Lock, now), "", nil
-	}
-	na, err := s.nodeAgentFor(ctx, g.Node)
-	if err != nil {
-		return 0, "", err
 	}
 	if na == nil {
 		return s.snapFallback(ctx, r, h, a, nil, nil, "no MiniRMM agent on node "+g.Node+" to take the snapshot", false, now)
@@ -143,7 +119,7 @@ func (s *Server) beforePatchAgent(ctx context.Context, r *store.Run, h *store.Ru
 	}
 	name := pve.SnapName(now.In(time.Local), taken)
 	desc := fmt.Sprintf("MiniRMM: before patch run %s (group %s)", r.ID, r.GroupName)
-	id, err := s.st.QueueRunJob(ctx, r.ID, na.ID, jobs.TypePVESnapshot,
+	id, err := s.st.QueueRunJob(ctx, r.ID, na.AgentID, jobs.TypePVESnapshot,
 		map[string]string{api.ParamVMID: strconv.Itoa(g.VMID), api.ParamName: name, api.ParamDesc: desc}, "run:"+r.ID)
 	if err != nil {
 		return 0, "", err
@@ -172,10 +148,11 @@ func (s *Server) snapJobStatus(ctx context.Context, sn *store.Snapshot) (pve.Tas
 	return pve.Task{ExitStatus: "pve-snapshot job " + j.Status + ": " + lastLine(j.Output)}, nil
 }
 
-// pruneAgent applies retention from MiniRMM's own snapshot records: the
-// node agent deletes them (pve-snapshot with action=delete); a record is
-// marked deleted when its job reports success.
-func (s *Server) pruneAgent(ctx context.Context, a *store.Agent, keep int, maxAge time.Duration, now time.Time) {
+// pruneAgent deletes a guest's snapshots beyond the newest keep.
+func (s *Server) pruneAgent(ctx context.Context, a *store.Agent, keep int) {
+	if keep <= 0 {
+		return
+	}
 	recs, err := s.st.ListSnapshots(ctx, a.ID, 500)
 	if err != nil {
 		return
@@ -186,35 +163,41 @@ func (s *Server) pruneAgent(ctx context.Context, a *store.Agent, keep int, maxAg
 			ours = append(ours, sn)
 		}
 	}
+	if len(ours) <= keep {
+		return
+	}
+	v, err := s.clusterView(ctx)
+	if err != nil {
+		return
+	}
 	sort.Slice(ours, func(i, j int) bool { return ours[i].CreatedAt.After(ours[j].CreatedAt) })
-	g, err := s.guestByID(ctx, a.PVEVMID)
-	if err != nil || g == nil {
+	for _, sn := range ours[keep:] {
+		s.dropSnapshot(ctx, v, sn, fmt.Sprintf("beyond the newest %d", keep))
+	}
+}
+
+// dropSnapshot has a node agent delete one of MiniRMM's snapshots
+// (pve-snapshot with action=delete), one at a time per node: the next pass
+// goes on. Its record is marked deleted when the job reports success.
+func (s *Server) dropSnapshot(ctx context.Context, v *clusterView, sn *store.Snapshot, why string) {
+	takenBy := ""
+	if id, ok := strings.CutPrefix(sn.UPID, "job:"); ok {
+		if j, err := s.st.GetJob(ctx, id); err == nil {
+			takenBy = j.AgentID
+		}
+	}
+	node := v.snapshotAgent(sn, takenBy)
+	if node == "" {
 		return
 	}
-	na, err := s.nodeAgentFor(ctx, g.Node)
-	if err != nil || na == nil {
+	if open, err := s.st.HasOpenJob(ctx, node, jobs.TypePVESnapshot); open || err != nil {
 		return
 	}
-	if open, _ := s.st.HasOpenJob(ctx, na.ID, jobs.TypePVESnapshot); open {
-		return // one at a time per node; the next pass continues
+	id, err := s.st.QueueJob(ctx, node, jobs.TypePVESnapshot,
+		map[string]string{api.ParamAction: "delete", api.ParamVMID: strconv.Itoa(sn.VMID), api.ParamName: sn.Name}, "system")
+	if err != nil {
+		s.log.Warn("snapshot retention", "vmid", sn.VMID, "err", err)
+		return
 	}
-	for i, sn := range ours {
-		why := ""
-		switch {
-		case keep > 0 && i >= keep:
-			why = fmt.Sprintf("beyond the newest %d", keep)
-		case maxAge > 0 && now.Sub(sn.CreatedAt) > maxAge:
-			why = fmt.Sprintf("older than %d days", int(maxAge.Hours()/24))
-		default:
-			continue
-		}
-		id, err := s.st.QueueJob(ctx, na.ID, jobs.TypePVESnapshot,
-			map[string]string{api.ParamAction: "delete", api.ParamVMID: strconv.Itoa(sn.VMID), api.ParamName: sn.Name}, "system")
-		if err != nil {
-			s.log.Warn("snapshot retention", "vmid", sn.VMID, "err", err)
-			return
-		}
-		_ = s.st.Audit(ctx, "system", "snapshot.delete", a.ID, fmt.Sprintf("vmid=%d name=%s (%s) job=%s", sn.VMID, sn.Name, why, id), "")
-		return // the rest on the next pass
-	}
+	_ = s.st.Audit(ctx, "system", "snapshot.delete", sn.AgentID, fmt.Sprintf("vmid=%d name=%s (%s) job=%s", sn.VMID, sn.Name, why, id), "")
 }

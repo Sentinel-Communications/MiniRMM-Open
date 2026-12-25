@@ -211,9 +211,15 @@ func Precheck(f *api.PVEFacts, node string, o Options, c Cluster, base *Baseline
 
 	// Versions: one major version across the cluster.
 	majors := map[string][]string{}
-	for n, v := range c.Versions {
-		m, _, _ := strings.Cut(v, ".")
-		majors[m] = append(majors[m], n)
+	for _, n := range f.Nodes {
+		v, known := c.Versions[n.Name]
+		if n.Name == node {
+			v, known = f.Version, true
+		}
+		if known {
+			m, _, _ := strings.Cut(v, ".")
+			majors[m] = append(majors[m], n.Name)
+		}
 	}
 	if len(majors) > 1 {
 		var parts []string
@@ -610,19 +616,6 @@ func Restore(f *api.PVEFacts, node string, done []api.PVEMove, moveBack bool) []
 			}
 		}
 	}
-	return out
-}
-
-// Order is the order nodes are updated in: by name, with the node that
-// runs the MiniRMM server last.
-func Order(nodes []string, serverNode string) []string {
-	out := append([]string(nil), nodes...)
-	sort.Slice(out, func(i, j int) bool {
-		if (out[i] == serverNode) != (out[j] == serverNode) {
-			return out[j] == serverNode
-		}
-		return out[i] < out[j]
-	})
 	return out
 }
 

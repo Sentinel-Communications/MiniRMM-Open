@@ -10,7 +10,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
@@ -129,6 +131,11 @@ func Collect(ctx context.Context, e Env, full bool) *api.PVEFacts {
 	}
 	if b, err := e.ReadFile("/proc/cpuinfo"); err == nil {
 		f.CPUModel = ParseCPUModel(b)
+	}
+	if b, err := e.ReadFile("/etc/pve/pve-root-ca.pem"); err == nil {
+		if p, _ := pem.Decode(b); p != nil {
+			f.ClusterID = fmt.Sprintf("%x", sha256.Sum256(p.Bytes))
+		}
 	}
 
 	// Cluster membership.

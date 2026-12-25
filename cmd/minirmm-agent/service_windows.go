@@ -113,6 +113,10 @@ func cmdService(args []string) error {
 }
 
 func serviceInstall(m *mgr.Mgr, cfgPath string) error {
+	// The 32-bit agent would miss installed programs and pending restarts.
+	if osutil.Emulated() {
+		return errors.New("this is the agent for 32-bit Windows, and this Windows is 64-bit: use minirmm-agent-windows-amd64.exe")
+	}
 	// The service runs as SYSTEM and trusts its config: it must be the one
 	// in the admin-only ProgramData folder, never a path users can write.
 	if !strings.EqualFold(filepath.Clean(cfgPath), filepath.Clean(config.DefaultPath)) {

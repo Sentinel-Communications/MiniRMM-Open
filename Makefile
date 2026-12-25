@@ -39,6 +39,7 @@ agents:
 	GOOS=linux GOARCH=amd64 go build $(GOFLAGS) -ldflags '$(LDFLAGS)' -o $(DIST)/minirmm-agent-linux-amd64 ./cmd/minirmm-agent
 	GOOS=linux GOARCH=arm64 go build $(GOFLAGS) -ldflags '$(LDFLAGS)' -o $(DIST)/minirmm-agent-linux-arm64 ./cmd/minirmm-agent
 	GOOS=windows GOARCH=amd64 go build $(GOFLAGS) -ldflags '$(LDFLAGS)' -o $(DIST)/minirmm-agent-windows-amd64.exe ./cmd/minirmm-agent
+	GOOS=windows GOARCH=386 go build $(GOFLAGS) -ldflags '$(LDFLAGS)' -o $(DIST)/minirmm-agent-windows-386.exe ./cmd/minirmm-agent
 
 # dist also copies the installer and writes checksums, ready for
 # deploy/install-server.sh to put in the server's download directory.
@@ -59,7 +60,7 @@ else
 endif
 	rm -f $(DIST)/*.manifest.json $(DIST)/*.sig
 	cp LICENSE THIRD_PARTY_LICENSES $(DIST)/
-	cd $(DIST) && sha256sum minirmm-server-linux-amd64 minirmm-server-linux-arm64 minirmm-agent-linux-amd64 minirmm-agent-linux-arm64 minirmm-agent-windows-amd64.exe install.sh install.ps1 install-server.sh proxmox-lxc.sh > SHA256SUMS
+	cd $(DIST) && sha256sum minirmm-server-linux-amd64 minirmm-server-linux-arm64 minirmm-agent-linux-amd64 minirmm-agent-linux-arm64 minirmm-agent-windows-amd64.exe minirmm-agent-windows-386.exe install.sh install.ps1 install-server.sh proxmox-lxc.sh > SHA256SUMS
 ifneq ($(RELEASE_KEY),)
 	$(MAKE) --no-print-directory sign
 endif
@@ -73,6 +74,7 @@ sign:
 	go run ./cmd/minirmm-release sign -key $(RELEASE_KEY) -version $(VERSION) -platform linux/amd64 $(DIST)/minirmm-agent-linux-amd64
 	go run ./cmd/minirmm-release sign -key $(RELEASE_KEY) -version $(VERSION) -platform linux/arm64 $(DIST)/minirmm-agent-linux-arm64
 	go run ./cmd/minirmm-release sign -key $(RELEASE_KEY) -version $(VERSION) -platform windows/amd64 $(DIST)/minirmm-agent-windows-amd64.exe
+	go run ./cmd/minirmm-release sign -key $(RELEASE_KEY) -version $(VERSION) -platform windows/386 $(DIST)/minirmm-agent-windows-386.exe
 	go run ./cmd/minirmm-release sign-sums -key $(RELEASE_KEY) $(DIST)/SHA256SUMS
 
 # export-public writes the tree for the public repo to EXPORT_DIR, which
@@ -102,11 +104,16 @@ licenses:
 test: vet-windows
 	go test ./...
 
+# The agent's code as a 32-bit program (numbers that don't fit an int there).
+test-32bit:
+	CGO_ENABLED=0 GOARCH=386 go test -count=1 ./cmd/minirmm-agent ./internal/agent/... ./internal/api/... ./internal/release/...
+
 vet: vet-windows
 	go vet ./...
 
 vet-windows:
-	GOOS=windows GOARCH=amd64 go vet ./cmd/minirmm-agent ./internal/agent/...
+	GOOS=windows GOARCH=amd64 go vet ./cmd/minirmm-agent ./internal/agent/... ./internal/installtest
+	GOOS=windows GOARCH=386 go vet ./cmd/minirmm-agent ./internal/agent/... ./internal/installtest
 
 clean:
 	rm -rf dist

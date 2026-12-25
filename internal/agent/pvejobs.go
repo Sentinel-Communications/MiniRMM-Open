@@ -77,7 +77,9 @@ func (a *Agent) pvePrecheckJob(ctx context.Context, job api.Job, out *jobs.Outpu
 	for _, e := range f.Errors {
 		out.Printf("warning: %s", e)
 	}
-	a.pveSentAt = time.Now()
+	if full {
+		a.pveSentAt = time.Now()
+	}
 	status := api.JobDone
 	if f.Node == "" || len(f.Nodes) == 0 {
 		status = api.JobFailed

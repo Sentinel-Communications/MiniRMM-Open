@@ -6,8 +6,9 @@ import (
 	"fmt"
 	"time"
 
-	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
+
+	"github.com/sentinel-communications/minirmm-open/internal/agent/osutil"
 )
 
 // systemBootID uses the BootId counter Windows keeps in the registry; it
@@ -22,6 +23,5 @@ func systemBootID() string {
 			return fmt.Sprintf("bootid-%d", n)
 		}
 	}
-	up := time.Duration(windows.DurationSinceBoot())
-	return fmt.Sprintf("boot-%d", time.Now().Add(-up).Unix()/60)
+	return fmt.Sprintf("boot-%d", time.Now().Add(-osutil.SinceBoot()).Unix()/60)
 }

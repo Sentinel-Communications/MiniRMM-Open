@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/sentinel-communications/minirmm-open/internal/api"
@@ -23,6 +25,8 @@ type NodeFacts struct {
 	Cluster   string
 	Facts     *api.PVEFacts
 	UpdatedAt time.Time
+	MachineID string
+	Seq       int // counts the node agents in the order they were confirmed
 }
 
 // nodeReport is what a node agent said, as it is stored.
@@ -81,9 +85,9 @@ func (s *Store) ListNodeFacts(ctx context.Context) ([]*NodeFacts, error) {
 	s.live.mu.Lock()
 	newer := maps.Clone(s.live.nodes)
 	s.live.mu.Unlock()
-	rows, err := s.db.QueryContext(ctx, `SELECT p.agent_id, p.node, p.cluster, p.facts, p.updated_at FROM pve_nodes p
+	rows, err := s.db.QueryContext(ctx, `SELECT p.agent_id, p.node, p.cluster, p.facts, p.updated_at, a.machine_id FROM pve_nodes p
 		JOIN agents a ON a.id = p.agent_id
-		WHERE a.revoked_at IS NULL AND a.role = 'pve-node' AND a.pve_confirmed_at IS NOT NULL ORDER BY p.node`)
+		WHERE a.revoked_at IS NULL AND a.role = 'pve-node' AND a.pve_confirmed_at IS NOT NULL ORDER BY a.pve_confirmed_at, a.rowid`)
 	if err != nil {
 		return nil, err
 	}
@@ -93,26 +97,28 @@ func (s *Store) ListNodeFacts(ctx context.Context) ([]*NodeFacts, error) {
 		var n NodeFacts
 		var js string
 		var at int64
-		if err := rows.Scan(&n.AgentID, &n.Node, &n.Cluster, &js, &at); err != nil {
+		if err := rows.Scan(&n.AgentID, &n.Node, &n.Cluster, &js, &at, &n.MachineID); err != nil {
 			return nil, err
 		}
 		if r := newer[n.AgentID]; r != nil && r.at.Unix() >= at {
 			js, at = r.facts, r.at.Unix()
 		}
-		n.UpdatedAt = time.Unix(at, 0)
+		n.UpdatedAt, n.Seq = time.Unix(at, 0), len(out)
 		n.Facts = &api.PVEFacts{}
 		if err := json.Unmarshal([]byte(js), n.Facts); err != nil {
 			return nil, err
 		}
 		out = append(out, &n)
 	}
+	slices.SortStableFunc(out, func(a, b *NodeFacts) int { return strings.Compare(a.Node, b.Node) })
 	return out, rows.Err()
 }
 
 // ConfirmNodeAgent records that an admin confirmed an agent as a Proxmox
 // node. Only agents that report the node role and are not revoked qualify.
+// Confirming one again changes nothing.
 func (s *Store) ConfirmNodeAgent(ctx context.Context, agentID string) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE agents SET pve_confirmed_at = ? WHERE id = ? AND role = 'pve-node' AND revoked_at IS NULL`,
+	res, err := s.db.ExecContext(ctx, `UPDATE agents SET pve_confirmed_at = coalesce(pve_confirmed_at, ?) WHERE id = ? AND role = 'pve-node' AND revoked_at IS NULL`,
 		time.Now().Unix(), agentID)
 	if err != nil {
 		return err

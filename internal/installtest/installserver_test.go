@@ -1,3 +1,5 @@
+//go:build !windows
+
 // Package installtest runs deploy/install-server.sh and deploy/proxmox-lxc.sh
 // in throwaway folders, with a test release key and fake release files.
 // Nothing outside the test's folders is touched: the scripts' test mode
@@ -45,10 +47,19 @@ func arch(t *testing.T) string {
 	return ""
 }
 
+// The agents of a pretend release: without the 32-bit Windows one, which
+// releases before 0.22.0 don't have.
+var fakeAgents = []string{"minirmm-agent-linux-amd64", "minirmm-agent-linux-arm64", "minirmm-agent-windows-amd64.exe"}
+
 // fakeRelease writes a release to a new folder: a pretend server that
 // prints its version, agents, installers and a SHA256SUMS signed with key.
 // extra files (such as install-server.sh) are added and listed in SHA256SUMS.
 func fakeRelease(t *testing.T, version string, key ed25519.PrivateKey, extra ...map[string]string) string {
+	t.Helper()
+	return fakeReleaseOf(t, version, key, fakeAgents, extra...)
+}
+
+func fakeReleaseOf(t *testing.T, version string, key ed25519.PrivateKey, agents []string, extra ...map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
 	files := map[string]string{
@@ -56,14 +67,13 @@ func fakeRelease(t *testing.T, version string, key ed25519.PrivateKey, extra ...
 		"install.sh":                      "# agent installer\n",
 		"install.ps1":                     "# agent installer\n",
 	}
-	for _, a := range []string{"minirmm-agent-linux-amd64", "minirmm-agent-linux-arm64", "minirmm-agent-windows-amd64.exe"} {
+	for _, a := range agents {
 		files[a] = "agent " + a + " " + version
 		man, _ := release.Build(strings.NewReader(files[a]), version, "linux/amd64", 1)
 		files[a+".manifest.json"] = string(man)
 		files[a+".sig"] = string(release.Sign(key, man))
 	}
-	listed := []string{"minirmm-server-linux-" + arch(t), "install.sh", "install.ps1",
-		"minirmm-agent-linux-amd64", "minirmm-agent-linux-arm64", "minirmm-agent-windows-amd64.exe"}
+	listed := append([]string{"minirmm-server-linux-" + arch(t), "install.sh", "install.ps1"}, agents...)
 	for _, x := range extra {
 		for name, body := range x {
 			files[name] = body
@@ -219,6 +229,61 @@ func TestServerInstallerNoDowngrade(t *testing.T) {
 	if out, err := runInstaller(t, sh, root, "--yes", "--no-backup", "--force", "--base-url", "file://"+older); err != nil {
 		t.Errorf("older release with --force: %v\n%s", err, out)
 	}
+}
+
+// Which agents a release has is up to its signed list: an upgrade from the
+// dashboard is run by the release before it, and going back by the newer one.
+func TestServerInstallerAgents(t *testing.T) {
+	needOpenSSL(t)
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	sh, root := script(t, "install-server.sh", pub), t.TempDir()
+	install := func(rel string) string {
+		t.Helper()
+		out, err := runInstaller(t, sh, root, "--yes", "--force", "--no-backup", "--base-url", "file://"+rel, "--ip", "192.0.2.10")
+		if err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return out
+	}
+	dl := filepath.Join(root, "var/lib/minirmm/dl")
+	offered := func(rel string, agents ...string) {
+		t.Helper()
+		for _, a := range agents {
+			for _, f := range []string{a, a + ".manifest.json", a + ".sig"} {
+				if got := readFile(t, filepath.Join(dl, f)); got == "" || got != readFile(t, filepath.Join(rel, f)) {
+					t.Errorf("%s is not the release's", f)
+				}
+			}
+		}
+		left, _ := filepath.Glob(filepath.Join(dl, "minirmm-agent-*"))
+		if len(left) != 3*len(agents) {
+			t.Errorf("want %d agents, got %q", len(agents), left)
+		}
+	}
+	old := fakeRelease(t, "1.2.3", priv)
+	install(old)
+	offered(old, fakeAgents...)
+	more := append([]string{"minirmm-agent-windows-386.exe", "minirmm-agent-plan9-riscv64"}, fakeAgents...)
+	next := fakeReleaseOf(t, "1.2.4", priv, more)
+	install(next)
+	offered(next, more...)
+	install(old)
+	offered(old, fakeAgents...)
+
+	// Every one of them is checked, and a list without any is no release.
+	bad := fakeReleaseOf(t, "1.2.5", priv, more)
+	if err := os.WriteFile(filepath.Join(bad, "minirmm-agent-windows-386.exe"), []byte("changed"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for want, rel := range map[string]string{
+		"checksum mismatch for minirmm-agent-windows-386.exe": bad,
+		"SHA256SUMS lists no agents":                          fakeReleaseOf(t, "1.2.5", priv, nil),
+	} {
+		if out, err := runInstaller(t, sh, root, "--yes", "--no-backup", "--base-url", "file://"+rel); err == nil || !strings.Contains(out, want) {
+			t.Errorf("want %q: %v\n%s", want, err, out)
+		}
+	}
+	offered(old, fakeAgents...)
 }
 
 // The server's account owns the data folder: a link it puts in place of the

@@ -537,10 +537,12 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 			notices = append(notices, n)
 		}
 	}
-	standalone := false
+	standalone, replaced, cluster := false, false, ""
+	var other *pveCluster
 	if a.Role == api.RolePVENode {
-		if cv, err := s.clusterView(ctx); err == nil {
-			standalone = cv.isStandalone(a.ID)
+		if cv, err := s.clusterView(ctx); err == nil && cv.Latest != nil {
+			standalone, replaced, cluster = cv.isStandalone(a.ID), cv.isReplaced(a.ID), cv.Latest.Cluster
+			other = cv.otherCluster(a.ID)
 		}
 	}
 	s.ui.Render(w, http.StatusOK, "host", "", struct {
@@ -556,7 +558,10 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		OpenTypes  map[string]bool
 		Actions    []jobAction
 		PVE        bool
-		Standalone bool // a Proxmox machine outside the cluster
+		Standalone bool        // a Proxmox machine outside the cluster
+		Replaced   bool        // a Proxmox node with a newer entry of the same name
+		Other      *pveCluster // the cluster it is in, if MiniRMM only watches that one
+		Cluster    string      // the one MiniRMM works with
 		Groups     []store.Group
 		Approval   string
 		Decision   *store.Approval
@@ -569,7 +574,7 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		Inv        hostInventory
 		Vulns      hostVulnTab
 		Containers hostContainers
-	}{p, v, tab, notices, views[:min(3, len(views))], hist, pkgs, views, open["scan"], open, jobActions, a.Role == api.RolePVENode, standalone, groups, apStatus, dec, hash, snaps, pveLink, relup, s.consoleCardFor(r, a), health, inv, vt, ct})
+	}{p, v, tab, notices, views[:min(3, len(views))], hist, pkgs, views, open["scan"], open, jobActions, a.Role == api.RolePVENode, standalone, replaced, other, cluster, groups, apStatus, dec, hash, snaps, pveLink, relup, s.consoleCardFor(r, a), health, inv, vt, ct})
 }
 
 // hostInventory is the host page's Inventory tab.

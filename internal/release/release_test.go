@@ -76,6 +76,7 @@ func TestBinaryName(t *testing.T) {
 		"linux/amd64":   "minirmm-agent-linux-amd64",
 		"linux/arm64":   "minirmm-agent-linux-arm64",
 		"windows/amd64": "minirmm-agent-windows-amd64.exe",
+		"windows/386":   "minirmm-agent-windows-386.exe",
 	} {
 		if got := BinaryName(pl); got != want {
 			t.Errorf("%s: %s, want %s", pl, got, want)

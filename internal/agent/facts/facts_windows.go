@@ -19,6 +19,7 @@ import (
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 
+	"github.com/sentinel-communications/minirmm-open/internal/agent/osutil"
 	"github.com/sentinel-communications/minirmm-open/internal/api"
 )
 
@@ -90,7 +91,7 @@ func IsPVEHost() bool { return false }
 // InContainer is always false on Windows.
 func InContainer() bool { return false }
 
-func uptimeSec() int64 { return int64(windows.DurationSinceBoot() / time.Second) }
+func uptimeSec() int64 { return int64(osutil.SinceBoot() / time.Second) }
 
 type memoryStatusEx struct {
 	Length               uint32

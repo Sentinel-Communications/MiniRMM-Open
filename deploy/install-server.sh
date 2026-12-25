@@ -222,12 +222,13 @@ put() {
 # --- the release files ---
 
 SERVER="minirmm-server-linux-$ARCH"
-AGENTS="minirmm-agent-linux-amd64 minirmm-agent-linux-arm64 minirmm-agent-windows-amd64.exe"
-# DOWNLOADS is what the server offers agents (its download folder); FILES
-# is everything this script needs.
-DOWNLOADS="install.sh install.ps1"
-for a in $AGENTS; do DOWNLOADS="$DOWNLOADS $a $a.manifest.json $a.sig"; done
-FILES="$SERVER $DOWNLOADS"
+
+# fetch FILE...: download them from the release.
+fetch() {
+	for f in "$@"; do
+		curl -fsSL --proto '=https,file' --retry 3 -o "$SRC/$f" "$BASE_URL/$f" || die "could not download $f"
+	done
+}
 
 if [ -n "$DIST" ]; then
 	[ -f "$DIST/$SERVER" ] || die "$DIST/$SERVER missing: run 'make dist' first"
@@ -245,11 +246,7 @@ else
 	SRC="$TMP/release"
 	mkdir "$SRC"
 	say "Downloading from $BASE_URL"
-	for f in SHA256SUMS SHA256SUMS.sig $FILES; do
-		curl -fsSL --proto '=https,file' --retry 3 -o "$SRC/$f" "$BASE_URL/$f" || die "could not download $f"
-	done
-	# This script, for upgrades from the dashboard (releases since 0.18.0).
-	curl -fsSL --proto '=https,file' --retry 3 -o "$SRC/install-server.sh" "$BASE_URL/install-server.sh" 2>/dev/null || rm -f "$SRC/install-server.sh"
+	fetch SHA256SUMS SHA256SUMS.sig
 fi
 
 # ed_pem KEY FILE writes a base64 ed25519 key as a PEM public key.
@@ -284,6 +281,19 @@ else
 	done
 	[ -n "$ok" ] || die "SIGNATURE CHECK FAILED: SHA256SUMS is not signed by any of this script's $n release key(s). Nothing was installed."
 	say "Release signature OK"
+fi
+# The agents are the ones the release lists. This copy of the script may be
+# older than the release (upgrades from the dashboard) or newer (going back).
+AGENTS=$(awk '{sub(/^\*/, "", $2)} $2 ~ /^minirmm-agent-[a-z0-9-]+(\.exe)?$/ {print $2}' "$SRC/SHA256SUMS")
+[ -n "$AGENTS" ] || die "SHA256SUMS lists no agents"
+# DOWNLOADS is what the server offers agents (its download folder).
+DOWNLOADS="install.sh install.ps1"
+for a in $AGENTS; do DOWNLOADS="$DOWNLOADS $a $a.manifest.json $a.sig"; done
+if [ -z "$DIST" ]; then
+	# shellcheck disable=SC2086
+	fetch "$SERVER" $DOWNLOADS
+	# This script, for upgrades from the dashboard (releases since 0.18.0).
+	curl -fsSL --proto '=https,file' --retry 3 -o "$SRC/install-server.sh" "$BASE_URL/install-server.sh" 2>/dev/null || rm -f "$SRC/install-server.sh"
 fi
 CHECK="$SERVER install.sh install.ps1 $AGENTS"
 [ ! -f "$SRC/install-server.sh" ] || CHECK="$CHECK install-server.sh"
@@ -430,6 +440,15 @@ UNIT
 	# The agent downloads, with their signatures and manifests (agents
 	# check those) and the checksums install.sh checks.
 	for f in $DOWNLOADS SHA256SUMS; do put "$SRC/$f" "$DATA/dl/$f"; done
+	# Going back to a release without one of the newer agents: its server
+	# doesn't know that platform, and would stop importing there.
+	for m in "$DATA"/dl/minirmm-agent-*.manifest.json; do
+		a="${m%.manifest.json}"
+		case " $DOWNLOADS " in
+		*" ${a##*/} "*) ;;
+		*) in_data rm -f "$a" "$m" "$a.sig" || : ;;
+		esac
+	done
 	[ ! -f "$SRC/SHA256SUMS.sig" ] || put "$SRC/SHA256SUMS.sig" "$DATA/dl/SHA256SUMS.sig"
 }
 

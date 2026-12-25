@@ -27,7 +27,7 @@ MiniRMM is a self-hosted tool for monitoring and patching the machines in a smal
 - Agents check in over mutual TLS, renew their certificates automatically and keep a job journal that survives restarts.
 - Agents reach the server on the LAN, through a Cloudflare tunnel, or both (`auto`).
 - Linux: Debian, Ubuntu, RHEL-family and Alpine, with systemd or OpenRC.
-- Windows (alpha): Windows 10 1803+, Windows 11 and Windows Server 2019+, as the "MiniRMM Agent" service.
+- Windows (alpha): Windows 10 1803+ (64-bit or 32-bit), Windows 11 and Windows Server 2019+, as the "MiniRMM Agent" service.
 
 **Patching**
 - Package scans with apt, dnf, apk and Windows Update: pending updates, security updates, reboot needed.
@@ -113,7 +113,7 @@ More options (`--help`), building it yourself and installing by hand: [Installin
 
 ```bash
 make test
-make dist        # dist/: servers and Linux agents (amd64, arm64), Windows agent (amd64), the installers, SHA256SUMS
+make dist        # dist/: servers and Linux agents (amd64, arm64), Windows agents (amd64, 386), the installers, SHA256SUMS
 make dist RELEASE_KEY=~/minirmm-release.key   # also signs the agents for self-update
 make dist SIGNED=1 && make sign RELEASE_KEY=…   # the same in two steps (how CI signs releases)
 make licenses    # regenerate THIRD_PARTY_LICENSES

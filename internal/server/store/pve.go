@@ -147,7 +147,7 @@ func (s *Store) FinishSnapshot(ctx context.Context, id int64, state, errMsg stri
 
 // MarkSnapshotDeleted records that retention deleted a snapshot (by guest and name).
 func (s *Store) MarkSnapshotDeleted(ctx context.Context, vmid int, name string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE snapshots SET state = ?, deleted_at = ? WHERE vmid = ? AND name = ? AND kind = 'snapshot' AND state = ?`,
+	_, err := s.db.ExecContext(ctx, `UPDATE snapshots SET state = ?, deleted_at = ? WHERE vmid = ? AND name = ? AND kind <> 'vzdump' AND state = ?`,
 		SnapDeleted, time.Now().Unix(), vmid, name, SnapOK)
 	return err
 }
@@ -157,9 +157,20 @@ func (s *Store) GetSnapshot(ctx context.Context, id int64) (*Snapshot, error) {
 	return scanSnapshot(s.db.QueryRowContext(ctx, `SELECT `+snapColumns+` FROM snapshots WHERE id = ?`, id))
 }
 
+// SnapshotsBefore lists the snapshots taken before t that nobody deleted
+// yet, oldest first, but not those of revoked hosts.
+func (s *Store) SnapshotsBefore(ctx context.Context, t time.Time) ([]*Snapshot, error) {
+	return s.snapshots(ctx, `kind = 'snapshot' AND state = ? AND created_at < ? AND agent_id IN (SELECT id FROM agents WHERE revoked_at IS NULL)
+		ORDER BY id`, SnapOK, t.Unix())
+}
+
 // ListSnapshots lists an agent's snapshots and backups, newest first.
 func (s *Store) ListSnapshots(ctx context.Context, agentID string, limit int) ([]*Snapshot, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+snapColumns+` FROM snapshots WHERE agent_id = ? ORDER BY id DESC LIMIT ?`, agentID, limit)
+	return s.snapshots(ctx, `agent_id = ? ORDER BY id DESC LIMIT ?`, agentID, limit)
+}
+
+func (s *Store) snapshots(ctx context.Context, where string, args ...any) ([]*Snapshot, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+snapColumns+` FROM snapshots WHERE `+where, args...)
 	if err != nil {
 		return nil, err
 	}

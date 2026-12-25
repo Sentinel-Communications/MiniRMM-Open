@@ -2,6 +2,28 @@
 
 Each version's section is also its release notes on GitHub. MiniRMM is alpha software: any version may change settings, the database or the agent protocol. The server upgrades its own database, and agents too old for the server are told to update.
 
+## 0.21.1 (2026-12-25)
+
+Fixes for more than one Proxmox cluster on a server, and an agent for 32-bit Windows.
+
+**Upgrading:** upgrade the server, then roll the new agents out.
+
+- **If you have more than one Proxmox cluster:** rolling updates now cover only the one whose node agent was confirmed first, and guests of the others get no snapshots. Check the guests you mapped by hand on **Proxmox › Guests**. Snapshots that were taken of the wrong guest are deleted when they are due, as long as the node agents of their cluster stay enrolled.
+- An upgrade through the dashboard leaves out the 32-bit Windows agent, because the installer of 0.21.0 and earlier doesn't know it. If you need it, run the new `install-server.sh` once on the server with `--force`.
+
+**New:**
+
+- The agent runs on 32-bit Windows 10 too. The command on **Hosts › Enroll** is the same: the installer picks the right agent.
+- `install-server.sh` takes the list of agents from the signed release. So later upgrades from the dashboard bring agents for new platforms along, and going back to an older release works.
+
+**Fixed:**
+
+- **Several Proxmox clusters on one server were treated as one.** If both had a guest with the same number, the snapshot before patching could be taken of the wrong one, and hosts kept losing their guest. MiniRMM now works with one cluster, the one whose node agent was confirmed first, and only watches the others. Several standalone machines without a cluster had the same problem; MiniRMM works with all of them (docs/install.md, "Several clusters or standalone machines").
+- Right before a snapshot through a node agent, MiniRMM checks once more that the guest is that host.
+- During a rolling node update, hosts could lose their guest for some minutes, and with it the snapshot before patching (node agents only).
+- A snapshot that somebody deleted in Proxmox kept MiniRMM from deleting any other on that node (node agents only). Deleting the snapshot of a release upgrade was tried again every hour, though it was gone.
+- After a node was enrolled again, rolling updates didn't start and snapshots waited for the old agent, until that one was revoked.
+
 ## 0.21.0 (2026-12-25)
 
 Fixes from a sixth audit of the whole code (docs/security-audit.md), and a server that looks after thousands of agents on small hardware.

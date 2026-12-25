@@ -87,6 +87,7 @@ jobs:
             dist/minirmm-agent-linux-amd64
             dist/minirmm-agent-linux-arm64
             dist/minirmm-agent-windows-amd64.exe
+            dist/minirmm-agent-windows-386.exe
             dist/install.sh
             dist/install.ps1
             dist/install-server.sh
@@ -134,7 +135,7 @@ jobs:
         run: |
           # Against the public-release key alone: that's the key it must
           # have been signed with.
-          for f in minirmm-agent-linux-amd64 minirmm-agent-linux-arm64 minirmm-agent-windows-amd64.exe; do
+          for f in minirmm-agent-linux-amd64 minirmm-agent-linux-arm64 minirmm-agent-windows-amd64.exe minirmm-agent-windows-386.exe; do
             go run ./cmd/minirmm-release verify -pub deploy/release-public.pub "dist/$f"
           done
           go run ./cmd/minirmm-release verify-sums -pub deploy/release-public.pub dist/SHA256SUMS

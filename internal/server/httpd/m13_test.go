@@ -78,6 +78,52 @@ func TestWindowsHost(t *testing.T) {
 	}
 }
 
+// TestWindows32: a host with 32-bit Windows gets the agent built for it,
+// by hand and in a rollout, and never the 64-bit one.
+func TestWindows32(t *testing.T) {
+	ts := startServer(t)
+	ctx := context.Background()
+	hash, _ := auth.HashPassword("correct horse battery")
+	_ = ts.st.CreateUser(ctx, "admin", hash)
+	b := newBrowser(t, ts)
+	b.loginFirst("admin", "correct horse battery")
+	tok, _, _ := ts.st.CreateEnrollToken(ctx, "t", 0, 5, time.Hour, "test")
+	c := newAgent(t, ts, ts.ca.RootFingerprint())
+	if _, err := c.Enroll(ctx, tok, api.Facts{
+		Hostname: "testwin10", OSID: "windows", OSVersion: "10.0.19045", Kernel: "10.0.19045.5247",
+		OSPretty: "Windows 10 Pro 22H2", Arch: "386", Role: api.RoleGuest, AgentVersion: "0.6.0", AgentTime: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	id := c.Identity().AgentID
+	upload := func(version, platform string) {
+		t.Helper()
+		bin := fakeBinary(version + platform)
+		man, sig := signRelease(t, testReleasePriv, version, platform, bin)
+		if f := flashOf(b.upload("/updates/upload", map[string][]byte{"binary": bin, "manifest": man, "signature": sig})); !strings.HasPrefix(f, "Imported "+version) {
+			t.Fatalf("import %s: %s", platform, f)
+		}
+	}
+	upload("0.6.3", "windows/amd64")
+	r, _ := b.post("/hosts/"+id+"/jobs", url.Values{"action": {"update-agent"}})
+	if f := flashOf(r); !strings.Contains(f, "no release for windows/386") {
+		t.Errorf("the 64-bit release: %s", f)
+	}
+	b.post("/updates/all", url.Values{})
+	if js, _ := ts.st.ListAllJobs(ctx, store.JobFilter{AgentID: id, Type: "update-agent"}, 1); len(js) > 0 {
+		t.Fatalf("64-bit release queued: %+v", js[0].Params)
+	}
+	upload("0.6.2", "windows/386")
+	if _, page := b.get("/updates"); !strings.Contains(page, "windows/386") {
+		t.Error("updates page: the 32-bit release is not listed")
+	}
+	r, _ = b.post("/hosts/"+id+"/jobs", url.Values{"action": {"update-agent"}})
+	js, _ := ts.st.ListAllJobs(ctx, store.JobFilter{AgentID: id, Type: "update-agent"}, 1)
+	if len(js) != 1 || js[0].Params[api.ParamPlatform] != "windows/386" || js[0].Params[api.ParamVersion] != "0.6.2" {
+		t.Fatalf("%s; update job: %+v", flashOf(r), js)
+	}
+}
+
 // TestWindowsScan: a Windows Update scan is stored with titles, channels
 // and sizes; optional updates and Defender definitions are not pending;
 // policy notes and the optional count show on the host page.

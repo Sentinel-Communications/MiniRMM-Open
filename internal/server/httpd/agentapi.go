@@ -427,8 +427,9 @@ func (s *Server) handleJobResult(w http.ResponseWriter, r *http.Request) {
 			_ = s.st.MarkSnapshotDeleted(r.Context(), vmid, before.Params[api.ParamName])
 		}
 	}
-	// A precheck brings fresh node facts.
-	if before != nil && before.Type == "pve-precheck" && res.Status == api.JobDone {
+	// A precheck brings fresh node facts, but not a health check: it leaves
+	// out the guests' settings, and with them what hosts are matched by.
+	if before != nil && before.Type == "pve-precheck" && before.Params[api.ParamScope] != "health" && res.Status == api.JobDone {
 		if ag, err := s.st.GetAgent(r.Context(), a.ID); err == nil && ag.Role == api.RolePVENode {
 			if f := factsFromOutput(res.Output); f != nil && f.Node != "" {
 				if err := s.st.SaveNodeFacts(r.Context(), a.ID, f); err != nil {

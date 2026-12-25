@@ -117,13 +117,14 @@ The Windows agent is being built in steps. 0.13.0-alpha.6 has every step of the 
 ```powershell
 curl.exe -fsSk --pinnedpubkey "sha256//PIN" -o "$env:ProgramFiles\minirmm-install.ps1" https://SERVER:8443/dl/install.ps1; powershell -NoProfile -ExecutionPolicy Bypass -File "$env:ProgramFiles\minirmm-install.ps1" -BaseUrl https://SERVER:8443/dl -Pin "sha256//PIN" -Server SERVER:8444 -CaFp FINGERPRINT -Token TOKEN
 ```
-- **Needs:** Windows 10 1803 or later, or Windows Server 2019 or later, which have `curl.exe`.
+- **Needs:** Windows 10 1803 or later, or Windows Server 2019 or later, which have `curl.exe`. 64-bit and 32-bit Windows both work; the installer picks the agent.
+  - **"The server doesn't offer the agent for 32-bit Windows":** a server upgraded from the dashboard from 0.21.0 or earlier lacks that one file. Run the release's `install-server.sh` once more on the server, with `--force`.
 - **Why `Program Files`:** only administrators can change files there, so no other program can swap the script or the agent before it runs. The installer deletes its downloads and itself when it is done.
 - **Every download is pinned** to the server's key, as on Linux.
   - **Why `curl.exe`, not `Invoke-WebRequest`:** in Windows PowerShell 5.1, `Invoke-WebRequest` fails with "The underlying connection was closed". It offers only old TLS versions by default, and even forced to TLS 1.2 it failed on the first test machine. `curl.exe` uses Windows' own TLS settings, which include TLS 1.3.
 - **What `install.ps1` checks** before it runs anything it downloaded:
   - the agent's SHA-256 against `SHA256SUMS`;
-  - the release signature (Ed25519) of its manifest, and that the manifest matches the binary and says `windows/amd64`. .NET Framework has no Ed25519, so the script has its own checker in PowerShell. It tests itself on an RFC 8032 test vector first, and refuses to install if that test fails. `-SkipSignature` installs on the checksum alone.
+  - the release signature (Ed25519) of its manifest, and that the manifest matches the binary and says `windows/amd64` (`windows/386` on 32-bit Windows). .NET Framework has no Ed25519, so the script has its own checker in PowerShell. It tests itself on an RFC 8032 test vector first, and refuses to install if that test fails. `-SkipSignature` installs on the checksum alone.
 - **What it does:** enrolls, then installs and starts the **MiniRMM Agent** service.
   - **The service:** the agent is copied to `C:\Program Files\MiniRMM\minirmm-agent.exe`. The service runs as LocalSystem, starts automatically (delayed), and is restarted after a failure.
   - **Re-running it** on an installed host replaces the service and re-enrolls, which creates a new host on the dashboard.
@@ -135,7 +136,7 @@ curl.exe -fsSk --pinnedpubkey "sha256//PIN" -o "$env:ProgramFiles\minirmm-instal
 - **Re-running it:** hosts that are already enrolled are skipped, so it is safe to run again.
 
 **Install by hand** (what `install.ps1` does), in an elevated PowerShell:
-1. Download the agent with `curl.exe -k -o "$env:ProgramFiles\minirmm-agent.exe" https://SERVER:8443/dl/minirmm-agent-windows-amd64.exe`, and compare `(Get-FileHash "$env:ProgramFiles\minirmm-agent.exe").Hash` with `SHA256SUMS`.
+1. Download the agent with `curl.exe -k -o "$env:ProgramFiles\minirmm-agent.exe" https://SERVER:8443/dl/minirmm-agent-windows-amd64.exe` (on 32-bit Windows `minirmm-agent-windows-386.exe`), and compare `(Get-FileHash "$env:ProgramFiles\minirmm-agent.exe").Hash` with `SHA256SUMS`.
 2. Enroll: `& "$env:ProgramFiles\minirmm-agent.exe" enroll --server SERVER:8444 --ca-fp FINGERPRINT --token TOKEN`.
 3. Install the service: `& "$env:ProgramFiles\minirmm-agent.exe" service install`. It copies the agent to `C:\Program Files\MiniRMM`; delete the downloaded file.
 
@@ -185,7 +186,7 @@ curl.exe -fsSk --pinnedpubkey "sha256//PIN" -o "$env:ProgramFiles\minirmm-instal
 - **Restricted PowerShell:** if PowerShell runs in Constrained Language Mode (AppLocker, WDAC), the scan fails and says so. The Windows Update API isn't reachable from it.
 
 **Updates from the dashboard:**
-- **Releasing:** `make dist RELEASE_KEY=…` signs `minirmm-agent-windows-amd64.exe` with the other agents, and `release import` and the GitHub fetch take it as `windows/amd64`. Windows hosts are offered Windows releases only.
+- **Releasing:** `make dist RELEASE_KEY=…` signs `minirmm-agent-windows-amd64.exe` and `minirmm-agent-windows-386.exe` with the other agents, and `release import` and the GitHub fetch take them as `windows/amd64` and `windows/386`. A host is offered only releases for its own platform.
 - **On the host:** the agent downloads the new version, checks its signature and runs it once (`version`). Then:
   1. It keeps the old program as `minirmm-agent.exe.prev`, moves the running file aside (`minirmm-agent.exe.old-…`, since Windows won't overwrite a running program) and puts the new one in place.
   2. It starts the update guard (the old program, detached from the service). The guard restarts the service.
@@ -212,6 +213,20 @@ pve_host_jobs: true
 The server cannot change this setting; that is deliberate. Without it, the node still reports the cluster (the **Proxmox › Cluster** page works), but it refuses every node job, and a rolling update stops at its first step with that reason.
 
 **Confirm each node agent on the Cluster page.** An agent reports its role itself, so a compromised guest could claim to be a node too. A new node agent is listed under **Node agents waiting for confirmation**, with the node name it reports and its address. Its cluster facts are not used, and rolling updates leave it out, until you click **Confirm as node**. If an agent stops reporting the node role, its confirmation is dropped. Node agents that existed before the upgrade to milestone 10 were confirmed by the upgrade.
+
+### Several clusters or standalone machines
+
+VM numbers repeat in every Proxmox cluster, and MiniRMM knows a guest by its number. So one server works with **one cluster**:
+- It is the cluster whose node agent you confirmed first, no matter which one reports last. If all its agents are silent for 7 days, MiniRMM works with the next cluster until they report again.
+- Nodes of other clusters, and standalone Proxmox machines beside the cluster, are **only watched**: they show their health, updates and alerts like any host, but get no rolling updates, and MiniRMM takes no snapshots of their guests. The Cluster page lists the nodes of other clusters.
+- Hosts that are guests there can still be patched. They aren't matched, so for a policy with **Snapshot each guest before patching it**, your choice under **When there is no snapshot** counts. The host's page says where the guest is.
+- To work with another cluster instead, revoke the node agents of the first one. To manage two clusters fully, run two MiniRMM servers.
+
+With an API token, the guests and snapshots are those of the cluster at that address. Use the cluster whose node agents you confirmed first.
+
+**Without a cluster**, MiniRMM works with all your standalone Proxmox machines, and a rolling update takes one after the other. If two of them have a guest with the same number, MiniRMM uses the one on the machine you confirmed first and leaves the other out, as above; the Cluster page marks it. If one is a copy of the other, for example for emergencies, MiniRMM uses the one that runs.
+
+Node agents before 0.21.1 don't say which cluster they are in. Two clusters with the same name and the same node names can be told apart only when their agents are updated.
 
 ### The Cluster page
 
@@ -275,7 +290,7 @@ Any failure stops the run and sends the "Rolling node run stopped" alert, saying
 
 ### Snapshots through node agents
 
-Instead of an API token, **Settings › Proxmox › Method: node agents** lets the node agents report the guests (for mapping) and take the snapshots before guest patching (`pve-snapshot` jobs on the node that hosts the guest). Retention deletes old `minirmm-*` snapshots through the same agents. This way needs `pve_host_jobs: true` on the nodes and has no vzdump fallback.
+Instead of an API token, **Settings › Proxmox › Method: node agents** lets the node agents report the guests (for mapping) and take the snapshots before guest patching (`pve-snapshot` jobs on the node that hosts the guest). Retention deletes old `minirmm-*` snapshots through the same agents, where they were taken. One that you already deleted in Proxmox counts as deleted. This way needs `pve_host_jobs: true` on the nodes and has no vzdump fallback.
 
 ## Optional: Ansible
 
@@ -441,7 +456,7 @@ Then press **Test connection**. If the fingerprint is wrong, the error shows the
 
 Every 10 minutes, and on **Sync now** on **Proxmox › Guests**, MiniRMM reads the cluster's guests. It matches each host by SMBIOS UUID (VMs), then by MAC address (containers, and VMs without a match).
 
-A host that matches several guests, or two hosts that match one guest (clones with the same MAC or UUID), is not guessed. It is listed with a note, and you map it by hand on **Proxmox › Guests**. Use **not a Proxmox guest** for hosts outside the cluster: they are patched without snapshots.
+A host that matches several guests, or two hosts that match one guest (clones with the same MAC or UUID), is not guessed. It is listed with a note, and you map it by hand on **Proxmox › Guests**. Use **not a Proxmox guest** for hosts outside the cluster: they are patched without snapshots. With more than one cluster, or several standalone machines, see [Several clusters or standalone machines](#several-clusters-or-standalone-machines).
 
 A mapped guest that migrates to another node is followed automatically.
 
