@@ -69,7 +69,7 @@ jobs:
       - name: Test
         run: |
           make vet
-          go test ./... -count=1
+          bash tools/ci-test.sh ./... -count=1
       - name: Build (unsigned, keys built in)
         env:
           VERSION: ${{ steps.version.outputs.version }}
