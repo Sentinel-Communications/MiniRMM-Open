@@ -111,7 +111,7 @@ func TestLongLists(t *testing.T) {
 	if err := ts.st.DB().QueryRow(`SELECT body FROM alerts WHERE type = 'run-summary'`).Scan(&text); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(text, "448 done, 1 failed, 1 skipped") || !strings.Contains(text, "Only 200 of the 450 hosts") || !strings.Contains(text, "host0333") || strings.Count(text, "\nhost0") != 200 {
+	if !strings.Contains(text, "448 up to date, 1 failed, 1 skipped") || !strings.Contains(text, "Only 200 of the 450 hosts") || !strings.Contains(text, "host0333") || strings.Count(text, "\nhost0") != 200 {
 		t.Errorf("summary: %.600s", text)
 	}
 

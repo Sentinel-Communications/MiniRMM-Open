@@ -588,6 +588,54 @@ type RunHost struct {
 	Order      int       // its place in the patch order when the run started; 0 in CreateRun: PatchNormal
 }
 
+// Results of the hosts of a patch run, instead of HostDone.
+const (
+	ResultPatched  = "patched"
+	ResultUpToDate = "up to date"
+)
+
+// Result is a host's state in a run of a kind, as people see it. In a patch
+// run a host is also done, without a job, if it has nothing to install.
+func (h RunHost) Result(kind string) string {
+	switch {
+	case h.State != HostDone || kind != RunKindPatch:
+		return h.State
+	case h.PatchJob == "":
+		return ResultUpToDate
+	}
+	return ResultPatched
+}
+
+// HostRun is a run that a host was part of.
+type HostRun struct {
+	RunHost
+	Kind, GroupName, Trigger string
+	StartedAt                time.Time
+}
+
+// HostRuns lists the patch runs and node updates that a host was part of,
+// newest first. Rollouts of the agent have their own page, and always a job.
+func (s *Store) HostRuns(ctx context.Context, agentID string, limit int) ([]HostRun, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT r.id, r.kind, r.group_name, r.trigger, r.started_at, h.state, coalesce(h.patch_job, ''), h.detail
+		FROM run_hosts h JOIN runs r ON r.id = h.run_id WHERE h.agent_id = ? AND r.kind != ?
+		ORDER BY r.started_at DESC, r.rowid DESC LIMIT ?`, agentID, RunKindRollout, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []HostRun
+	for rows.Next() {
+		h := HostRun{RunHost: RunHost{AgentID: agentID}}
+		var started int64
+		if err := rows.Scan(&h.RunID, &h.Kind, &h.GroupName, &h.Trigger, &started, &h.State, &h.PatchJob, &h.Detail); err != nil {
+			return nil, err
+		}
+		h.StartedAt = time.Unix(started, 0)
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
 // CreateRun stores a new run and its hosts.
 func (s *Store) CreateRun(ctx context.Context, r *Run, hosts []RunHost) error {
 	pol, err := json.Marshal(r.Policy)
@@ -823,9 +871,12 @@ func (r *Run) RunLabel() string {
 	return fmt.Sprintf("%s · %s · %s", r.GroupName, r.Policy.ApprovalMode, r.Policy.Scope)
 }
 
+// RunKindPatch is a patch run of a group's hosts.
+const RunKindPatch = "patch"
+
 func kindOr(k string) string {
 	if k == "" {
-		return "patch"
+		return RunKindPatch
 	}
 	return k
 }

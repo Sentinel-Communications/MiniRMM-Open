@@ -10,10 +10,11 @@ import (
 	"github.com/sentinel-communications/minirmm-open/internal/api"
 )
 
-// Scan is an agent's latest scan summary.
+// Scan is an agent's latest scan summary. Its times are by the server's clock
+// (up to 0.22.0 ScannedAt and AttemptedAt were by the host's).
 type Scan struct {
 	Manager         string
-	ScannedAt       time.Time // last successful scan (agent clock)
+	ScannedAt       time.Time // last successful scan
 	AttemptedAt     time.Time // last scan, ok or not
 	ReceivedAt      time.Time
 	Error           string // set when the last attempt failed
@@ -47,8 +48,8 @@ const (
 	maxField        = 512
 )
 
-// ErrStaleScan is returned for a report older than the stored one (a
-// delayed resend); the caller treats it as accepted.
+// ErrStaleScan is returned for a report that is stored already, or older than
+// the stored one (see staleReport); the caller treats it as accepted.
 var ErrStaleScan = errors.New("store: older than the stored scan")
 
 func clip(s string) string { return api.Clip(s, maxField) }
@@ -67,34 +68,38 @@ func clipList(in []string, n int) []string {
 // SaveScan stores a scan report. A successful scan replaces the package list;
 // a failed one only records the error (and reboot state, which is checked
 // separately). Older reports than the stored one are ignored.
-func (s *Store) SaveScan(ctx context.Context, agentID string, r *api.ScanReport) error {
+func (s *Store) SaveScan(ctx context.Context, agentID string, r *api.ScanReport, now time.Time) error {
 	if len(r.Packages) > MaxScanPackages {
 		return errors.New("store: too many packages in scan")
+	}
+	offset, err := s.clockOffset(ctx, agentID)
+	if err != nil {
+		return err
 	}
 	tx, err := s.db.BeginTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	var prevMS sql.NullInt64
-	err = tx.QueryRowContext(ctx, `SELECT report_ms FROM scans WHERE agent_id = ?`, agentID).Scan(&prevMS)
+	var prevMS, prevReceived int64
+	at, ms := serverTime(r.ScannedAt, offset, now).Unix(), r.ScannedAt.UnixMilli()
+	err = tx.QueryRowContext(ctx, `SELECT report_ms, received_at FROM scans WHERE agent_id = ?`, agentID).Scan(&prevMS, &prevReceived)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	at, ms := r.ScannedAt.Unix(), r.ScannedAt.UnixMilli()
-	if prevMS.Valid && ms <= prevMS.Int64 {
-		return ErrStaleScan // a resend of this report or an older one
+	if err == nil && staleReport(ms, prevMS, time.Unix(prevReceived, 0), now) {
+		return ErrStaleScan
 	}
 	reasons, _ := json.Marshal(clipList(r.RebootReasons, 50))
 	svcs, _ := json.Marshal(clipList(r.ServicesRestart, 500))
-	now := time.Now().Unix()
+	received := now.Unix()
 	reboot := boolInt(r.RebootRequired)
 
 	if r.Error != "" {
 		_, err = tx.ExecContext(ctx, `INSERT INTO scans (agent_id, manager, attempted_at, received_at, report_ms, error, reboot_required, reboot_reasons, services_restart, reboot_since)
 			VALUES (?1, ?2, ?3, ?4, ?9, ?5, ?6, ?7, ?8, CASE WHEN ?6 = 1 THEN ?4 END)
 			ON CONFLICT(agent_id) DO UPDATE SET manager = ?2, attempted_at = ?3, received_at = ?4, report_ms = ?9, error = ?5`,
-			agentID, clip(r.Manager), at, now, clip(r.Error), reboot, string(reasons), string(svcs), ms)
+			agentID, clip(r.Manager), at, received, clip(r.Error), reboot, string(reasons), string(svcs), ms)
 		if err != nil {
 			return err
 		}
@@ -122,7 +127,7 @@ func (s *Store) SaveScan(ctx context.Context, agentID string, r *api.ScanReport)
 			pending = ?5, security = ?6, security_known = ?7, removals = ?8, reboot_required = ?9, reboot_reasons = ?10,
 			services_restart = ?11, held = ?12, refresh_warnings = ?13, notes = ?15, optional = ?16, program_notes = ?17,
 			reboot_since = CASE WHEN ?9 = 1 THEN coalesce(scans.reboot_since, ?4) END`,
-		agentID, clip(r.Manager), at, now, pending, security, boolInt(r.SecurityKnown), removals,
+		agentID, clip(r.Manager), at, received, pending, security, boolInt(r.SecurityKnown), removals,
 		reboot, string(reasons), string(svcs), string(held), refresh, ms, string(notes), r.Optional(), string(programNotes))
 	if err != nil {
 		return err

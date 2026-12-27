@@ -232,15 +232,15 @@ func TestWindowsAuto(t *testing.T) {
 		state, detail   string
 		params, updates string // extras and programs of the job
 	}{
-		{"nothing ticked", "all", extra, nil, store.HostDone, "up to date", "", ""},
+		{"nothing ticked", "all", extra, nil, store.HostDone, "nothing to install", "", ""},
 		{"drivers", "security", extra, []string{"driver"}, store.HostPatching, "0 updates in scope, 1 optional", "driver", ""},
 		{"kinds", "all", append(extra, secUpdate), []string{"feature", "other"}, store.HostPatching, "1 updates in scope, 2 optional", "feature,other", ""},
 		{"programs", "all", append(extra, secUpdate), []string{"programs"}, store.HostPatching, "1 updates in scope, 1 program", "", `["A.A"]`},
 		{"all of it", "security", append(extra, secUpdate, program("B.B", "3")), []string{"driver", "other", "feature", "programs"}, store.HostPatching,
 			"1 updates in scope, 3 optional, 2 programs", "driver,other,feature", `["A.A","B.B"]`},
-		{"only programs left alone", "all", []api.PackageUpdate{program("Self.Updating", "2")}, []string{"programs"}, store.HostDone, "up to date", "", ""},
+		{"only programs left alone", "all", []api.PackageUpdate{program("Self.Updating", "2")}, []string{"programs"}, store.HostDone, "nothing to install", "", ""},
 		// An agent from before 0.22 doesn't say what an optional update is.
-		{"no kinds", "all", []api.PackageUpdate{optionalUpdate("x", "")}, []string{"driver", "other", "feature"}, store.HostDone, "up to date", "", ""},
+		{"no kinds", "all", []api.PackageUpdate{optionalUpdate("x", "")}, []string{"driver", "other", "feature"}, store.HostDone, "nothing to install", "", ""},
 	} {
 		auto(c.scope, "Self.*", c.extras...)
 		w.scan(c.pkgs...)
@@ -349,7 +349,10 @@ func TestWindowsApprove(t *testing.T) {
 	w.answer(api.JobDone, "0 of 1 programs updated\nprograms not updated: Program A.A (x)")
 	w.ts.srv.RunEngineOnce(w.ctx, time.Now())
 	status("just used", "-")
-	w.send(time.Now().Add(time.Minute), program("A.A", "2"))
+	if _, err := w.ts.st.DB().Exec(`UPDATE approvals SET updated_at = updated_at - 60`); err != nil { // a minute later
+		t.Fatal(err)
+	}
+	w.send(time.Now(), program("A.A", "2"))
 	status("still there", "needs-approval")
 
 	// A rejection is for this version.

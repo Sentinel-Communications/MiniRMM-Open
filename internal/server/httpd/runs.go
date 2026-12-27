@@ -160,7 +160,7 @@ func (s *Server) startRun(ctx context.Context, g store.Group, p store.Policy, tr
 		}
 		hosts = append(hosts, store.RunHost{AgentID: a.ID, Hostname: name, State: store.HostPending, Order: a.PatchOrder})
 	}
-	r := &store.Run{GroupID: g.ID, GroupName: g.Name, Policy: p, Trigger: trigger, CreatedBy: by,
+	r := &store.Run{Kind: store.RunKindPatch, GroupID: g.ID, GroupName: g.Name, Policy: p, Trigger: trigger, CreatedBy: by,
 		StartedAt: start, WindowEnd: start.Add(time.Duration(p.WindowMinutes) * time.Minute)}
 	if err := s.st.CreateRun(ctx, r, hosts); err != nil {
 		return nil, err
@@ -273,7 +273,7 @@ func (s *Server) advance(ctx context.Context, r *store.Run, now time.Time) error
 	counts := map[string]int{}
 	done := true
 	for _, h := range hosts {
-		counts[h.State]++
+		counts[h.Result(r.Kind)]++
 		if !store.HostFinal(h.State) {
 			done = false
 		}
@@ -321,8 +321,9 @@ func waitingWhy(detail string) string {
 	return " (" + detail + ")"
 }
 
+// runSummary counts the hosts of a run by their result.
 func runSummary(c map[string]int) string {
-	order := []string{store.HostDone, store.HostFailed, store.HostNeedsReapproval, store.HostWaitingApproval, store.HostSkipped,
+	order := []string{store.ResultPatched, store.ResultUpToDate, store.HostDone, store.HostFailed, store.HostNeedsReapproval, store.HostWaitingApproval, store.HostSkipped,
 		store.HostSnapshotting, store.HostPatching, store.HostRebooting, store.HostPending}
 	var parts []string
 	for _, st := range order {
@@ -435,6 +436,9 @@ func (s *Server) queuePatch(ctx context.Context, r *store.Run, h *store.RunHost,
 	return nil
 }
 
+// nothingPending is why a run gives a host no job.
+const nothingPending = "nothing to install"
+
 // planHost decides what a run does on a host under its policy: the patch
 // job parameters, or a final state when there is nothing to do or it waits
 // for an approval.
@@ -475,7 +479,11 @@ func (s *Server) planHost(ctx context.Context, p store.Policy, a *store.Agent) (
 			n = sc.Security
 		}
 		if n+optional+len(programs) == 0 {
-			return nil, 0, store.HostDone, "up to date", nil
+			detail := nothingPending
+			if others := sc.Pending - n; others > 0 {
+				detail = fmt.Sprintf("no security updates pending; %d other%s, which this policy leaves out", others, plural(others))
+			}
+			return nil, 0, store.HostDone, detail, nil
 		}
 		params[api.ParamScope] = p.Scope
 		what := fmt.Sprintf("%d updates in scope", n)
@@ -525,7 +533,7 @@ func (s *Server) planHost(ctx context.Context, p store.Policy, a *store.Agent) (
 	if upgrades == 0 {
 		n := sc.Pending + optional + len(programs)
 		if n == 0 {
-			return nil, 0, store.HostDone, "up to date", nil
+			return nil, 0, store.HostDone, nothingPending, nil
 		}
 		return nil, 0, store.HostWaitingApproval, fmt.Sprintf("%d updates pending approval", n), nil
 	}

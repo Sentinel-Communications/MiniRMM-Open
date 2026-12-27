@@ -2,6 +2,25 @@
 
 Each version's section is also its release notes on GitHub. MiniRMM is alpha software: any version may change settings, the database or the agent protocol. The server upgrades its own database, and agents too old for the server are told to update.
 
+## 0.22.1 (2026-12-27)
+
+Patch runs say more clearly what they did, and hosts with a wrong clock are handled correctly.
+
+**Upgrading:** upgrade the server, then roll the new agents out. The database stays as it is, so going back to 0.22.0 needs no backup.
+
+**Patch runs:**
+
+- A run tells hosts that it **patched** from those that were **up to date**. Until now both were "done". Older runs keep their old summary line.
+- **The host page lists the last runs the host was part of,** with the result, under **Jobs and history**. A host that is up to date gets no job, so its page showed no trace of the run.
+- **Approvals:** the button that approved a host is gone once the host is approved. What stays either approves more or takes the approval back. Each group shows when its next run starts.
+
+**Fixed:**
+
+- **After a host's clock was set back, MiniRMM ignored its package scans** until that clock had passed the old time again: for three hours, say, after a wrong time zone was corrected. The agent waited that much longer, too, before it scanned again by itself. Now it scans at once after such a change.
+- Times of scans, jobs and inventories from a host with a wrong clock were off as well, such as "-10797s ago". If the clock was more than an hour behind, a release upgrade couldn't start: its precheck always looked too old.
+- The warning about a clock says how far off it is in plain words ("3 hours ahead"), and when the time zone is the likely reason.
+- **Windows:** the page said that a restart had most likely undone an update even if there was no restart since. It also says now that LTSC editions come without winget.
+
 ## 0.22.0 (2026-12-25)
 
 Fewer and better alerts, an order for patching, and more on Windows: other programs, drivers and previews on a schedule, antivirus and BitLocker.

@@ -32,7 +32,8 @@ type Inventory struct {
 }
 
 // SaveInventory replaces a host's inventory. hash identifies the content:
-// the same hash only moves the collection time.
+// the same hash only moves the collection time (now: agents send it as soon
+// as they have it).
 func (s *Store) SaveInventory(ctx context.Context, agentID, hash string, inv *api.Inventory, now time.Time) (changed bool, err error) {
 	tx, err := s.db.BeginTx(ctx)
 	if err != nil {
@@ -46,7 +47,7 @@ func (s *Store) SaveInventory(ctx context.Context, agentID, hash string, inv *ap
 	}
 	clipHardware(&inv.Hardware)
 	if old == hash {
-		_, err = tx.ExecContext(ctx, `UPDATE inventory SET collected_at = ? WHERE agent_id = ?`, inv.CollectedAt.Unix(), agentID)
+		_, err = tx.ExecContext(ctx, `UPDATE inventory SET collected_at = ? WHERE agent_id = ?`, now.Unix(), agentID)
 		if err != nil {
 			return false, err
 		}
@@ -61,7 +62,7 @@ func (s *Store) SaveInventory(ctx context.Context, agentID, hash string, inv *ap
 		ON CONFLICT(agent_id) DO UPDATE SET hardware = excluded.hardware, manager = excluded.manager, error = excluded.error,
 		software_n = excluded.software_n, hash = excluded.hash, collected_at = excluded.collected_at, changed_at = excluded.changed_at, sources = excluded.sources,
 		docker = excluded.docker, containers_error = excluded.containers_error, software_hash = excluded.software_hash`,
-		agentID, string(hw), inv.Manager, inv.Error, len(inv.Software), hash, inv.CollectedAt.Unix(), now.Unix(), boolInt(inv.Sources), boolInt(inv.Docker), inv.ContainersError, hex.EncodeToString(software.Sum(nil)[:16])); err != nil {
+		agentID, string(hw), inv.Manager, inv.Error, len(inv.Software), hash, now.Unix(), now.Unix(), boolInt(inv.Sources), boolInt(inv.Docker), inv.ContainersError, hex.EncodeToString(software.Sum(nil)[:16])); err != nil {
 		return false, err
 	}
 	if err := saveSoftwareTx(ctx, tx, agentID, inv.Software); err != nil {

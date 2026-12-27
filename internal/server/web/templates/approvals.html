@@ -5,7 +5,7 @@
 {{range .Groups}}{{if .Rows}}{{$g := .}}
 <section class="card">
   <div class="head">
-    <h2>{{.G.Name}} <span class="muted small">{{.Mode}}{{if .Review}} · {{.Review}} to review{{end}}</span></h2>
+    <h2>{{.G.Name}} <span class="muted small">{{.Mode}} · {{if .Review}}{{.Review}} to review{{else}}nothing to review{{end}} · {{if isZero .Next}}no run scheduled{{else}}next run {{date .Next}}{{end}}</span></h2>
     {{if .Review}}
     <form method="post" action="/approvals/group/{{.G.ID}}/security" class="inline" data-confirm="Approve the pending security updates on every host in {{.G.Name}} that needs a decision?">
       <input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="small ghost">Approve all security</button>
@@ -28,14 +28,13 @@
     <td>{{ago .Scan.ScannedAt}}</td>
     <td><div class="rowactions">
       {{$row := .}}
-      {{range $k := list "all" "security" "optional" "reject"}}
-      {{if and (or (ne $k "security") (and $row.Scan.SecurityKnown $row.Counts.Security)) (or (ne $k "optional") $row.Counts.Optional)}}
+      {{range .Choices}}
       <form method="post" action="/approvals/{{$row.A.ID}}">
         <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="hash" value="{{$row.Hash}}">
-        <input type="hidden" name="kind" value="{{$k}}"><input type="hidden" name="back" value="/approvals">
-        <button type="submit" class="small{{if eq $k "reject"}} bad{{else if eq $k "optional"}} ghost{{else if and (eq $k "all") $row.Scan.SecurityKnown $row.Counts.Security}} ghost{{end}}">{{if eq $k "all"}}Approve all{{else if eq $k "security"}}Approve security{{else if eq $k "optional"}}Approve all + optional{{else}}Reject{{end}}</button>
+        <input type="hidden" name="kind" value="{{.Kind}}"><input type="hidden" name="back" value="/approvals">
+        <button type="submit" class="small {{.Class}}">{{.Label}}</button>
       </form>
-      {{end}}{{end}}
+      {{end}}
     </div></td>
   </tr>
   <tr class="detail"><td colspan="8"><details><summary>{{len .Packages}} package{{if ne (len .Packages) 1}}s{{end}}</summary>

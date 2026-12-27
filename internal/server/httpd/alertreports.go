@@ -108,7 +108,7 @@ func (s *Server) runEnded(ctx context.Context, r *store.Run, state, summary stri
 		if name == "" {
 			name = h.AgentID
 		}
-		rows = append(rows, []string{name, h.State, oneLineDetail(h.Detail)})
+		rows = append(rows, []string{name, h.Result(r.Kind), oneLineDetail(h.Detail)})
 		if h.State == store.HostFailed {
 			failed = append(failed, name+": "+oneLineDetail(h.Detail))
 		}

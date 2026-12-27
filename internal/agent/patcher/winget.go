@@ -78,7 +78,7 @@ var wingetCodes = map[uint32]string{
 	0xC0000135:         "winget can't start: the Visual C++ runtime is missing",
 }
 
-var errNoWinget = errors.New("winget isn't installed here (it comes with Windows 10, 11 and Server 2025)")
+var errNoWinget = errors.New("winget isn't installed here (it comes with Windows 10, 11 and Server 2025, but not with LTSC editions)")
 
 // winget is one use of it, by a scan or a job.
 type winget struct {

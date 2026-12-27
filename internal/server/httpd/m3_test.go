@@ -203,6 +203,23 @@ func TestScanDue(t *testing.T) {
 	if !sc.Due(rep.ScannedAt.Add(61*time.Minute), time.Hour, noJitter) {
 		t.Fatal("not due after the interval")
 	}
+	// The clock was set back: the last scan is from the future.
+	if !sc.Due(rep.ScannedAt.Add(-3*time.Hour), time.Hour, noJitter) {
+		t.Fatal("not due after the clock was set back")
+	}
+	if sc.Due(rep.ScannedAt.Add(-10*time.Second), time.Hour, noJitter) {
+		t.Fatal("due after a small correction of the clock")
+	}
+	// The same an hour after the system booted: by the wrong clock it did so
+	// after the first scan by the right one.
+	boot := time.Now().Add(2 * time.Hour)
+	sc.SetBoot(func() time.Time { return boot })
+	if !sc.StaleSinceBoot() {
+		t.Fatal("a scan from before the boot isn't stale")
+	}
+	if boot = time.Now().Add(-time.Hour); sc.Due(time.Now(), time.Hour, noJitter) {
+		t.Fatal("goes by when the system seemed to have booted before the clock was set back")
+	}
 	// No package manager: the report says so.
 	sc3 := scan.New(t.TempDir(), func(context.Context) (patcher.Patcher, error) { return nil, patcher.ErrNoManager })
 	r, _ := sc3.Run(context.Background(), "")

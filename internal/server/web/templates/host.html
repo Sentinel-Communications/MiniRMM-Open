@@ -67,6 +67,7 @@
     {{if .Error}}<dt>Last attempt</dt><dd class="warn">{{date .AttemptedAt}} failed: <span class="mono">{{.Error}}</span></dd>{{end}}
     <dt>Pending</dt><dd>{{.Pending}}{{if .SecurityKnown}}, <strong>{{.Security}} security</strong>{{else}} <span class="muted">(this package manager does not mark security updates)</span>{{end}}{{if .Removals}}, <span class="warn">{{.Removals}} removals</span> in the simulated upgrade{{end}}{{if .Optional}}, <span class="muted">{{.Optional}} optional (drivers, previews)</span>{{end}}</dd>
     <dt>Reboot</dt><dd>{{if .RebootRequired}}<span class="warn">required</span>: {{join .RebootReasons "; "}}{{else}}not required{{end}}</dd>
+    {{if $.Runs}}{{with index $.Runs 0}}<dt>Last patch run</dt><dd><a href="/runs/{{.RunID}}">{{date .StartedAt}}</a> <span class="tag rh-{{.State}}">{{.Result .Kind}}</span></dd>{{end}}{{end}}
     {{if .ServicesRestart}}<dt>Services to restart</dt><dd class="mono small">{{join .ServicesRestart ", "}}</dd>{{end}}
     {{if .Held}}<dt>Held back</dt><dd class="mono small">{{join .Held ", "}}</dd>{{end}}
     {{if .Notes}}<dt>Windows Update</dt><dd class="warn">{{range .Notes}}<div>{{.}}</div>{{end}}</dd>{{end}}
@@ -80,15 +81,14 @@
   <div class="approval">
     Approval: <span class="tag ap-{{$.Approval}}">{{$.Approval}}</span>
     {{with $.Decision}}<span class="muted small">{{.Kind}} by {{.CreatedBy}}, {{ago .CreatedAt}}{{if .Note}} · {{.Note}}{{end}}</span>{{end}}
-    {{range $k := list "all" "security" "optional" "reject"}}
-    {{if and (or (ne $k "security") (and $.H.Scan.SecurityKnown $.H.Scan.Security)) (or (ne $k "optional") $.ToDecide.Optional)}}
+    {{range $.Choices}}
     <form method="post" action="/approvals/{{$.H.A.ID}}" class="inline">
       <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="hash" value="{{$.Hash}}">
-      <input type="hidden" name="kind" value="{{$k}}"><input type="hidden" name="back" value="/hosts/{{$.H.A.ID}}">
-      <button type="submit" class="small{{if eq $k "reject"}} bad{{else if eq $k "optional"}} ghost{{end}}">{{if eq $k "all"}}Approve all{{else if eq $k "security"}}Approve security{{else if eq $k "optional"}}Approve all + optional{{else}}Reject{{end}}</button>
+      <input type="hidden" name="kind" value="{{.Kind}}"><input type="hidden" name="back" value="/hosts/{{$.H.A.ID}}">
+      <button type="submit" class="small {{.Class}}">{{.Label}}</button>
     </form>
-    {{end}}{{end}}
-    <span class="muted small">(used by policy runs in approve and auto-security mode)</span>
+    {{end}}
+    <span class="muted small">{{if isZero $.NextRun}}No run is scheduled for {{.A.GroupName}}.{{else}}Next run of {{.A.GroupName}}: {{date $.NextRun}}.{{end}}</span>
   </div>
   {{end}}
 </section>
@@ -363,9 +363,22 @@
 {{end}}
 
 {{if eq $.Tab "jobs"}}
+{{if $.Runs}}
+<section class="card">
+  <div class="head"><h2>Patch runs</h2><a class="small" href="/runs">all runs</a></div>
+  <div class="scroll">
+  <table class="small">
+  <thead><tr><th>Started</th><th>Group</th><th>Result</th><th>Detail</th></tr></thead>
+  <tbody>
+  {{range $.Runs}}<tr><td class="nowrap"><a href="/runs/{{.RunID}}">{{date .StartedAt}}</a></td><td>{{.GroupName}}</td><td><span class="tag rh-{{.State}}">{{.Result .Kind}}</span></td><td>{{.Detail}}</td></tr>{{end}}
+  </tbody>
+  </table>
+  </div>
+</section>
+{{end}}
 <section class="card">
   <div class="head"><h2>Jobs</h2><span class="small"><a href="/jobs?host={{.A.ID}}">all jobs for this host</a> · <a href="/alerts?host={{.A.ID}}">alerts</a></span></div>
-  {{if $.Jobs}}{{template "jobrows" dict "Jobs" $.Jobs "Host" false}}{{else}}<p class="muted">No jobs yet.</p>{{end}}
+  {{if $.Jobs}}{{template "jobrows" dict "Jobs" $.Jobs "Host" false}}{{else}}<p class="muted">No jobs yet.{{if $.Runs}} A patch run gives a host a job only if it has something to install.{{end}}</p>{{end}}
 </section>
 {{if $.Snapshots}}
 <section class="card">
@@ -430,7 +443,7 @@
     <dt>Version</dt><dd class="mono">{{.A.AgentVersion}} <span class="muted">(protocol {{.A.Protocol}})</span>{{if .UpdateRequired}} <span class="tag warn">update required</span> <span class="small">it gets only agent updates until then</span>{{end}}</dd>
     <dt>Enrolled</dt><dd>{{date .A.EnrolledAt}}</dd>
     <dt>Certificate</dt><dd class="{{if .CertWarn}}warn{{end}}">expires {{date .A.CertNotAfter}} ({{until .A.CertNotAfter}})<br><span class="mono small">serial {{.A.CertSerial}}</span></dd>
-    <dt>Clock offset</dt><dd class="{{if .ClockSkew}}warn{{end}}">{{.A.ClockOffset}}</dd>
+    <dt>Clock</dt><dd class="{{if .ClockSkew}}warn{{end}}">{{.Clock}}{{with .ClockHint}}<br><span class="small">{{.}}</span>{{end}}</dd>
     <dt>Saved scripts</dt><dd>{{if eq .A.ScriptsMode "on"}}allowed by the host{{else if eq .A.ScriptsMode "off"}}refused by the host{{else if eq .A.ScriptsMode "auto"}}left to the server (<a href="/settings/scripts">settings</a>){{else}}<span class="muted">agent too old</span>{{end}}</dd>
     <dt>Machine ID</dt><dd class="mono small">{{.A.MachineID}}</dd>
     <dt>SMBIOS UUID</dt><dd class="mono small">{{if .A.SMBIOSUUID}}{{.A.SMBIOSUUID}}{{else}}–{{end}}</dd>

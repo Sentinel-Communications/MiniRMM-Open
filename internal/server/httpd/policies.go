@@ -60,10 +60,7 @@ func (s *Server) handlePolicies(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			p = store.DefaultPolicy(g.ID)
 		}
-		row := policyRow{G: g, P: p, When: policy.Describe(p)}
-		if p.Enabled {
-			row.Next, _ = policy.NextSlot(p, time.Now())
-		}
+		row := policyRow{G: g, P: p, When: policy.Describe(p), Next: nextRun(p)}
 		row.Active, _ = s.st.ActiveRunForGroup(ctx, g.ID)
 		rows = append(rows, row)
 	}
@@ -453,6 +450,7 @@ type approvalRow struct {
 	A        *store.Agent
 	Scan     *store.Scan
 	Packages []store.Package // only of the rows that are shown
+	Choices  []approvalChoice
 	Hash     string
 	Decision *store.Approval
 	Status   string // needs-approval, changed, needs-reapproval, approved, rejected
@@ -504,8 +502,9 @@ type approvalGroup struct {
 	G      store.Group
 	Mode   string
 	Rows   []approvalRow
-	N      int // rows on all pages
-	Review int // rows needing a decision, on all pages
+	N      int       // rows on all pages
+	Review int       // rows needing a decision, on all pages
+	Next   time.Time // the next scheduled run, zero if there is none
 	policy store.Policy
 }
 
@@ -564,7 +563,7 @@ func (s *Server) approvalGroups(r *http.Request) ([]approvalGroup, error) {
 		if g.Builtin == "pve-nodes" || p.ApprovalMode == store.ModeAuto {
 			continue
 		}
-		ag := approvalGroup{G: g, Mode: p.ApprovalMode, policy: p}
+		ag := approvalGroup{G: g, Mode: p.ApprovalMode, Next: nextRun(p), policy: p}
 		for _, a := range agents {
 			if a.GroupID != g.ID || a.Revoked() {
 				continue
@@ -592,6 +591,15 @@ func (s *Server) approvalGroups(r *http.Request) ([]approvalGroup, error) {
 		out = append(out, ag)
 	}
 	return out, nil
+}
+
+// nextRun is when a policy's next scheduled run starts, zero if none does.
+func nextRun(p store.Policy) time.Time {
+	if !p.Enabled {
+		return time.Time{}
+	}
+	t, _ := policy.NextSlot(p, time.Now())
+	return t
 }
 
 func statusOrder(s string) int {
@@ -639,6 +647,13 @@ func (s *Server) approvalPage(r *http.Request, groups []approvalGroup) (pager, e
 			return p, err
 		}
 		row.Packages = groups[x.g].policy.Concern(pkgs)
+		dec := row.Decision
+		if row.Status == "approved" { // approvalGroups leaves out what it covers
+			if dec, err = s.st.GetApproval(r.Context(), dec.ID); err != nil {
+				return p, err
+			}
+		}
+		row.Choices = approvalChoices(row.Status, dec, groups[x.g].policy, row.Scan.SecurityKnown, pkgs)
 		rows[x.g] = append(rows[x.g], row)
 	}
 	for g := range groups {
@@ -688,6 +703,14 @@ func (s *Server) decide(r *http.Request, agentID, kind, hash string) (string, er
 	if kind == store.ApproveOptional && countUpgrades(tx) == countUpgrades(approvalPackages(store.ApproveAll, p, pkgs)) {
 		return a.Hostname + ": no optional updates pending", nil
 	}
+	dec, err := s.st.LatestDecision(ctx, agentID)
+	if err != nil {
+		return "", err
+	}
+	if dec != nil && dec.Kind == kind && (dec.State == store.ApprovalActive || kind == store.ApproveReject) &&
+		dec.ScanHash == store.PackagesHash(pkgs) && slices.Equal(dec.Packages, tx) {
+		return "", nil // pressed twice
+	}
 	user := sessionFrom(r).Username
 	id, err := s.st.CreateApproval(ctx, &store.Approval{AgentID: agentID, Kind: kind, Packages: tx, ScanHash: store.PackagesHash(pkgs),
 		ScannedAt: sc.ScannedAt, CreatedBy: user})
@@ -723,10 +746,35 @@ func (s *Server) handleDecide(w http.ResponseWriter, r *http.Request) {
 		redirectFlash(w, r, back, "Not recorded: "+refusal+".")
 		return
 	}
-	msg := map[string]string{store.ApproveAll: "Approved all pending packages.", store.ApproveSecurity: "Approved the security updates.",
-		store.ApproveOptional: "Approved all pending updates, optional ones (drivers, previews) included.",
-		store.ApproveReject:   "Rejected; the host is not patched until its package list changes."}[kind]
-	redirectFlash(w, r, back, msg+" The exact transaction is recorded; anything different at the window needs approval again.")
+	a, err := s.st.GetAgent(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	p, err := s.st.GetPolicy(r.Context(), a.GroupID)
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	if kind == store.ApproveReject {
+		msg := "Rejected on " + a.Hostname + ": it is not patched until its package list changes."
+		if p.ApprovalMode == store.ModeAutoSecurity {
+			msg = "Rejected on " + a.Hostname + " until its package list changes. Security updates install all the same (auto-security)."
+		}
+		redirectFlash(w, r, back, msg)
+		return
+	}
+	msg := map[string]string{store.ApproveAll: "Approved all pending packages on ", store.ApproveSecurity: "Approved the security updates on ",
+		store.ApproveOptional: "Approved all pending updates, optional ones (drivers, previews) included, on "}[kind] + a.Hostname + ". "
+	redirectFlash(w, r, back, msg+installedWhen(nextRun(p))+" Anything different by then needs approval again.")
+}
+
+// installedWhen says when what was just approved gets installed.
+func installedWhen(next time.Time) string {
+	if next.IsZero() {
+		return "No run is scheduled for this group: start one on its policy's page."
+	}
+	return "The next run installs them, " + next.Local().Format("Mon 2006-01-02 15:04") + "."
 }
 
 // handleApproveGroupSecurity approves the security updates of every host
@@ -742,11 +790,13 @@ func (s *Server) handleApproveGroupSecurity(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	n := 0
+	var next time.Time
 	var skipped []string
 	for _, ag := range groups {
 		if ag.G.ID != g.ID {
 			continue
 		}
+		next = ag.Next
 		for _, row := range ag.Rows {
 			if row.Status == "approved" || row.Status == "rejected" || row.Counts.Security == 0 {
 				continue
@@ -764,6 +814,9 @@ func (s *Server) handleApproveGroupSecurity(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	msg := fmt.Sprintf("Approved security updates on %d host%s in %s.", n, plural(n), g.Name)
+	if n > 0 {
+		msg += " " + installedWhen(next)
+	}
 	if len(skipped) > 0 {
 		msg += " Skipped: " + strings.Join(skipped, "; ") + "."
 	}

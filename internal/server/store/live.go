@@ -213,6 +213,7 @@ func newReport(f api.Facts, ip, transport string, now time.Time) *report {
 	}
 	if f.SMART != nil {
 		sm := *f.SMART
+		sm.At = serverTime(sm.At, r.offset, now)
 		sm.Disks = slices.Clone(sm.Disks[:min(len(sm.Disks), 32)])
 		sm.Error = api.Clip(sm.Error, 500)
 		for i := range sm.Disks {
@@ -221,7 +222,9 @@ func newReport(f api.Facts, ip, transport string, now time.Time) *report {
 		}
 		f.SMART = &sm
 	}
-	f.Protection = clipProtection(f.Protection)
+	if f.Protection = clipProtection(f.Protection); f.Protection != nil {
+		f.Protection.At = serverTime(f.Protection.At, r.offset, now)
+	}
 	r.facts = f
 	return r
 }

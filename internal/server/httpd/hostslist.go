@@ -55,8 +55,8 @@ func hostAttention(v hostView) []attention {
 			add(false, "reboot", strings.Join(sc.RebootReasons, "; "), page)
 		}
 	}
-	if v.ClockSkew {
-		add(false, "clock", "clock offset "+a.ClockOffset.String(), page+"?tab=agent")
+	if v.ClockSkew() {
+		add(false, "clock "+clockText(a.ClockOffset), v.ClockHint(), page+"?tab=agent")
 	}
 	if p := web.Pct(a.MemTotalKB, a.MemAvailKB); p >= fullPct {
 		add(false, "RAM "+strconv.Itoa(p)+"%", "", page)

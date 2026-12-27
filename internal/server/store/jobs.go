@@ -154,18 +154,16 @@ var ErrStaleResult = errors.New("store: result does not match a current job")
 // RecordJobResult stores an agent's result. It is idempotent: a repeated
 // post of the same result for a job that is already finished succeeds
 // without changing anything.
-func (s *Store) RecordJobResult(ctx context.Context, agentID string, r api.JobResult) error {
+func (s *Store) RecordJobResult(ctx context.Context, agentID string, r api.JobResult, now time.Time) error {
 	var status string
-	var attempt int
-	err := s.db.QueryRowContext(ctx, `SELECT status, attempt FROM jobs WHERE id = ? AND agent_id = ?`, r.JobID, agentID).Scan(&status, &attempt)
+	var attempt, closed int
+	var created int64
+	err := s.db.QueryRowContext(ctx, `SELECT status, attempt, closed_by_server, created_at FROM jobs WHERE id = ? AND agent_id = ?`, r.JobID, agentID).
+		Scan(&status, &attempt, &closed, &created)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && attempt != r.Attempt) {
 		return ErrStaleResult
 	}
 	if err != nil {
-		return err
-	}
-	var closed int
-	if err := s.db.QueryRowContext(ctx, `SELECT closed_by_server FROM jobs WHERE id = ?`, r.JobID).Scan(&closed); err != nil {
 		return err
 	}
 	if status != JobQueued && status != JobSent && status != JobRunning && closed == 0 {
@@ -181,9 +179,28 @@ func (s *Store) RecordJobResult(ctx context.Context, agentID string, r api.JobRe
 	if closed == 1 && status == JobCancelled {
 		r.Output = "[cancelled on the server after the agent had received it; it ran anyway]\n" + r.Output
 	}
+	offset, err := s.clockOffset(ctx, agentID)
+	if err != nil {
+		return err
+	}
+	started, finished := jobTimes(r, offset, time.Unix(created, 0), now)
 	_, err = s.db.ExecContext(ctx, `UPDATE jobs SET status = ?, output = ?, started_at = ?, finished_at = ?, closed_by_server = 0 WHERE id = ?`,
-		r.Status, r.Output, unix(r.StartedAt), unix(r.FinishedAt), r.JobID)
+		r.Status, r.Output, unix(started), unix(finished), r.JobID)
 	return err
+}
+
+// jobTimes are a result's times by the server's clock. The host's may have
+// been set while the job ran, so they are kept in order: created, started,
+// finished, now.
+func jobTimes(r api.JobResult, offset time.Duration, created, now time.Time) (started, finished time.Time) {
+	started, finished = serverTime(r.StartedAt, offset, now), serverTime(r.FinishedAt, offset, now)
+	if !started.IsZero() && started.Before(created) {
+		started = created
+	}
+	if !finished.IsZero() && finished.Before(started) {
+		finished = started
+	}
+	return started, finished
 }
 
 // MaxProgressOutput is how much live output is kept for a running job.

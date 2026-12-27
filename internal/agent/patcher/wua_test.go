@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sentinel-communications/minirmm-open/internal/api"
 )
@@ -438,6 +439,7 @@ func TestWuaUndoneByRestart(t *testing.T) {
 // TestWuaHistoryNotes: what Windows' own history says about a pending
 // update (the KB5143579 case: installed, undone, then 0x8007139F).
 func TestWuaHistoryNotes(t *testing.T) {
+	before, after := time.Date(2026, 12, 14, 13, 0, 0, 0, time.UTC), time.Date(2026, 12, 14, 13, 31, 0, 0, time.UTC)
 	ok := wuaHistory{Date: "2026-12-14 13:30", Op: 1, Result: 2}
 	bad := wuaHistory{Date: "2026-12-14 15:04", Op: 1, Result: 4, HResult: "0x8007139F"}
 	gone := wuaHistory{Date: "2026-12-14 14:00", Op: 2, Result: 2}
@@ -447,13 +449,13 @@ func TestWuaHistoryNotes(t *testing.T) {
 		want []string // nil: no note
 	}{
 		{"undone, then failed", []wuaHistory{bad, ok}, []string{"KB5143579 was installed on 2026-12-14 13:30 UTC, but is pending again", "The last attempt, on 2026-12-14 15:04 UTC, failed with 0x8007139F", "restart Windows and try again"}},
-		{"undone", []wuaHistory{ok}, []string{"is pending again"}},
+		{"undone", []wuaHistory{ok}, []string{"is pending again: Windows most likely undid it during a restart"}},
 		{"failed only", []wuaHistory{bad, bad}, []string{"KB5143579 failed to install on 2026-12-14 15:04 UTC with 0x8007139F"}},
 		{"uninstalled on purpose", []wuaHistory{gone, ok}, nil},
 		{"never tried", nil, nil},
 	} {
-		u := wuaUpdate{ID: "x", KBs: []string{"5143579"}, Severity: "Critical", History: c.h}
-		n := (&wuaOutput{Build: ".", Updates: []wuaUpdate{u}}).attemptNotes(nil)
+		u := wuaUpdate{ID: "x", KBs: []string{"5143579"}, Severity: "Critical", Reboot: 2, History: c.h}
+		n := (&wuaOutput{Build: ".", Updates: []wuaUpdate{u}}).attemptNotes(nil, after)
 		if strings.Contains(strings.Join(n, ""), "on build") {
 			t.Errorf("%s: names an unknown build: %v", c.name, n)
 		}
@@ -466,8 +468,26 @@ func TestWuaHistoryNotes(t *testing.T) {
 			}
 		}
 		u.Type = 2 // a driver
-		if n := (&wuaOutput{Updates: []wuaUpdate{u}}).attemptNotes(nil); len(n) != 0 {
+		if n := (&wuaOutput{Updates: []wuaUpdate{u}}).attemptNotes(nil, after); len(n) != 0 {
 			t.Errorf("%s: driver noted: %v", c.name, n)
+		}
+	}
+	// Only a restart that came later can have undone it, and only an update
+	// that a restart finishes.
+	for _, c := range []struct {
+		name, kb string
+		reboot   int
+		boot     time.Time
+	}{
+		{"no restart since", "5143579", 1, before},
+		{"start of Windows unknown", "5143579", 1, time.Time{}},
+		{"needs no restart", "5143579", 0, after},
+		{"the removal tool", "890830", 2, after},
+	} {
+		u := wuaUpdate{ID: "x", KBs: []string{c.kb}, Severity: "Critical", Reboot: c.reboot, History: []wuaHistory{ok}}
+		want := "KB" + c.kb + " was installed on 2026-12-14 13:30 UTC, but Windows offers it again"
+		if n := (&wuaOutput{Build: "19044.7943", Updates: []wuaUpdate{u}}).attemptNotes(nil, c.boot); len(n) != 1 || n[0] != want {
+			t.Errorf("%s: %q", c.name, n)
 		}
 	}
 }

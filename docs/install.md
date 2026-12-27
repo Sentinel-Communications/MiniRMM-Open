@@ -154,7 +154,7 @@ curl.exe -fsSk --pinnedpubkey "sha256//PIN" -o "$env:ProgramFiles\minirmm-instal
 
 **Other programs** (agents 0.22 and later): programs that Windows Update doesn't know, such as 7-Zip or VLC, are updated with winget, Microsoft's package manager.
 - **Which ones:** programs that winget knows and that are installed for all users. Those of a single user, apps from the Store, and programs whose publisher only wants them updated by name aren't found.
-- **Where:** Windows 10, 11 and Server 2025 come with winget. Elsewhere the host page says that it is missing. Microsoft doesn't support winget for SYSTEM, the account the agent runs as. It works (each release is tested with it on Windows Server 2025), but a new version of winget could change that.
+- **Where:** Windows 10, 11 and Server 2025 come with winget, except for the LTSC editions. Elsewhere the host page says that it is missing. Microsoft doesn't support winget for SYSTEM, the account the agent runs as. It works (each release is tested with it on Windows Server 2025), but a new version of winget could change that.
 - **By hand:** tick them on the host page and click **Update ticked programs**, or choose **Update programs** for many hosts at once. The job fails if one of them can't be updated.
 - **In patch runs:** tick **Other programs, with winget** on the policy's page, under **Also on Windows**. The list of programs to leave alone starts with browsers and others that keep themselves up to date, and with the database servers MariaDB, MongoDB, MySQL and SQL Server. Here a program that can't be updated doesn't fail the host; the run names it and the reason.
 - **New major versions:** winget always installs the newest version, even if that is from 7 to 9. Put what can't take that on the policy's list of programs to leave alone.
@@ -366,7 +366,7 @@ A policy sets:
 - The rolling node update follows the order too. The node with the MiniRMM server stays last.
 - A run keeps the order it was started with.
 
-**Updates › Approvals** lists the hosts in `approve` and `auto-security` groups whose updates need a decision, with the packages. **Approve all**, **Approve security** and **Reject** record the exact transaction the host's latest scan simulated (names, architectures, versions, new packages). At the window the agent installs only that:
+**Updates › Approvals** lists the hosts in `approve` and `auto-security` groups whose updates need a decision, with the packages. Each group says when its next run starts. **Approve all**, **Approve security** and **Reject** record the exact transaction the host's latest scan simulated (names, architectures, versions, new packages). An approved host stays in the list until it is patched, with only the buttons that would still change something: more to approve, or **Reject** to take the approval back. At the window the agent installs only what was approved:
 
 - An approved package no longer pending (installed by hand meanwhile) is skipped.
 - Anything else in the simulation, an approved package at a different version, or a removal, downgrade or reinstall stops the host as **needs re-approval**, with nothing installed. That doesn't count as a failure. The host shows up on Approvals again. Mirrors drop old versions, so expect this in `approve` mode when approvals sit for a while.
@@ -374,7 +374,7 @@ A policy sets:
 
 A rejection holds until the host's package list changes. An approval made from a page that has gone stale (the host scanned again while you looked) is refused; reload and review again.
 
-While a host is in a running run it checks in every 5 seconds instead of every 60. **Updates › Patch runs** shows each run and every host's state (pending, patching, rebooting, done, failed, skipped, waiting for approval, needs re-approval) with links to its jobs. **Stop** skips the hosts not started; hosts being patched or rebooted finish first. Each run, policy change, group change and approval is in the audit log.
+While a host is in a running run it checks in every 5 seconds instead of every 60. **Updates › Patch runs** shows each run and every host's state (pending, patching, rebooting, patched, up to date, failed, skipped, waiting for approval, needs re-approval) with links to its jobs. A host that is **up to date** has nothing to install, so it gets no job. The last runs a host was part of are also on its page, under **Jobs and history**. **Stop** skips the hosts not started; hosts being patched or rebooted finish first. Each run, policy change, group change and approval is in the audit log.
 
 ## Agents through a Cloudflare tunnel
 
@@ -707,6 +707,8 @@ In **Settings › Host health** set the limits (defaults: disks 90% full, memory
 - the Windows drive isn't encrypted. This one is off at first.
 
 Windows Server doesn't know which other antivirus programs are installed. If you use one there and have turned Defender off, MiniRMM reports that no antivirus is on: add `antivirus` to what that host ignores (**Agent and network** tab). `bitlocker` works the same way.
+
+**Clock:** the host's page and the list of hosts say when a host's clock is off by more than 30 seconds, compared with the server's. MiniRMM shows the times of its scans and jobs by the server's clock. If the host shows the right time and is still off by whole hours, its time zone is wrong: agents report the time in UTC. A Windows VM whose zone was never set runs on Pacific time, for example. Set the zone first and the time after that; on Windows both are under **Settings › Time & language › Date & time** (**Sync now**).
 
 ## Inventory
 

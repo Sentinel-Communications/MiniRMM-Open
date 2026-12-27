@@ -72,7 +72,7 @@ type Agent struct {
 
 	reboot      func(context.Context) error // tests replace it
 	installing  func() string               // which package manager is at work, "" = none (tests replace it)
-	bootTime    time.Time                   // when the system booted (tests replace it)
+	bootTime    func() time.Time            // when the system booted (tests replace it)
 	rebootJobID string                      // a reboot this agent started
 	rebootSince time.Time
 
@@ -118,7 +118,9 @@ func WithPatcher(detect func(context.Context) (patcher.Patcher, error)) Option {
 }
 
 // WithBootTime replaces the system's boot time.
-func WithBootTime(t time.Time) Option { return func(a *Agent) { a.bootTime = t } }
+func WithBootTime(t time.Time) Option {
+	return func(a *Agent) { a.bootTime = func() time.Time { return t } }
+}
 
 // WithInstalling replaces the check for a package manager at work.
 func WithInstalling(f func() string) Option { return func(a *Agent) { a.installing = f } }
@@ -150,6 +152,7 @@ func New(cfg *config.Config, log *slog.Logger, version string, opts ...Option) (
 		env := patcher.SystemEnv(container)
 		env.WorkDir = cfg.StateDir
 		env.BootID = func() string { return journal.BootID() }
+		env.BootTime = facts.BootTime
 		env.Programs = cfg.ProgramUpdates == nil || *cfg.ProgramUpdates
 		if runtime.GOOS == "windows" && cfg.WindowsUpdateControl {
 			env.WUControl = func() (bool, string) {
@@ -160,7 +163,7 @@ func New(cfg *config.Config, log *slog.Logger, version string, opts ...Option) (
 		return patcher.Detect(ctx, env)
 	})
 	a := &Agent{cfg: cfg, log: log, client: c, journal: j, scanner: sc, version: version,
-		scanInterval: scan.DefaultInterval, reboot: systemReboot, installing: patcher.Installing, bootTime: facts.BootTime()}
+		scanInterval: scan.DefaultInterval, reboot: systemReboot, installing: patcher.Installing, bootTime: facts.BootTime}
 	if runtime.GOOS == "linux" {
 		a.smartRun = health.System
 	}

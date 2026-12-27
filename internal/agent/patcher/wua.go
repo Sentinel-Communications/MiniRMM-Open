@@ -60,7 +60,7 @@ func (w *Wua) Scan(ctx context.Context) (Result, error) {
 	out.controlled = controlled
 	res, err := out.result()
 	if dir, derr := w.workDir(); err == nil && derr == nil {
-		res.Notes = append(res.Notes, out.attemptNotes(w.undone(dir, out))...)
+		res.Notes = append(res.Notes, out.attemptNotes(w.undone(dir, out), w.bootTime())...)
 	}
 	if conflict != "" {
 		res.Notes = append([]string{conflict}, res.Notes...)

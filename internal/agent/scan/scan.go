@@ -40,7 +40,7 @@ type Scanner struct {
 	smu     sync.Mutex // guards saved
 	saved   *Saved
 	nextDue time.Time
-	boot    time.Time // when the system booted; zero if unknown
+	boot    func() time.Time // when the system booted; zero if unknown
 }
 
 // New loads scan.json from stateDir if present.
@@ -69,11 +69,11 @@ func (s *Scanner) Latest() *Saved {
 	return &c
 }
 
-// SetBoot records when the system booted, so a report from before the
+// SetBoot sets who knows when the system booted, so a report from before the
 // boot counts as stale (see Due).
-func (s *Scanner) SetBoot(t time.Time) {
+func (s *Scanner) SetBoot(when func() time.Time) {
 	s.smu.Lock()
-	s.boot = t
+	s.boot = when
 	s.smu.Unlock()
 }
 
@@ -86,7 +86,9 @@ func (s *Scanner) StaleSinceBoot() bool {
 }
 
 func (s *Scanner) staleSinceBoot() bool {
-	return s.saved != nil && !s.boot.IsZero() && s.saved.Report.ScannedAt.Before(s.boot)
+	// Asked each time: by a clock that was set back since the agent started,
+	// the system booted earlier than it seemed to then.
+	return s.saved != nil && s.boot != nil && s.saved.Report.ScannedAt.Before(s.boot())
 }
 
 // MarkStale records that the saved report is out of date: an installation
@@ -108,13 +110,14 @@ func (s *Scanner) Stale() bool {
 
 // Due reports whether a scheduled scan should run: never scanned, the last
 // scan was taken before the system booted (so a reboot flag clears soon
-// after the reboot), or the last scan is older than interval (with a
-// per-cycle jitter of ±10% picked by the caller through jitter). After one
-// scan the report postdates the boot, so the boot check fires once.
+// after the reboot), the last scan is older than interval (with a
+// per-cycle jitter of ±10% picked by the caller through jitter), or it is
+// from the future, because the clock was set back. After one scan the report
+// postdates the boot, so the boot check fires once.
 func (s *Scanner) Due(now time.Time, interval time.Duration, jitter func(time.Duration) time.Duration) bool {
 	s.smu.Lock()
 	defer s.smu.Unlock()
-	if s.saved == nil || s.staleSinceBoot() {
+	if s.saved == nil || s.staleSinceBoot() || s.saved.Report.ScannedAt.After(now.Add(time.Minute)) {
 		return true
 	}
 	if s.nextDue.IsZero() {

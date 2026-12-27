@@ -153,6 +153,8 @@ type Env struct {
 	// BootID changes on every boot (Windows: to notice an update that a
 	// restart undid); nil or "" when unknown.
 	BootID func() string
+	// BootTime is when the system started; nil or zero when unknown.
+	BootTime func() time.Time
 	// Programs (Windows): list and update other programs too, with winget.
 	Programs bool
 	// With, Getenv and Now are ExecWith, os.Getenv and time.Now when nil.

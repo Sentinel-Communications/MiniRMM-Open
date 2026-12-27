@@ -132,12 +132,17 @@ func (ui *UI) Render(w http.ResponseWriter, code int, page, block string, data a
 	_, _ = buf.WriteTo(w)
 }
 
-// Ago renders a past time as "42s ago", "5m ago", "3h ago", "2d ago".
+// Ago renders a past time as "42s ago", "5m ago", "3h ago", "2d ago". One
+// that is still to come, from a clock that was ahead, is "in 3h".
 func Ago(t time.Time) string {
 	if t.IsZero() {
 		return "never"
 	}
-	return Duration(time.Since(t)) + " ago"
+	d := time.Since(t)
+	if d < -time.Minute {
+		return "in " + Duration(-d)
+	}
+	return Duration(max(d, 0)) + " ago"
 }
 
 // Until renders a future time as "in 12d", or "expired 3d ago".

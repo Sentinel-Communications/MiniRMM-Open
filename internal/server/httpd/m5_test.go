@@ -236,7 +236,7 @@ func TestPolicyApprovalRun(t *testing.T) {
 		t.Fatalf("done: %s %s", rh.State, rh.Detail)
 	}
 	run, _ := ts.st.GetRun(ctx, runID)
-	if run.State != store.RunDone || !strings.Contains(run.Summary, "1 done") {
+	if run.State != store.RunDone || run.Summary != "1 patched" {
 		t.Fatalf("run: %s %s", run.State, run.Summary)
 	}
 	if ap, _ := ts.st.GetApproval(ctx, rh.ApprovalID); ap.State != store.ApprovalUsed {

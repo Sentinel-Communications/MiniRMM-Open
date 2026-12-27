@@ -278,7 +278,6 @@ type hostView struct {
 	StatusText     string
 	Uptime         time.Duration
 	CertWarn       bool
-	ClockSkew      bool
 	Scan           *store.Scan // nil: never scanned
 	ScanStale      bool        // no successful scan in two intervals
 	ReleaseTo      string      // the next release MiniRMM can upgrade it to
@@ -314,11 +313,6 @@ func (s *Server) view(a *store.Agent, sc *store.Scan) hostView {
 		v.Status, v.StatusText = "online", "online"
 	}
 	v.CertWarn = !a.Revoked() && !a.CertNotAfter.IsZero() && time.Until(a.CertNotAfter) < 14*24*time.Hour
-	off := a.ClockOffset
-	if off < 0 {
-		off = -off
-	}
-	v.ClockSkew = off > 30*time.Second
 	return v
 }
 
@@ -421,8 +415,8 @@ func hostNotices(v hostView, tab string, ru relupCard) []hostNotice {
 	if v.CertWarn {
 		add("agent", "The agent's certificate expires "+v.A.CertNotAfter.Local().Format("2006-01-02 15:04")+".")
 	}
-	if v.ClockSkew {
-		add("agent", "The host's clock is off by "+v.A.ClockOffset.String()+".")
+	if v.ClockSkew() {
+		add("agent", strings.TrimSpace("The host's clock is "+clockText(v.A.ClockOffset)+". "+v.ClockHint()))
 	}
 	if sc := v.Scan; sc != nil {
 		switch {
@@ -483,8 +477,10 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 	}
 	hash, toDecide := store.PackagesHash(pol.Concern(pkgs)), countApproval(pol, pkgs)
 	apStatus := ""
-	if sc != nil && !sc.ScannedAt.IsZero() {
+	var choices []approvalChoice
+	if sc != nil && !sc.ScannedAt.IsZero() && a.Role != api.RolePVENode && pol.ApprovalMode != store.ModeAuto { // else no run asks for one
 		apStatus = approvalStatus(dec, hash, toDecide.all(), sc.ScannedAt)
+		choices = approvalChoices(apStatus, dec, pol, sc.SecurityKnown, pkgs)
 	}
 	pkgs, programs := splitPrograms(pol, pkgs)
 	open := map[string]bool{}
@@ -492,6 +488,11 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		if j.Open() {
 			open[j.Type] = true
 		}
+	}
+	runs, err := s.st.HostRuns(ctx, a.ID, 5)
+	if err != nil {
+		s.pageError(w, r, err)
+		return
 	}
 	snaps, err := s.st.ListSnapshots(ctx, a.ID, 20)
 	if err != nil {
@@ -602,7 +603,9 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		Approval   string
 		Decision   *store.Approval
 		Hash       string
-		ToDecide   approvalCounts
+		Choices    []approvalChoice
+		NextRun    time.Time
+		Runs       []store.HostRun
 		Programs   hostPrograms
 		Snapshots  []*store.Snapshot
 		PVELink    string
@@ -613,7 +616,7 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		Vulns      hostVulnTab
 		Containers hostContainers
 		Through    string // what it is behind
-	}{p, v, tab, notices, views[:min(3, len(views))], hist, pkgs, views, open["scan"], open, jobActions, a.Role == api.RolePVENode, standalone, replaced, other, cluster, groups, apStatus, dec, hash, toDecide, programs, snaps, pveLink, relup, s.consoleCardFor(r, a), health, inv, vt, ct, through})
+	}{p, v, tab, notices, views[:min(3, len(views))], hist, pkgs, views, open["scan"], open, jobActions, a.Role == api.RolePVENode, standalone, replaced, other, cluster, groups, apStatus, dec, hash, choices, nextRun(pol), runs, programs, snaps, pveLink, relup, s.consoleCardFor(r, a), health, inv, vt, ct, through})
 }
 
 // hostInventory is the host page's Inventory tab.

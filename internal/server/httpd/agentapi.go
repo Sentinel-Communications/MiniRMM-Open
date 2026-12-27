@@ -406,7 +406,7 @@ func (s *Server) handleJobResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	before, _ := s.st.GetJob(r.Context(), res.JobID)
-	err := s.st.RecordJobResult(r.Context(), a.ID, res)
+	err := s.st.RecordJobResult(r.Context(), a.ID, res, time.Now())
 	if errors.Is(err, store.ErrStaleResult) {
 		// Tell the agent to stop resending: 410 is final.
 		agentError(w, http.StatusGone, "no such job for this agent", "")
@@ -458,7 +458,7 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, err)
 		return
 	}
-	err = s.st.SaveScan(r.Context(), a.ID, &rep)
+	err = s.st.SaveScan(r.Context(), a.ID, &rep, time.Now())
 	if errors.Is(err, store.ErrStaleScan) {
 		w.WriteHeader(http.StatusNoContent) // a delayed resend; the newer one is stored
 		return

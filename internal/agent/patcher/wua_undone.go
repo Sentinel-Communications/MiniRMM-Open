@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/sentinel-communications/minirmm-open/internal/api"
 )
@@ -40,6 +41,13 @@ func (w *Wua) bootID() string {
 		return ""
 	}
 	return w.env.BootID()
+}
+
+func (w *Wua) bootTime() time.Time {
+	if w.env.BootTime == nil {
+		return time.Time{}
+	}
+	return w.env.BootTime()
 }
 
 func awaitingPath(dir string) string { return filepath.Join(dir, "awaiting-restart.json") }
@@ -124,9 +132,26 @@ func (w *Wua) undone(dir string, o *wuaOutput) map[string]bool {
 	return out
 }
 
+// removalTool is Microsoft's monthly Malicious Software Removal Tool. It runs
+// once and leaves nothing for a restart to finish or undo.
+const removalTool = "KB890830"
+
+// undoneSince reports whether a restart most likely undid an update that
+// Windows' history has as installed on date: only if Windows started after
+// that, and the update is one that a restart finishes.
+func (u wuaUpdate) undoneSince(date string, boot time.Time) bool {
+	at, err := time.Parse("2006-01-02 15:04", date)
+	return err == nil && boot.After(at) && u.Reboot != 0 && u.name() != removalTool
+}
+
 // attemptNotes says which pending updates were undone by a restart or
-// failed the last time. Drivers, previews and definitions are left out.
-func (o *wuaOutput) attemptNotes(undone map[string]bool) []string {
+// failed the last time. Drivers, previews and definitions are left out. boot
+// is when Windows started, zero if unknown.
+func (o *wuaOutput) attemptNotes(undone map[string]bool, boot time.Time) []string {
+	build := ""                           // shows whether a cumulative update is in place
+	if strings.Trim(o.Build, ".") != "" { // "." when it can't be read
+		build = " (Windows is on build " + o.Build + ")"
+	}
 	var n []string
 	for _, u := range o.Updates {
 		if ch := u.channel(); u.Hidden || u.InstalledPendingReboot || ch != api.ChannelSecurity && ch != api.ChannelUpdate {
@@ -148,18 +173,17 @@ func (o *wuaOutput) attemptNotes(undone map[string]bool) []string {
 		var s string
 		switch {
 		case undone[strings.ToLower(u.ID)]:
-			s = u.name() + " was installed, but Windows undid it during the restart: it is pending again"
+			s = u.name() + " was installed, but Windows undid it during the restart: it is pending again" + build
+		case installed != "" && u.undoneSince(installed, boot):
+			s = u.name() + " was installed on " + installed + " UTC, but is pending again: Windows most likely undid it during a restart" + build
 		case installed != "":
-			s = u.name() + " was installed on " + installed + " UTC, but is pending again: Windows most likely undid it during a restart"
+			s = u.name() + " was installed on " + installed + " UTC, but Windows offers it again"
 		case failed.Date != "":
 			s = u.name() + " failed to install on " + failed.Date + " UTC" + failed.code()
 			n = append(n, s)
 			continue
 		default:
 			continue
-		}
-		if strings.Trim(o.Build, ".") != "" { // "." when it can't be read
-			s += " (Windows is on build " + o.Build + ")"
 		}
 		if failed.Date != "" {
 			s += fmt.Sprintf(". The last attempt, on %s UTC, failed%s", failed.Date, failed.code())
