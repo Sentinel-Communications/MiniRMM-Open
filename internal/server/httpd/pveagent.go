@@ -116,7 +116,7 @@ func (s *Server) snapJobStatus(ctx context.Context, sn *store.Snapshot) (pve.Tas
 	if j.Status == api.JobDone {
 		return pve.Task{ExitStatus: "OK"}, nil
 	}
-	return pve.Task{ExitStatus: "pve-snapshot job " + j.Status + ": " + lastLine(j.Output)}, nil
+	return pve.Task{ExitStatus: "pve-snapshot job " + j.Status + ": " + jobProblem("node "+sn.Node, j)}, nil
 }
 
 // pruneAgent deletes a guest's snapshots beyond the newest keep.

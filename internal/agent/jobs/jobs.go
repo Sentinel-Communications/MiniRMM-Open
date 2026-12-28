@@ -183,7 +183,7 @@ func (r *Runner) execute(ctx context.Context, job api.Job) (string, string) {
 			return api.JobFailed, "refused: this is a Proxmox VE node. Nodes are patched and rebooted through the node rollout, which moves guests off first; a plain " + job.Type + " job would take its guests down with it"
 		}
 		if !r.pveHostJobs {
-			return api.JobFailed, "refused: node rollout job, and pve_host_jobs is not enabled in this node's /etc/minirmm/agent.yaml"
+			return api.JobFailed, "refused: node rollout job, and " + api.NodeJobsRefused + " /etc/minirmm/agent.yaml"
 		}
 	}
 	if hostOnly[job.Type] {
@@ -191,7 +191,7 @@ func (r *Runner) execute(ctx context.Context, job api.Job) (string, string) {
 			return api.JobFailed, "refused: host-only job, and this machine is not a Proxmox VE node"
 		}
 		if !r.pveHostJobs {
-			return api.JobFailed, "refused: host-only job, and pve_host_jobs is not enabled in this node's /etc/minirmm/agent.yaml"
+			return api.JobFailed, "refused: host-only job, and " + api.NodeJobsRefused + " /etc/minirmm/agent.yaml"
 		}
 	}
 	h, ok := r.handlers[job.Type]

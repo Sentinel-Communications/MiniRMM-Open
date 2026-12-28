@@ -882,6 +882,7 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 	var ro *store.Rolling
 	var events []store.RunEvent
 	stepName, nodeName := "", ""
+	help := nodeJobsHelp{Command: turnOnJobs, Then: "Then click Resume on this page."}
 	var rollout *store.Rollout
 	if run.Kind == store.RunKindRollout {
 		if rollout, err = s.st.GetRollout(r.Context(), run.ID); err != nil {
@@ -905,6 +906,14 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		if run.State == store.RunStopped && strings.Contains(run.Summary, jobsOffMark) {
+			nodes, err := s.st.ListNodeFacts(r.Context())
+			if err != nil {
+				s.pageError(w, r, err)
+				return
+			}
+			help.forRun(nodes, ro.Nodes[ro.Idx:], nodeName, run)
+		}
 	}
 	s.ui.Render(w, http.StatusOK, "run", "", struct {
 		page
@@ -918,7 +927,8 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		NodeName string
 		Rollout  *store.Rollout
 		Places   bool // not all hosts have the same place in the patch order
-	}{pg, run, shown, pages, policy.Describe(run.Policy), ro, events, stepName, nodeName, rollout, places})
+		JobsOff  nodeJobsHelp
+	}{pg, run, shown, pages, policy.Describe(run.Policy), ro, events, stepName, nodeName, rollout, places, help})
 }
 
 // hostRank orders the hosts of a big run.

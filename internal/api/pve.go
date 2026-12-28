@@ -28,7 +28,19 @@ type PVEFacts struct {
 	ZFS         []string  `json:"zfs"`              // zpool status -x problem lines; empty: healthy (or no ZFS)
 	Ceph        *PVECeph  `json:"ceph"`             // nil: no Ceph
 	Errors      []string  `json:"errors,omitempty"` // what could not be read: "what: why"
+	// NodeJobs is whether the node's own agent.yaml allows node jobs:
+	// NodeJobsOn or NodeJobsOff. "": the agent is too old to say.
+	NodeJobs string `json:"node_jobs,omitempty"`
 }
+
+const (
+	NodeJobsOn  = "on"
+	NodeJobsOff = "off"
+	// NodeJobsRefused is in what an agent answers to a node job when its
+	// agent.yaml doesn't allow them. The server knows the reason by it, so
+	// it stays as it is.
+	NodeJobsRefused = "pve_host_jobs is not enabled in this node's"
+)
 
 // PVEQuorum is the corosync vote count.
 type PVEQuorum struct {

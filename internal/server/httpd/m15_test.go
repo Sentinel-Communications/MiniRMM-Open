@@ -399,7 +399,9 @@ func TestConsoleEnds(t *testing.T) {
 		cfg["enabled"] = true
 		e.settings(cfg)
 		tm := e.open()
-		tm.until("opened by admin")
+		if cfg["max_min"] != 0 { // no time at all: it may end before it says so
+			tm.until("opened by admin")
+		}
 		act()
 		if why := tm.until(""); !strings.Contains(why, want) {
 			t.Errorf("%s: %q", what, why)

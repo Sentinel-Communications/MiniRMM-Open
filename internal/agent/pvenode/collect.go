@@ -670,6 +670,16 @@ func (e Env) repos(ctx context.Context, node string) api.PVERepos {
 	return r
 }
 
+// aptNo reports whether apt takes v as "no". Proxmox's own pages write
+// "Enabled: false".
+func aptNo(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "no", "false", "without", "off", "disable", "0":
+		return true
+	}
+	return false
+}
+
 // ScanRepos marks which Proxmox repositories one APT source file enables.
 // deb822: true for a .sources file.
 func ScanRepos(r *api.PVERepos, content string, deb822 bool) {
@@ -705,7 +715,7 @@ func ScanRepos(r *api.PVERepos, content string, deb822 bool) {
 			}
 			switch strings.ToLower(strings.TrimSpace(k)) {
 			case "enabled":
-				enabled = strings.TrimSpace(strings.ToLower(v)) != "no"
+				enabled = !aptNo(v)
 			case "uris":
 				uris = v
 			case "components":

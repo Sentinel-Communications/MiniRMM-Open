@@ -34,8 +34,19 @@ func (a *Agent) pveFacts(ctx context.Context) *api.PVEFacts {
 	}
 	cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	f := pvenode.Collect(cctx, *a.pve, true)
+	f := a.nodeFacts(cctx, true)
 	a.pveSentAt = time.Now()
+	return f
+}
+
+// nodeFacts reads the cluster's state, and says whether this node takes node
+// jobs.
+func (a *Agent) nodeFacts(ctx context.Context, full bool) *api.PVEFacts {
+	f := pvenode.Collect(ctx, *a.pve, full)
+	f.NodeJobs = api.NodeJobsOff
+	if a.cfg.PVEHostJobs {
+		f.NodeJobs = api.NodeJobsOn
+	}
 	return f
 }
 
@@ -60,7 +71,7 @@ const (
 // scope=health skips the guest configs; the server repeats that one itself.
 func (a *Agent) pvePrecheckJob(ctx context.Context, job api.Job, out *jobs.Output) (string, string) {
 	full := job.Params[api.ParamScope] != "health"
-	f := pvenode.Collect(ctx, *a.pve, full)
+	f := a.nodeFacts(ctx, full)
 	for try := 1; full && try < pveRetries && incomplete(f); try++ {
 		// The server stops the run on incomplete facts: a hiccup should
 		// not cost a night's window.
@@ -68,7 +79,7 @@ func (a *Agent) pvePrecheckJob(ctx context.Context, job api.Job, out *jobs.Outpu
 		if a.pve.Sleep(ctx, pveRetryWait) != nil {
 			break
 		}
-		f = pvenode.Collect(ctx, *a.pve, full)
+		f = a.nodeFacts(ctx, full)
 	}
 	b, err := json.Marshal(f)
 	if err != nil {

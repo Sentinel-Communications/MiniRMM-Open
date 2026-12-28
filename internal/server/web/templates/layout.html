@@ -105,6 +105,32 @@
 </div>
 {{end}}
 
+{{/* Nodes that refuse node jobs (httpd.nodeJobsHelp). */}}
+{{define "nodejobs"}}
+{{if .Nodes}}
+<section class="card highlight">
+  <h2>Node jobs are off on {{join .Nodes ", "}}</h2>
+  <p>A Proxmox node only takes jobs from MiniRMM (updates, restarts, maintenance, moving guests, snapshots) if its own settings file allows it. The server can't change that file, so it takes a command on {{if eq (len .Nodes) 1}}the node{{else}}each of these nodes{{end}}, as root:</p>
+  <pre class="output">{{.Command}}</pre>
+  <p class="muted small">It sets <code>pve_host_jobs: true</code> in <code>/etc/minirmm/agent.yaml</code> and restarts the agent, not the node. {{.Then}}</p>
+</section>
+{{else if .Fixed}}
+<section class="card highlight"><p>Node jobs are allowed now on the nodes that refused them. {{.Then}}</p></section>
+{{end}}
+{{end}}
+
+{{define "runpolicy"}}
+{{if eq .G.Builtin "pve-nodes"}}
+<form method="post" action="/policies/{{.G.ID}}/run" class="inline" data-confirm="{{if eq .P.Reboot "never"}}Patch the Proxmox nodes in place now? Each node is prechecked and patched with dist-upgrade, one at a time; guests keep running and nothing reboots.{{else}}Start a rolling update of the Proxmox nodes now? Each node is prechecked, emptied, patched with dist-upgrade and rebooted if required, one at a time.{{end}}">
+  <input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="small">{{.Label}}</button>
+</form>
+{{else}}
+<form method="post" action="/policies/{{.G.ID}}/run" class="inline" data-confirm="Start a patch run for {{.G.Name}} now ({{.G.Hosts}} host{{if ne .G.Hosts 1}}s{{end}}, {{.P.ApprovalMode}}, {{.P.Scope}}, reboot {{.P.Reboot}})?{{if eq .P.ApprovalMode "approve"}} Only approved updates are installed.{{end}}">
+  <input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="small">{{.Label}}</button>
+</form>
+{{end}}
+{{end}}
+
 {{/* Agents that say they are Proxmox nodes (httpd.claim). */}}
 {{define "nodeclaims"}}
 {{if .Waiting}}

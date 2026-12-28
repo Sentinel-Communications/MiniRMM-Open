@@ -104,6 +104,15 @@ Suites: trixie
 Components: pve-test
 Enabled: no
 `, true)
+	// Switched off on Proxmox's own Repositories page.
+	for _, no := range []string{"false", "False", " no", "off", "0"} {
+		var off api.PVERepos
+		pvenode.ScanRepos(&off, "Types: deb\nURIs: https://enterprise.proxmox.com/debian/pve\nSuites: trixie\nComponents: pve-enterprise\nEnabled: "+no+"\n\n"+
+			"Types: deb\nURIs: http://download.proxmox.com/debian/pve\nSuites: trixie\nComponents: pve-no-subscription\nEnabled: true\n", true)
+		if off.Subscription = "notfound"; off.Enterprise || !off.NoSubscription || len(pvenode.RepoWarnings(off)) != 0 {
+			t.Errorf("Enabled: %s: %+v", no, off)
+		}
+	}
 	if !r.Enterprise || !r.NoSubscription || r.Test {
 		t.Fatalf("%+v", r)
 	}

@@ -7,14 +7,8 @@
   </div>
   <div class="pageactions">
   {{if eq .G.Builtin "pve-nodes"}}
-  {{if .Can "upgrade"}}<form method="post" action="/policies/{{.G.ID}}/run" data-confirm="{{if eq .P.Reboot "never"}}Patch the Proxmox nodes in place now? Each node is prechecked and patched with dist-upgrade, one at a time; guests keep running and nothing reboots.{{else}}Start a rolling update of the Proxmox nodes now? Each node is prechecked, emptied, patched with dist-upgrade and rebooted if required, one at a time.{{end}}">
-    <input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="small">Start rolling update</button>
-  </form>{{end}}
-  {{else if .Can "patch"}}
-  <form method="post" action="/policies/{{.G.ID}}/run" data-confirm="Start a patch run for {{.G.Name}} now ({{.G.Hosts}} hosts, {{.P.ApprovalMode}}, {{.P.Scope}}, reboot {{.P.Reboot}})?">
-    <input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="small">Run now</button>
-  </form>
-  {{end}}
+  {{if .Can "upgrade"}}{{template "runpolicy" dict "G" .G "P" .P "CSRF" .CSRF "Label" "Start rolling update"}}{{end}}
+  {{else if .Can "patch"}}{{template "runpolicy" dict "G" .G "P" .P "CSRF" .CSRF "Label" "Run now"}}{{end}}
   </div>
 </div>
 <section class="card">

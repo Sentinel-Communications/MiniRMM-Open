@@ -2,6 +2,15 @@
 
 Each version's section is also its release notes on GitHub. MiniRMM is alpha software: any version may change settings, the database or the agent protocol. The server upgrades its own database, and agents too old for the server are told to update.
 
+## 0.24.1 (2026-12-28)
+
+**Upgrading:** the server and the agents on Proxmox nodes. The database doesn't change.
+
+- **Node jobs that are off are explained.** A Proxmox node takes jobs only with `pve_host_jobs: true` in its own `agent.yaml`. If a node refuses, the page of the run, of the cluster and of the job, and the alert, now say which nodes it is and which command turns it on. The run's page says when they all accept jobs, so that you can resume it.
+- **A rolling update stops before anything is updated** if any of its nodes refuses node jobs. Until now it updated the nodes before that one first.
+- **Run now on the list of policies:** start a group's patching by hand without opening its policy.
+- **Fixed:** nodes warned about the enterprise repository although it was switched off on Proxmox's Repositories page. Agents before this version keep warning.
+
 ## 0.24.0 (2026-12-28)
 
 One MiniRMM server can now look after several customers or companies, and keeps them apart. They are called tenants. This is for your own staff so far: customers can't get logins yet.

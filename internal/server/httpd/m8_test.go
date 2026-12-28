@@ -419,8 +419,54 @@ func TestRollingPrecheckAndOptIn(t *testing.T) {
 	e2.saveNodePolicy(t, nil)
 	runID = e2.startRolling(t)
 	r = e2.drive(t, runID, nil)
-	if r.State != store.RunStopped || !strings.Contains(r.Summary, "pve_host_jobs is not enabled") {
+	if r.State != store.RunStopped || !strings.Contains(r.Summary, "pve1, pve2 and pve3 don't accept node jobs from MiniRMM") || !strings.Contains(r.Summary, "Nothing was changed on pve1") {
 		t.Fatalf("opt-in: %s", r.Summary)
+	}
+	// The pages and the alert say which nodes, and what to do.
+	has := func(what, body string, want ...string) {
+		t.Helper()
+		for _, w := range want {
+			if !strings.Contains(body, w) {
+				t.Errorf("%s: no %q", what, w)
+			}
+		}
+	}
+	const cmd = "echo &#39;pve_host_jobs: true&#39; &gt;&gt; /etc/minirmm/agent.yaml &amp;&amp; systemctl restart minirmm-agent"
+	_, body := e2.b.get("/runs/" + runID)
+	has("run", body, "Why it stopped", "Node jobs are off on pve1, pve2, pve3", cmd, "Then click Resume")
+	_, body = e2.b.get("/cluster/1")
+	has("cluster", body, "Node jobs are off on pve1, pve2, pve3", cmd, "stop:</span> it doesn&#39;t accept node jobs")
+	js, _ := e2.ts.st.ListAllJobs(e2.ctx, store.JobFilter{AgentID: e2.nodes[0].id}, 1)
+	_, body = e2.b.get("/jobs/" + js[0].ID)
+	has("job", body, "Node jobs are off on ", cmd, "start the job again")
+	if a := latestAlert(t, e2.ts, "node-run-stopped"); !strings.Contains(a.Body, "On each of these nodes, as root:\nsed -i") {
+		t.Errorf("alert: %s", a.Body)
+	}
+
+	// Two of them allow it now: nothing is updated until the third does.
+	for _, n := range e2.nodes[:2] {
+		n.hostJob = true
+		e2.start(t, n)
+	}
+	e2.round(t)
+	_, body = e2.b.get("/runs/" + runID)
+	has("run, one left", body, "Node jobs are off on pve3<")
+	e2.b.post("/runs/"+runID+"/resume", url.Values{})
+	r = e2.drive(t, runID, nil)
+	if r.State != store.RunStopped || !strings.Contains(r.Summary, "pve3 doesn't accept node jobs from MiniRMM") || !strings.Contains(r.Summary, "Nothing was changed on any node") || e2.nodes[0].apt.upgrades != 0 {
+		t.Fatalf("one left: %s", r.Summary)
+	}
+	e2.nodes[2].hostJob = true
+	e2.start(t, e2.nodes[2])
+	e2.round(t)
+	_, body = e2.b.get("/runs/" + runID)
+	has("run, all allow it", body, "Node jobs are allowed now")
+	e2.b.post("/runs/"+runID+"/resume", url.Values{})
+	if r = e2.drive(t, runID, nil); r.State != store.RunDone {
+		t.Fatalf("all allow it: %s %s", r.State, r.Summary)
+	}
+	if _, body = e2.b.get("/cluster/1"); strings.Contains(body, "Node jobs are off") || strings.Contains(body, "too old to say") {
+		t.Error("cluster page still says node jobs are off")
 	}
 }
 

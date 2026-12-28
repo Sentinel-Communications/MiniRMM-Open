@@ -507,6 +507,10 @@ func (s *Server) handleJob(w http.ResponseWriter, r *http.Request) {
 	if t := j.Params[api.ParamTransaction]; t != "" {
 		_ = json.Unmarshal([]byte(t), &tx)
 	}
+	help := nodeJobsHelp{Command: turnOnJobs, Then: "Then start the job again."}
+	if refusedNodeJob(j) {
+		help.Nodes = []string{j.Hostname}
+	}
 	p := s.basePage(r, "jobs")
 	p.Flash = r.URL.Query().Get("flash")
 	s.ui.Render(w, http.StatusOK, "job", "", struct {
@@ -514,7 +518,8 @@ func (s *Server) handleJob(w http.ResponseWriter, r *http.Request) {
 		J           jobView
 		Transaction []api.PackageUpdate
 		Cancel      bool
-	}{p, viewJob(j), tx, (j.Status == "queued" || j.Status == "sent") && can(sessionFrom(r).here(), jobRight(j.Type))})
+		JobsOff     nodeJobsHelp
+	}{p, viewJob(j), tx, (j.Status == "queued" || j.Status == "sent") && can(sessionFrom(r).here(), jobRight(j.Type)), help})
 }
 
 // handleCancelJob: POST /jobs/{id}/cancel, for jobs that have not started.

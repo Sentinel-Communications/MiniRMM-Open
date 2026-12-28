@@ -507,6 +507,13 @@ func (s *Server) stepResult(ctx context.Context, r *store.Run, ro *store.Rolling
 	case stepPrecheck:
 		f := factsFromOutput(j.Output)
 		if !ok || f == nil {
+			if refusedNodeJob(j) {
+				off, err := s.othersOff(ctx, ro)
+				if err != nil {
+					return false, "", err
+				}
+				return false, jobsOff(append([]string{node}, off...)...) + ". Nothing was changed on " + node, nil
+			}
 			return false, "precheck job " + j.Status + ": " + lastLine(j.Output), nil
 		}
 		if f.Node != node {
@@ -559,6 +566,13 @@ func (s *Server) stepResult(ctx context.Context, r *store.Run, ro *store.Rolling
 		if len(plan.Problems) > 0 {
 			return false, "precheck failed, nothing was changed on " + node + ": " + strings.Join(plan.Problems, "; "), nil
 		}
+		if ro.Idx == 0 { // rather stop now than with half of the nodes updated
+			if off, err := s.othersOff(ctx, ro); err != nil {
+				return false, "", err
+			} else if len(off) > 0 {
+				return false, jobsOff(off...) + ". Nothing was changed on any node", nil
+			}
+		}
 		b, _ := json.Marshal(rollPlan{Node: node, Plan: plan})
 		ro.Plan = string(b)
 		_ = s.st.AddRunEvent(ctx, r.ID, node, fmt.Sprintf("precheck passed (%s): %d guest move%s planned", plan.Topology, len(plan.Moves), plural(len(plan.Moves))))
@@ -605,10 +619,19 @@ func (s *Server) stepResult(ctx context.Context, r *store.Run, ro *store.Rolling
 		}
 	}
 	if !ok {
-		return false, stepNames[ro.Step] + " " + j.Status + ": " + lastLine(j.Output), nil
+		return false, stepNames[ro.Step] + " " + j.Status + ": " + jobProblem(node, j), nil
 	}
 	_ = s.st.AddRunEvent(ctx, r.ID, node, stepNames[ro.Step]+": "+lastLine(j.Output))
 	return true, "", nil
+}
+
+// othersOff lists the nodes still to come that say they refuse node jobs.
+func (s *Server) othersOff(ctx context.Context, ro *store.Rolling) ([]string, error) {
+	nodes, err := s.st.ListNodeFacts(ctx)
+	if err != nil || ro.Idx+1 >= len(ro.Nodes) {
+		return nil, err
+	}
+	return nodesOff(nodes, ro.Nodes[ro.Idx+1:]), nil
 }
 
 // stopRolling ends a run at a failure (or an admin's stop) and raises the
@@ -661,9 +684,13 @@ func (s *Server) stopRolling(ctx context.Context, r *store.Run, ro *store.Rollin
 	if r.About != "" && r.About != where {
 		where += " (" + r.About + ")"
 	}
+	todo := "Resume the run from its page once the cause is fixed."
+	if strings.Contains(why, jobsOffMark) {
+		todo = "The server can't change that. On each of these nodes, as root:\n" + turnOnJobs + "\nThen resume the run from its page."
+	}
 	s.raise(ctx, alertIn{Type: alertNodeRunStopped, Key: r.ID + ":" + h.Hostname + ":" + ro.Step, AgentID: h.AgentID, Path: "/runs/" + r.ID,
 		Title: "Rolling node update stopped at " + where,
-		Body:  fmt.Sprintf("Step: %s\n%s%s\nResume the run from its page once the cause is fixed.", stepNames[ro.Step], why, left)})
+		Body:  fmt.Sprintf("Step: %s\n%s%s\n%s", stepNames[ro.Step], why, left, todo)})
 	return nil
 }
 

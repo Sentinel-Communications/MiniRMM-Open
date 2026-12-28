@@ -27,6 +27,11 @@
   {{end}}
   </div>
 </div>
+{{if and .Rolling (eq .R.State "stopped")}}<section class="card">
+  <h2>Why it stopped</h2>
+  <p>{{.R.Summary}}</p>
+</section>
+{{template "nodejobs" .JobsOff}}{{end}}
 <dl class="card">
   {{if not .Rollout}}<dt>Window ends</dt><dd>{{date .R.WindowEnd}}</dd>{{end}}
   {{if not (isZero .R.EndedAt)}}<dt>Ended</dt><dd>{{date .R.EndedAt}}</dd>{{end}}
@@ -39,7 +44,7 @@
   {{else}}
   <dt>Policy</dt><dd>{{.R.Policy.ApprovalMode}}, scope {{.R.Policy.Scope}}, batches of {{.R.Policy.BatchSize}}, stop after {{.R.Policy.FailureThreshold}} failures, reboot {{.R.Policy.Reboot}}{{if .R.Policy.AcceptNewer}}, accepts newer versions{{end}} <span class="muted">(as at the start)</span></dd>
   {{end}}
-  <dt>Summary</dt><dd>{{.R.Summary}}</dd>
+  {{if not (and .Rolling (eq .R.State "stopped"))}}<dt>Summary</dt><dd>{{.R.Summary}}</dd>{{end}}
 </dl>
 <div class="scroll">
 <table>

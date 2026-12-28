@@ -224,7 +224,7 @@ Install the same way. Then, **only** on nodes that MiniRMM may put into maintena
 pve_host_jobs: true
 ```
 
-The server cannot change this setting; that is deliberate. Without it, the node still reports the cluster (the **Proxmox › Cluster** page works), but it refuses every node job, and a rolling update stops at its first step with that reason.
+The server cannot change this setting; that is deliberate. Without it, the node still reports the cluster (the **Proxmox › Cluster** page works), but it refuses every node job. The cluster's page then says which nodes refuse, with the command that turns node jobs on (agents before 0.24.1 don't tell). A rolling update stops at its first step, before anything is updated, if any of its nodes refuses.
 
 **Confirm each node agent on the Cluster page.** An agent reports its role itself, so a compromised guest could claim to be a node too. A new node agent is listed under **Node agents waiting for confirmation**, with the node name it reports and its address. Its cluster facts are not used, and rolling updates leave it out, until you click **Confirm as node**. If an agent stops reporting the node role, its confirmation is dropped. Node agents that existed before the upgrade to milestone 10 were confirmed by the upgrade.
 
@@ -279,7 +279,8 @@ Nodes are updated one at a time, by their patch order, then by name. The node ru
    - the other nodes have enough memory for the guests, counted by their configured maximum;
    - targets have room on the same storage for disks that are copied;
    - no guest is locked;
-   - health no worse than at the start of the run.
+   - health no worse than at the start of the run;
+   - every node accepts node jobs (checked before the first node).
 2. **HA maintenance**, when HA resources exist. Proxmox moves the HA guests.
 3. **Move the other guests off.** VMs are live-migrated and containers restart-migrated; guests are shut down where the policy says so. The MiniRMM server's own container moves first, and the server is down while it moves; the agent keeps the result until the server is back.
 4. **Ceph `noout`**, when Ceph is present.

@@ -16,6 +16,7 @@
   </div>
 </div>
 {{template "nodeclaims" .}}
+{{template "nodejobs" .JobsOff}}
 {{if .C.SyncError}}<p class="warn">Its guests couldn't be read {{ago .C.SyncAt}}: {{.C.SyncError}}. The list from before is still used.</p>{{end}}
 {{range .Replaced}}<p class="muted small"><a href="/hosts/{{.AgentID}}">An older agent</a> on {{.Node}} is not used any more: a newer one reports for this node. Revoke it.</p>{{end}}
 {{if .F}}

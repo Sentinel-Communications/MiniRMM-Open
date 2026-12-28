@@ -232,6 +232,7 @@ func (s *Server) clusterPage(w http.ResponseWriter, r *http.Request, v *clusterV
 	var nodes []clusterNodeRow
 	var guests []clusterGuestRow
 	topo, guided := "", false
+	help := nodeJobsHelp{Command: turnOnJobs, Then: "This page shows it within a minute."}
 	if f != nil {
 		topo, guided = pveroll.Topology(f), pveroll.Guided(f, nodeOptions(pol))
 		cpuRisk := map[string]string{} // node → CPURisk for guests there
@@ -246,6 +247,13 @@ func (s *Server) clusterPage(w http.ResponseWriter, r *http.Request, v *clusterV
 				base, _ := pveroll.TakeBaseline([]*api.PVEFacts{nf})
 				p := pveroll.Precheck(nf, n.Name, nodeOptions(pol), v.Cluster, &base)
 				row.Problems, row.Warnings = p.Problems, p.Warnings
+				switch nf.NodeJobs {
+				case api.NodeJobsOff:
+					row.Problems = append([]string{"it doesn't accept node jobs"}, row.Problems...)
+					help.Nodes = append(help.Nodes, n.Name)
+				case "":
+					row.Warnings = append(row.Warnings, "its agent is too old to say whether it accepts node jobs")
+				}
 			}
 			nodes = append(nodes, row)
 		}
@@ -303,7 +311,8 @@ func (s *Server) clusterPage(w http.ResponseWriter, r *http.Request, v *clusterV
 		Waiting  []claim
 		Several  bool
 		Replaced []*store.NodeFacts // old entries of nodes
-	}{pg, v.C, f, topo, guided, nodes, guests, group, pol, run, waits, waiting, len(all) > 1, v.replaced})
+		JobsOff  nodeJobsHelp
+	}{pg, v.C, f, topo, guided, nodes, guests, group, pol, run, waits, waiting, len(all) > 1, v.replaced, help})
 }
 
 // handleConfirmNode: POST /hosts/{id}/node/confirm. An agent's role is its

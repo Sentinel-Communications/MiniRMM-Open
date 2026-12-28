@@ -1,7 +1,7 @@
 {{define "title"}}Policies · MiniRMM{{end}}
 {{define "content"}}
 <h1>Policies</h1>
-<p class="intro">Each group has one patch policy. Every host is in one group; new hosts join the group their enrollment token names (the default group otherwise). Proxmox nodes are patched by the rolling node update instead.</p>
+<p class="intro">Each group has one patch policy. Every host is in one group; new hosts join the group their enrollment token names (the default group otherwise). Proxmox nodes are patched by the rolling node update instead.{{if .Can "patch"}} <b>Run now</b> starts a group's patching by hand, with the rules of its policy; the schedule stays as it is.{{end}}</p>
 <div class="scroll">
 <table>
 <thead><tr><th>Group</th><th class="num">Hosts</th><th>Schedule</th><th>Approval</th><th>Scope</th><th>Reboot</th><th>Next window</th><th>Run</th><th></th></tr></thead>
@@ -14,12 +14,12 @@
   <td>{{if not .P.Exists}}<span class="muted">manual only until saved</span>{{else}}{{if not .P.Enabled}}<span class="tag warn">paused</span> {{end}}{{.When}}{{end}}</td>
   <td colspan="2" class="muted">rolling node update</td><td>{{.P.Reboot}}</td>
   <td>{{if and .P.Exists (not (isZero .Next))}}{{date .Next}} <span class="muted">({{until .Next}})</span>{{else}}–{{end}}</td>
-  <td>{{with .Active}}<a href="/runs/{{.ID}}">running</a>{{end}}</td>
+  <td>{{if .Active}}<a href="/runs/{{.Active.ID}}">running</a>{{else if and .G.Hosts ($.Can "upgrade")}}{{template "runpolicy" dict "G" .G "P" .P "CSRF" $.CSRF "Label" "Run now"}}{{end}}</td>
   {{else}}
   <td>{{if not .P.Enabled}}<span class="tag warn">paused</span> {{end}}{{.When}}</td>
   <td>{{.P.ApprovalMode}}</td><td>{{.P.Scope}}</td><td>{{.P.Reboot}}</td>
   <td>{{if isZero .Next}}–{{else}}{{date .Next}} <span class="muted">({{until .Next}})</span>{{end}}</td>
-  <td>{{with .Active}}<a href="/runs/{{.ID}}">running</a>{{end}}</td>
+  <td>{{if .Active}}<a href="/runs/{{.Active.ID}}">running</a>{{else if and .G.Hosts ($.Can "patch")}}{{template "runpolicy" dict "G" .G "P" .P "CSRF" $.CSRF "Label" "Run now"}}{{end}}</td>
   {{end}}
   <td class="num">{{if and (not .G.Builtin) ($.Can "manage")}}
     <form method="post" action="/groups/{{.G.ID}}/delete" class="inline" data-confirm="Delete group {{.G.Name}}? Its {{.G.Hosts}} hosts move to the default group.">

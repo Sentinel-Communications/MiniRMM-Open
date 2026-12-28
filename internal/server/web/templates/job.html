@@ -31,6 +31,7 @@
   {{if not (isZero .J.FinishedAt)}}<dt>Finished</dt><dd>{{date .J.FinishedAt}}{{if .J.Duration}} ({{.J.Duration}}){{end}}</dd>{{end}}
   {{if gt .J.Attempt 1}}<dt>Attempt</dt><dd>{{.J.Attempt}}</dd>{{end}}
 </dl>
+{{template "nodejobs" .JobsOff}}
 {{if .Transaction}}
 <h2>Approved transaction</h2>
 <div class="scroll">
