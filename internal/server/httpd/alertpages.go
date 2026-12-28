@@ -64,7 +64,11 @@ func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
 		d.Older = list[len(list)-1].ID
 	}
 	now := time.Now()
-	c, _ := s.alertSettings(ctx)
+	sets, err := s.alertSets(ctx) // for the channels' names
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
 	for _, a := range list {
 		t, _ := alertTypeOf(a.Type)
 		u, _ := url.Parse(a.URL)
@@ -76,10 +80,8 @@ func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
 		slices.Sort(ids)
 		for _, id := range ids {
 			name := id + " (deleted channel)"
-			if c != nil {
-				if ch := c.channel(id); ch != nil {
-					name = ch.Name
-				}
+			if _, ch := sets.channel(a.Tenant, id); ch != nil {
+				name = ch.Name
 			}
 			row.Sends = append(row.Sends, alertSend{Name: name, State: a.Deliveries[id]})
 		}
@@ -98,6 +100,8 @@ func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
 
 type alertSettingsData struct {
 	page
+	Of         alertOwner
+	Tenants    []ownRow // with several
 	C          *alertSettings
 	Channels   []channelRow
 	Rules      []ruleRow
@@ -126,21 +130,30 @@ type ruleRow struct {
 func (s *Server) alertSettingsPage(w http.ResponseWriter, r *http.Request, code int, c *alertSettings, errMsg string) {
 	ctx := r.Context()
 	if c == nil {
-		var err error
-		if c, err = s.alertSettings(ctx); err != nil {
-			s.pageError(w, r, err)
+		if c = s.alertSettingsFor(w, r); c == nil {
 			return
 		}
 	}
 	d := alertSettingsData{
-		page:     s.basePage(r, "settings"),
+		page:     s.alertPage(r, c.owner),
+		Of:       alertOwner{c.owner},
 		C:        c,
 		ServerTZ: time.Local.String(),
 		Days:     []string{"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"},
 	}
 	d.DefaultURL = s.dashboardURL(&alertSettings{})
 	d.Unrouted = c.unrouted()
-	var err error
+	raw, err := s.st.TenantSettings(ctx, alertSettingKey)
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	if l := sessionFrom(r).tenants; len(l) > 1 || len(raw) > 0 {
+		for _, t := range l {
+			_, own := raw[t.ID]
+			d.Tenants = append(d.Tenants, ownRow{t.ID, t.Name, own})
+		}
+	}
 	if d.Backup, err = s.backupLine(ctx, time.Now()); err != nil {
 		s.pageError(w, r, err)
 		return
@@ -240,10 +253,15 @@ func (s *Server) handleAlertSettings(w http.ResponseWriter, r *http.Request) {
 
 // editAlertSettings loads, changes and saves the alert settings under a
 // lock, so two admins editing at once do not lose each other's changes.
-func (s *Server) editAlertSettings(ctx context.Context, f func(c *alertSettings) error) (*alertSettings, error) {
+func (s *Server) editAlertSettings(r *http.Request, f func(c *alertSettings) error) (*alertSettings, error) {
 	s.notifyMu.Lock()
 	defer s.notifyMu.Unlock()
-	c, err := s.alertSettings(ctx)
+	ctx := r.Context()
+	o, err := ownerOf(r)
+	if err != nil {
+		return nil, err
+	}
+	c, err := s.alertSettingsOf(ctx, o.Owner)
 	if err != nil {
 		return nil, err
 	}
@@ -260,7 +278,7 @@ func (s *Server) editAlertSettings(ctx context.Context, f func(c *alertSettings)
 func (s *Server) changeAlertSettings(r *http.Request, what string, f func(c *alertSettings) error) (*alertSettings, error) {
 	ctx, si := r.Context(), sessionFrom(r)
 	var before []byte
-	c, err := s.editAlertSettings(ctx, func(c *alertSettings) error {
+	c, err := s.editAlertSettings(r, func(c *alertSettings) error {
 		var err error
 		if before, err = json.Marshal(c); err != nil {
 			return err
@@ -285,6 +303,10 @@ func (s *Server) changeAlertSettings(r *http.Request, what string, f func(c *ale
 		old := &alertSettings{}
 		if err := json.Unmarshal(before, old); err != nil {
 			return c, err
+		}
+		if c.owner != 0 { // the server's channels tell of it, and they aren't changed
+			s.adminChanged(r, "/audit", "Alert settings of a tenant changed by "+si.Username, si.Username+" changed where or when "+s.tenantName(ctx, c.owner)+"'s alerts are sent, from "+remoteIP(r)+". The audit log has the details.")
+			return c, nil
 		}
 		s.tellBefore(ctx, old, si.Username, remoteIP(r))
 	}
@@ -368,13 +390,16 @@ func (s *Server) handleSaveAlertSettings(w http.ResponseWriter, r *http.Request)
 	case errors.As(err, &fe):
 		s.alertSettingsPage(w, r, http.StatusBadRequest, c, fe.msg)
 		return
+	case errors.Is(err, store.ErrNotFound): // a tenant without settings of its own
+		s.notFound(w, r)
+		return
 	case err != nil:
 		s.pageError(w, r, err)
 		return
 	}
 	s.log.Info("alert settings changed", "by", si.Username)
 	_ = s.st.Audit(ctx, si.Username, "settings.alerts", "", fmt.Sprintf("quiet=%t dedup=%dm weekly=%t backup=%dd", c.QuietEnabled, c.DedupMinutes, c.WeeklyEnabled, c.BackupDays), remoteIP(r))
-	http.Redirect(w, r, "/settings/alerts?flash="+url.QueryEscape("Saved."), http.StatusSeeOther)
+	redirectFlash(w, r, alertBack(r), "Saved.")
 }
 
 func parseGeneralAlertSettings(r *http.Request, c *alertSettings) error {
@@ -438,6 +463,7 @@ func splitList(s string) []string {
 
 type channelData struct {
 	page
+	Of        alertOwner
 	Ch        *channel
 	New       bool
 	EmailTo   string
@@ -448,8 +474,8 @@ type channelData struct {
 	HasAuth   bool
 }
 
-func (s *Server) channelPage(w http.ResponseWriter, r *http.Request, code int, ch *channel, isNew bool, errMsg string) {
-	d := channelData{page: s.basePage(r, "settings"), Ch: ch, New: isNew}
+func (s *Server) channelPage(w http.ResponseWriter, r *http.Request, code int, owner int64, ch *channel, isNew bool, errMsg string) {
+	d := channelData{page: s.alertPage(r, owner), Of: alertOwner{owner}, Ch: ch, New: isNew}
 	switch {
 	case ch.Ntfy != nil:
 		d.HasToken = ch.Ntfy.Token != ""
@@ -481,16 +507,17 @@ func newChannel(kind string) *channel {
 func (s *Server) handleNewChannel(w http.ResponseWriter, r *http.Request) {
 	ch := newChannel(r.URL.Query().Get("kind"))
 	if ch == nil { // pick one on the settings page
-		http.Redirect(w, r, "/settings/alerts", http.StatusSeeOther)
+		http.Redirect(w, r, alertBack(r), http.StatusSeeOther)
 		return
 	}
-	s.channelPage(w, r, http.StatusOK, ch, true, "")
+	if c := s.alertSettingsFor(w, r); c != nil {
+		s.channelPage(w, r, http.StatusOK, c.owner, ch, true, "")
+	}
 }
 
 func (s *Server) handleChannel(w http.ResponseWriter, r *http.Request) {
-	c, err := s.alertSettings(r.Context())
-	if err != nil {
-		s.pageError(w, r, err)
+	c := s.alertSettingsFor(w, r)
+	if c == nil {
 		return
 	}
 	ch := c.channel(r.PathValue("id"))
@@ -498,7 +525,7 @@ func (s *Server) handleChannel(w http.ResponseWriter, r *http.Request) {
 		s.notFound(w, r)
 		return
 	}
-	s.channelPage(w, r, http.StatusOK, ch, false, "")
+	s.channelPage(w, r, http.StatusOK, c.owner, ch, false, "")
 }
 
 // handleSaveChannel creates (POST /settings/alerts/channels) or updates
@@ -511,7 +538,7 @@ func (s *Server) handleSaveChannel(w http.ResponseWriter, r *http.Request) {
 	isNew := id == ""
 	var form *channel
 	var changed []string
-	_, err := s.changeAlertSettings(r, "settings.alerts.channel", func(c *alertSettings) error {
+	c, err := s.changeAlertSettings(r, "settings.alerts.channel", func(c *alertSettings) error {
 		var ch *channel
 		if isNew {
 			ch = newChannel(r.PostFormValue("kind"))
@@ -546,7 +573,7 @@ func (s *Server) handleSaveChannel(w http.ResponseWriter, r *http.Request) {
 		s.notFound(w, r)
 		return
 	case errors.As(err, &fe):
-		s.channelPage(w, r, http.StatusBadRequest, form, isNew, fe.msg)
+		s.channelPage(w, r, http.StatusBadRequest, c.owner, form, isNew, fe.msg)
 		return
 	case err != nil:
 		s.pageError(w, r, err)
@@ -568,7 +595,7 @@ func (s *Server) handleSaveChannel(w http.ResponseWriter, r *http.Request) {
 	if s.sendsSecretInClear(form) {
 		msg += " Its password travels over plain http, readable for anyone on the way: use an https address if there is one."
 	}
-	redirectFlash(w, r, "/settings/alerts", msg)
+	redirectFlash(w, r, alertBack(r), msg)
 }
 
 // sendsSecretInClear reports whether a channel sends a token over http to
@@ -747,14 +774,14 @@ func (s *Server) handleDeleteChannel(w http.ResponseWriter, r *http.Request) {
 		s.notFound(w, r)
 		return
 	} else if errors.As(err, &fe) {
-		redirectFlash(w, r, "/settings/alerts", "Not deleted. "+fe.msg)
+		redirectFlash(w, r, alertBack(r), "Not deleted. "+fe.msg)
 		return
 	} else if err != nil {
 		s.pageError(w, r, err)
 		return
 	}
 	_ = s.st.Audit(r.Context(), si.Username, "settings.alerts.channel-delete", id, fmt.Sprintf("name=%q", name), remoteIP(r))
-	redirectFlash(w, r, "/settings/alerts", "Channel "+name+" deleted; rules no longer use it.")
+	redirectFlash(w, r, alertBack(r), "Channel "+name+" deleted; rules no longer use it.")
 }
 
 // handleTestChannel sends a test message through one channel right away
@@ -768,9 +795,8 @@ func (s *Server) handleTestChannel(w http.ResponseWriter, r *http.Request) {
 	if id == "" {
 		id = r.PostFormValue("channel")
 	}
-	c, err := s.alertSettings(ctx)
-	if err != nil {
-		s.pageError(w, r, err)
+	c := s.alertSettingsFor(w, r)
+	if c == nil {
 		return
 	}
 	ch := c.channel(id)
@@ -799,13 +825,14 @@ func (s *Server) handleTestChannel(w http.ResponseWriter, r *http.Request) {
 		s.alertSettingsPage(w, r, http.StatusOK, nil, "Test message to "+ch.Name+" failed: "+err.Error())
 		return
 	}
-	redirectFlash(w, r, "/settings/alerts", "Test message sent to "+ch.Name+". Check that it arrived.")
+	redirectFlash(w, r, alertBack(r), "Test message sent to "+ch.Name+". Check that it arrived.")
 }
 
 // --- rules ---
 
 type ruleData struct {
 	page
+	Of       alertOwner
 	R        *rule
 	New      bool
 	AllTypes bool
@@ -824,22 +851,25 @@ type checkItem struct {
 
 func (s *Server) rulePage(w http.ResponseWriter, r *http.Request, code int, c *alertSettings, ru *rule, isNew bool, errMsg string) {
 	ctx := r.Context()
-	d := ruleData{page: s.basePage(r, "settings"), R: ru, New: isNew, AllTypes: len(ru.Types) == 0}
+	d := ruleData{page: s.alertPage(r, c.owner), Of: alertOwner{c.owner}, R: ru, New: isNew, AllTypes: len(ru.Types) == 0}
 	for _, t := range alertTypes {
 		d.Types = append(d.Types, checkItem{Value: t.ID, Label: t.Name, Note: t.Priority, Checked: slices.Contains(ru.Types, t.ID)})
 	}
 	if gs, err := s.st.ListGroups(ctx); err == nil {
 		for _, g := range gs {
-			d.Groups = append(d.Groups, checkItem{Value: strconv.FormatInt(g.ID, 10), Label: g.Name, Note: fmt.Sprintf("%d hosts", g.Hosts),
+			if !c.covers(g.Tenant) {
+				continue
+			}
+			d.Groups = append(d.Groups, checkItem{Value: strconv.FormatInt(g.ID, 10), Label: d.Label(g.Name, g.Tenant), Note: fmt.Sprintf("%d hosts", g.Hosts),
 				Checked: slices.Contains(ru.Groups, g.ID)})
 		}
 	}
 	if as, err := s.st.ListAgents(ctx); err == nil {
 		for _, a := range as {
-			if a.Revoked() && !slices.Contains(ru.Hosts, a.ID) {
+			if a.Revoked() && !slices.Contains(ru.Hosts, a.ID) || !c.covers(a.Tenant) {
 				continue
 			}
-			d.Hosts = append(d.Hosts, checkItem{Value: a.ID, Label: hostLabel(a), Note: a.GroupName, Checked: slices.Contains(ru.Hosts, a.ID)})
+			d.Hosts = append(d.Hosts, checkItem{Value: a.ID, Label: d.Label(hostLabel(a), a.Tenant), Note: a.GroupName, Checked: slices.Contains(ru.Hosts, a.ID)})
 		}
 	}
 	for _, ch := range c.Channels {
@@ -854,9 +884,8 @@ func (s *Server) rulePage(w http.ResponseWriter, r *http.Request, code int, c *a
 }
 
 func (s *Server) handleRule(w http.ResponseWriter, r *http.Request) {
-	c, err := s.alertSettings(r.Context())
-	if err != nil {
-		s.pageError(w, r, err)
+	c := s.alertSettingsFor(w, r)
+	if c == nil {
 		return
 	}
 	id := r.PathValue("id")
@@ -915,7 +944,7 @@ func (s *Server) handleSaveRule(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.st.Audit(ctx, si.Username, action, ru.ID, fmt.Sprintf("enabled=%t types=%s groups=%v hosts=%v channels=%s",
 		ru.Enabled, strings.Join(ru.Types, ","), ru.Groups, ru.Hosts, strings.Join(ru.Channels, ",")), remoteIP(r))
-	redirectFlash(w, r, "/settings/alerts", "Rule saved.")
+	redirectFlash(w, r, alertBack(r), "Rule saved.")
 }
 
 // parseRule reads the rule form; every ID must exist.
@@ -942,7 +971,7 @@ func (s *Server) parseRule(r *http.Request, c *alertSettings, ru *rule) error {
 		if err != nil {
 			return errForm{"unknown group"}
 		}
-		if _, err := s.st.GetGroup(ctx, id); err != nil {
+		if g, err := s.st.GetGroup(ctx, id); err != nil || !c.covers(g.Tenant) {
 			return errForm{"unknown group"}
 		}
 		if !slices.Contains(ru.Groups, id) {
@@ -953,7 +982,7 @@ func (s *Server) parseRule(r *http.Request, c *alertSettings, ru *rule) error {
 		if !validID(h) {
 			return errForm{"unknown host"}
 		}
-		if _, err := s.st.GetAgent(ctx, h); err != nil {
+		if a, err := s.st.GetAgent(ctx, h); err != nil || !c.covers(a.Tenant) {
 			return errForm{"unknown host"}
 		}
 		if !slices.Contains(ru.Hosts, h) {
@@ -990,14 +1019,14 @@ func (s *Server) handleDeleteRule(w http.ResponseWriter, r *http.Request) {
 		s.notFound(w, r)
 		return
 	} else if errors.As(err, &fe) {
-		redirectFlash(w, r, "/settings/alerts", "Not deleted. "+fe.msg)
+		redirectFlash(w, r, alertBack(r), "Not deleted. "+fe.msg)
 		return
 	} else if err != nil {
 		s.pageError(w, r, err)
 		return
 	}
 	_ = s.st.Audit(r.Context(), si.Username, "settings.alerts.rule-delete", id, "", remoteIP(r))
-	redirectFlash(w, r, "/settings/alerts", "Rule deleted.")
+	redirectFlash(w, r, alertBack(r), "Rule deleted.")
 }
 
 // handleMoveRule moves a rule up or down; order is only for reading, since
@@ -1005,7 +1034,7 @@ func (s *Server) handleDeleteRule(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleMoveRule(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	up := r.PostFormValue("dir") == "up"
-	_, err := s.editAlertSettings(r.Context(), func(c *alertSettings) error {
+	_, err := s.editAlertSettings(r, func(c *alertSettings) error {
 		i, _ := c.rule(id)
 		if i < 0 {
 			return store.ErrNotFound
@@ -1026,5 +1055,5 @@ func (s *Server) handleMoveRule(w http.ResponseWriter, r *http.Request) {
 		s.pageError(w, r, err)
 		return
 	}
-	http.Redirect(w, r, "/settings/alerts#rules", http.StatusSeeOther)
+	http.Redirect(w, r, alertBack(r)+"#rules", http.StatusSeeOther)
 }

@@ -1,7 +1,9 @@
 package httpd
 
 // Which Proxmox guest a host is: by its SMBIOS UUID (VMs), then by its MAC
-// addresses, over all clusters.
+// addresses, over all clusters of its tenant. A host tells its addresses
+// itself, so it can claim to be any machine: for a guest of a cluster that
+// belongs to another tenant, a server admin has to say so.
 
 import (
 	"context"
@@ -29,11 +31,16 @@ type guestList struct {
 	byKey map[guestKey]*store.PVEGuest
 	uuid  map[string][]*store.PVEGuest
 	mac   map[string][]*store.PVEGuest
-	title map[int64]string // of the clusters; nil: there is only one
+	title map[int64]string  // of the clusters; nil: there is only one
+	owner map[int64]int64   // the clusters' tenants
+	open  map[[2]int64]bool // clusters and other tenants they are open to
 }
 
 func newGuestList(guests []store.PVEGuest, clusters []*store.Cluster, now time.Time) *guestList {
-	l := &guestList{now: now, byKey: map[guestKey]*store.PVEGuest{}, uuid: map[string][]*store.PVEGuest{}, mac: map[string][]*store.PVEGuest{}}
+	l := &guestList{now: now, byKey: map[guestKey]*store.PVEGuest{}, uuid: map[string][]*store.PVEGuest{}, mac: map[string][]*store.PVEGuest{}, owner: map[int64]int64{}, open: map[[2]int64]bool{}}
+	for _, c := range clusters {
+		l.owner[c.ID] = c.Tenant
+	}
 	if len(clusters) > 1 {
 		l.title = map[int64]string{}
 		for _, c := range clusters {
@@ -65,7 +72,35 @@ func (s *Server) guestList(ctx context.Context, now time.Time) (*guestList, erro
 	if err != nil {
 		return nil, err
 	}
-	return newGuestList(guests, clusters, now), nil
+	l := newGuestList(guests, clusters, now)
+	open, err := s.st.Openings(ctx) // none for a tenant, which doesn't see those guests either
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range open {
+		l.open[[2]int64{o.Cluster, o.Tenant}] = true
+	}
+	return l, nil
+}
+
+// may reports whether a tenant's host can be a guest of a cluster, and
+// whether that is its tenant's own. A test's list without clusters has no
+// tenants.
+func (l *guestList) may(a *store.Agent, cluster int64) (may, own bool) {
+	owner, known := l.owner[cluster]
+	own = owner == a.Tenant || !known
+	return own || l.open[[2]int64{cluster, a.Tenant}], own
+}
+
+// elsewhere returns the guest of another tenant's cluster, open to the
+// host's, that the host looks like; nil if there is none, or are several.
+func (l *guestList) elsewhere(a *store.Agent) *store.PVEGuest {
+	all, _ := l.like(a)
+	all = slices.DeleteFunc(slices.Clone(all), func(g *store.PVEGuest) bool { may, own := l.may(a, g.Cluster); return !may || own })
+	if len(all) != 1 {
+		return nil
+	}
+	return all[0]
 }
 
 // name is "101", or "101 in homelab" if there are several clusters.
@@ -88,8 +123,16 @@ func (l *guestList) names(gs []*store.PVEGuest) string {
 	return strings.Join(out, ", ")
 }
 
-// all returns the guests that a host could be, and how they were found.
+// all returns the guests of its tenant's clusters that a host could be, and
+// how they were found.
 func (l *guestList) all(a *store.Agent) ([]*store.PVEGuest, string) {
+	gs, how := l.like(a)
+	return slices.DeleteFunc(slices.Clone(gs), func(g *store.PVEGuest) bool { _, own := l.may(a, g.Cluster); return !own }), how
+}
+
+// like returns every guest that has a host's UUID, or else one of its MAC
+// addresses.
+func (l *guestList) like(a *store.Agent) ([]*store.PVEGuest, string) {
 	if gs := l.uuid[strings.ToLower(a.SMBIOSUUID)]; a.SMBIOSUUID != "" && len(gs) > 0 {
 		return gs, "SMBIOS UUID"
 	}
@@ -121,6 +164,9 @@ func (l *guestList) alive(g *store.PVEGuest) int {
 // or why it wasn't.
 func (l *guestList) find(a *store.Agent) (g *store.PVEGuest, note string) {
 	all, how := l.all(a)
+	if len(all) == 0 && l.elsewhere(a) != nil {
+		return nil, "it looks like a guest of another tenant's Proxmox; a server admin has to confirm that"
+	}
 	if len(all) == 0 {
 		return nil, "no Proxmox guest matches its SMBIOS UUID or MAC addresses"
 	}
@@ -223,12 +269,16 @@ func (l *guestList) matchHosts(agents []*store.Agent) map[string]match {
 		if len(as) < 2 {
 			continue
 		}
-		var hs []string
 		for _, a := range as {
-			hs = append(hs, hostLabel(a))
-		}
-		sort.Strings(hs)
-		for _, a := range as {
+			var hs []string
+			for _, o := range as {
+				if name := hostLabel(o); o.Tenant == a.Tenant {
+					hs = append(hs, name)
+				} else if name = "a host of another tenant"; !slices.Contains(hs, name) {
+					hs = append(hs, name)
+				}
+			}
+			sort.Strings(hs)
 			if m := out[a.ID]; m.mode == store.MapAuto {
 				out[a.ID] = match{note: fmt.Sprintf("guest %s also matches %s (a duplicate UUID or MAC, e.g. a clone); map it by hand", l.name(l.byKey[k]), strings.Join(hs, ", "))}
 			}
@@ -237,17 +287,23 @@ func (l *guestList) matchHosts(agents []*store.Agent) map[string]match {
 	return out
 }
 
-// matchGuests matches all hosts to the guests of the last syncs.
+// matchGuests matches the hosts that ctx may see to the guests of the last
+// syncs. Who is which guest depends on every host and cluster, so it looks at
+// all of them.
 func (s *Server) matchGuests(ctx context.Context, now time.Time) error {
-	l, err := s.guestList(ctx, now)
-	if err != nil {
-		return err
-	}
 	agents, err := s.st.ListAgents(ctx)
 	if err != nil {
 		return err
 	}
-	ms := l.matchHosts(agents)
+	l, err := s.guestList(serverWork(ctx), now)
+	if err != nil {
+		return err
+	}
+	all, err := s.st.ListAgents(serverWork(ctx))
+	if err != nil {
+		return err
+	}
+	ms := l.matchHosts(all)
 	for _, a := range agents {
 		m, ok := ms[a.ID]
 		if !ok {

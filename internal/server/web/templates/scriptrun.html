@@ -6,7 +6,7 @@
   <span class="sub">run {{date .R.CreatedAt}} by {{.R.CreatedBy}} on {{.R.Hosts}} host{{if ne .R.Hosts 1}}s{{end}}{{if .R.ScriptID}} · <a href="/scripts/{{.R.ScriptID}}">the script now</a>{{end}}</span></div>
 </div>
 {{if .Open}}<p class="notice">{{.Open}} still queued or running.</p>{{end}}
-{{template "jobrows" dict "Jobs" .Jobs "Host" true "Scripts" true}}
+{{template "jobrows" dict "Jobs" .Jobs "Host" true "Scripts" true "P" .}}
 {{template "pager" .Pager}}
 </div>
 <details class="card"><summary>The script as it ran ({{if eq .R.Lang "powershell"}}PowerShell{{else}}shell{{end}})</summary>

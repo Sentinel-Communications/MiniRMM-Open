@@ -4,7 +4,7 @@
   <div><h1>Guests</h1><span class="sub">Which Proxmox guest each host is, for snapshots before patching</span></div>
   {{if and .Clusters (.Can "patch")}}
   <div class="pageactions">
-  <form method="post" action="/proxmox/sync">
+  <form method="post" action="/proxmox/sync">{{template "keep" $}}
     <input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="small">Sync now</button>
   </form>
   </div>
@@ -14,7 +14,7 @@
 <section class="card">
   <h2>Proxmox is not set up</h2>
   <p>With agents on the Proxmox nodes or an API token MiniRMM finds which guest each host is, takes snapshots before patching and shows guests on each host's page.</p>
-  {{if .Can "manage"}}<p><a class="button" href="/settings/proxmox">Set up Proxmox</a></p>{{end}}
+  {{if .Can "manage"}}<p><a class="button" href="{{$.Here "/settings/proxmox"}}">Set up Proxmox</a></p>{{end}}
 </section>
 {{else}}
 <p class="intro">Hosts are matched to guests by SMBIOS UUID (VMs), then by MAC address, every 10 minutes. A host that matches several guests, or a guest that matches several hosts (clones), is left for you to map by hand. {{if not .SyncAt.IsZero}}Last sync {{ago .SyncAt}}: {{else}}Now: {{end}}{{.Total}} guests, {{.Mapped}} hosts mapped.</p>
@@ -30,12 +30,12 @@
   <tbody>
   {{range .Hosts}}
   <tr>
-    <td><a href="/hosts/{{.A.ID}}">{{or .A.Hostname .A.ID}}</a></td>
+    <td><a href="/hosts/{{.A.ID}}">{{or .A.Hostname .A.ID}}</a>{{template "whose" ($.Whose .A.Tenant)}}</td>
     <td>{{if .A.Guest}}{{if .Link}}<a href="{{.Link}}" rel="noopener" target="_blank">{{.A.PVEType}} {{.A.PVEVMID}}</a>{{else}}{{.A.PVEType}} {{.A.PVEVMID}}{{end}}{{with .Guest}} {{.Name}} <span class="muted">on {{.Node}}</span>{{end}}{{with .In}} <span class="muted">· {{.}}</span>{{end}}{{else}}–{{end}}</td>
     <td>{{if eq .A.PVEMap "manual"}}by hand{{else if eq .A.PVEMap "auto"}}automatic{{else if eq .A.PVEMap "none"}}not a Proxmox guest{{else}}<span class="warn">not mapped</span>{{end}}{{if .A.PVENote}} <span class="muted">· {{.A.PVENote}}</span>{{end}}</td>
     {{if $.Can "manage"}}<td>
       <form method="post" action="/hosts/{{.A.ID}}/pve" class="inline nowrap">
-        <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="back" value="/proxmox">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="back" value="{{$.Here "/proxmox"}}">
         {{if $.Many}}<input name="vmid" list="guests" required placeholder="VMID, auto or none" autocomplete="off" aria-label="Guest for {{or .A.Hostname .A.ID}}">
         {{else}}<select name="vmid" aria-label="Guest for {{or .A.Hostname .A.ID}}">
           <option value="auto">automatic</option>

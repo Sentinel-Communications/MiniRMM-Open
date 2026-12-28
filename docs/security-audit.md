@@ -1,5 +1,7 @@
 # MiniRMM security audits
 
+These audits were done with AI (Claude), working for the developer. They are not independent: no outside firm has checked MiniRMM.
+
 1. [Audit 6: the whole code base, also under load (2026-12-25)](#audit-6-the-whole-code-base-also-under-load-2026-12-25)
 2. [Audit 5: the whole code base (2026-12-24)](#audit-5-the-whole-code-base-2026-12-24)
 3. [Audit 4: the whole code base (2026-12-22)](#audit-4-the-whole-code-base-2026-12-22)

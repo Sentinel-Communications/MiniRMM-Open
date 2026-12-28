@@ -17,10 +17,7 @@ func (s *Server) healthSettingsPage(w http.ResponseWriter, r *http.Request, code
 		C      healthConfig
 		NoRule bool
 	}{page: s.basePage(r, "settings"), C: c}
-	if ac, err := s.alertSettings(r.Context()); err == nil && c.Enabled {
-		t, _ := alertTypeOf(alertHostHealth)
-		d.NoRule = len(ac.targets(alertHostHealth, "", 0, t.Priority)) == 0
-	}
+	d.NoRule = c.Enabled && s.noRule(r, alertHostHealth)
 	d.Flash, d.Error = r.URL.Query().Get("flash"), errMsg
 	s.ui.Render(w, code, "healthsettings", "", d)
 }

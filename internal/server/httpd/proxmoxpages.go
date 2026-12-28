@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -119,12 +120,18 @@ func (s *Server) countGuests(ctx context.Context) (guests, hosts map[int64]int, 
 
 type clusterSettingsData struct {
 	page
-	V *clusterView
-	C *store.Cluster // as entered
+	Openings []openingRow
+	V        *clusterView
+	C        *store.Cluster // as entered
 }
 
 func (s *Server) clusterSettingsPage(w http.ResponseWriter, r *http.Request, code int, v *clusterView, c *store.Cluster, errMsg string) {
-	d := clusterSettingsData{page: s.basePage(r, "cluster"), V: v, C: c}
+	open, err := s.openingRows(r, v.C)
+	if err != nil {
+		s.pageError(w, r, err)
+		return
+	}
+	d := clusterSettingsData{page: s.basePage(r, "cluster"), Openings: open, V: v, C: c}
 	d.Flash, d.Error = r.URL.Query().Get("flash"), errMsg
 	s.ui.Render(w, code, "clustersettings", "", d)
 }
@@ -586,6 +593,11 @@ func (s *Server) handlePVESync(w http.ResponseWriter, r *http.Request) {
 	redirectFlash(w, r, "/proxmox", fmt.Sprintf("Synced%s: %d guests, %d hosts mapped.", from, g, h))
 }
 
+// only leaves the guests that a host can be.
+func (l *guestList) only(a *store.Agent) {
+	maps.DeleteFunc(l.byKey, func(k guestKey, _ *store.PVEGuest) bool { may, _ := l.may(a, k.cluster); return !may })
+}
+
 // choose finds the guest that an admin entered: its number, with the name of
 // the cluster behind it if there are several, or "3:101" from a list.
 func (l *guestList) choose(v string) (*store.PVEGuest, string) {
@@ -628,7 +640,7 @@ func (s *Server) handleHostPVE(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	back := "/hosts/" + id
-	if b := r.PostFormValue("back"); b == "/proxmox" {
+	if b := r.PostFormValue("back"); b == "/proxmox" || strings.HasPrefix(b, "/proxmox?tenant=") {
 		back = b
 	}
 	v := strings.TrimSpace(r.PostFormValue("vmid"))
@@ -642,11 +654,15 @@ func (s *Server) handleHostPVE(w http.ResponseWriter, r *http.Request) {
 		err = s.st.SetAgentGuest(ctx, id, nil, store.MapNone, "")
 		msg = "Marked as not a Proxmox guest: patched without snapshots."
 	default:
+		if can(sessionFrom(r).Roles, rightServer) { // who may map it to another tenant's cluster, if that is open to it
+			ctx = serverWork(ctx)
+		}
 		l, lerr := s.guestList(ctx, time.Now())
 		if lerr != nil {
 			s.pageError(w, r, lerr)
 			return
 		}
+		l.only(a)
 		g, problem := l.choose(v)
 		if g == nil {
 			redirectFlash(w, r, back, problem)

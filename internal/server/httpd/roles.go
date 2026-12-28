@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sentinel-communications/minirmm-open/internal/api"
@@ -86,6 +87,7 @@ func RoleText(have []store.Role) string {
 
 // roleFromForm reads the fields of the "rolefields" template.
 func roleFromForm(r *http.Request) (x store.Role, problem string) {
+	tenants := sessionFrom(r).tenants
 	k := roleKindOf(r.PostFormValue("role"))
 	if k == nil {
 		return x, "Choose a role."
@@ -97,14 +99,65 @@ func roleFromForm(r *http.Request) (x store.Role, problem string) {
 	case !k.Extras && (x.Console || x.Scripts):
 		return x, "A " + strings.ToLower(k.Name) + " changes nothing, so consoles and scripts can't be ticked."
 	}
-	x.Tenant = store.DefaultTenant // the only one until step 4 of the plan
-	return x, ""
+	if len(tenants) == 1 {
+		x.Tenant = tenants[0].ID
+		return x, ""
+	}
+	at := r.PostFormValue("tenant")
+	if at == everyTenant {
+		return x, ""
+	}
+	for _, t := range tenants {
+		if strconv.FormatInt(t.ID, 10) == at {
+			x.Tenant = t.ID
+			return x, ""
+		}
+	}
+	return x, "Choose at which tenant."
 }
 
 // roleForm is what the "rolefields" template shows.
 type roleForm struct {
-	Kinds []roleKind
-	Now   store.Role
+	Kinds   []roleKind
+	Now     store.Role
+	Tenants []store.Tenant // to choose from, if there are several
+}
+
+const everyTenant = "0" // in the form
+
+func newRoleForm(r *http.Request, now store.Role) roleForm {
+	f := roleForm{Kinds: roleKinds, Now: now}
+	if l := sessionFrom(r).tenants; len(l) > 1 {
+		f.Tenants = l
+	}
+	return f
+}
+
+// RolesAt is RoleText with the tenants, if there are several.
+func RolesAt(have []store.Role, tenants []store.Tenant) string {
+	if len(tenants) < 2 || len(have) == 0 {
+		return RoleText(have)
+	}
+	var l []string
+	for _, x := range have {
+		l = append(l, RoleText([]store.Role{x})+roleWhere(x, tenants))
+	}
+	return strings.Join(l, ", ")
+}
+
+func roleWhere(x store.Role, tenants []store.Tenant) string {
+	if x.Name == store.RoleAdmin {
+		return ""
+	}
+	if x.Tenant == 0 {
+		return " at every tenant"
+	}
+	for _, t := range tenants {
+		if t.ID == x.Tenant {
+			return " at " + t.Name
+		}
+	}
+	return " at a deleted tenant"
 }
 
 // Can reports whether the login has a right, for the pages. A right that
@@ -125,9 +178,21 @@ func (p page) May(href string) bool { return p.may != nil && p.may(href) }
 
 // mayOpen is May for a request's login: what the list of routes says.
 func (s *Server) mayOpen(have []store.Role, href string) bool {
+	switch want := s.rightOf(href); want {
+	case "":
+		return false
+	case rightOpen, rightOwn:
+		return true
+	default:
+		return can(have, want)
+	}
+}
+
+// rightOf is the right that a page needs, "" if there is no such page.
+func (s *Server) rightOf(href string) right {
 	u, err := url.Parse(href)
 	if err != nil {
-		return false
+		return ""
 	}
 	s.routesOnce.Do(func() {
 		s.routeMux, s.routeRight = http.NewServeMux(), map[string]right{}
@@ -137,14 +202,7 @@ func (s *Server) mayOpen(have []store.Role, href string) bool {
 		}
 	})
 	_, pattern := s.routeMux.Handler(&http.Request{Method: http.MethodGet, URL: &url.URL{Path: u.Path}})
-	switch want, ok := s.routeRight[pattern]; {
-	case !ok:
-		return false
-	case want == rightOpen || want == rightOwn:
-		return true
-	default:
-		return can(have, want)
-	}
+	return s.routeRight[pattern]
 }
 
 // jobRight is what a type of job takes, beyond seeing its host: to stop it
@@ -192,8 +250,9 @@ func (s *Server) usersPage(w http.ResponseWriter, r *http.Request, code int, d u
 		s.pageError(w, r, err)
 		return
 	}
+	tenants := sessionFrom(r).tenants
 	for _, u := range users {
-		d.Users = append(d.Users, userRow{u, RoleText(u.Roles), userPath(u.Username)})
+		d.Users = append(d.Users, userRow{u, RolesAt(u.Roles, tenants), userPath(u.Username)})
 	}
 	flash, problem := d.Flash, d.Error
 	d.page = s.basePage(r, "users")
@@ -201,7 +260,7 @@ func (s *Server) usersPage(w http.ResponseWriter, r *http.Request, code int, d u
 	if d.Flash == "" {
 		d.Flash = r.URL.Query().Get("flash")
 	}
-	d.Role.Kinds = roleKinds
+	d.Role = newRoleForm(r, d.Role.Now)
 	s.ui.Render(w, code, "users", "", d)
 }
 
@@ -215,6 +274,13 @@ type userData struct {
 	Role           roleForm
 	RoleText, Path string
 	Self           bool
+	At             []roleAt // with several tenants
+}
+
+// roleAt is one of somebody's roles.
+type roleAt struct {
+	Tenant      int64
+	Name, Where string
 }
 
 // handleUser: GET /users/{name}.
@@ -227,9 +293,13 @@ func (s *Server) handleUser(w http.ResponseWriter, r *http.Request) {
 		s.pageError(w, r, err)
 		return
 	}
-	d := userData{page: s.basePage(r, "users"), U: u, Role: roleForm{Kinds: roleKinds}, RoleText: RoleText(u.Roles), Path: userPath(u.Username), Self: u.Username == sessionFrom(r).Username}
+	d := userData{page: s.basePage(r, "users"), U: u, Role: newRoleForm(r, store.Role{}), RoleText: RolesAt(u.Roles, sessionFrom(r).tenants), Path: userPath(u.Username), Self: u.Username == sessionFrom(r).Username}
 	d.Flash = r.URL.Query().Get("flash")
-	if len(u.Roles) > 0 {
+	if len(d.Role.Tenants) > 0 {
+		for _, x := range u.Roles {
+			d.At = append(d.At, roleAt{x.Tenant, RoleText([]store.Role{x}), strings.TrimPrefix(roleWhere(x, d.Role.Tenants), " at ")})
+		}
+	} else if len(u.Roles) > 0 {
 		d.Role.Now = u.Roles[0]
 	}
 	s.ui.Render(w, http.StatusOK, "user", "", d)
@@ -250,12 +320,16 @@ func (s *Server) handleSetRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	back := userPath(name)
+	if r.PostFormValue("action") == "drop" {
+		s.dropRole(w, r, u)
+		return
+	}
 	role, problem := roleFromForm(r)
-	was, now := RoleText(u.Roles), RoleText([]store.Role{role})
+	was, now := RolesAt(u.Roles, si.tenants), RolesAt([]store.Role{role}, si.tenants)
 	switch {
 	case name == si.Username:
 		problem = "You can't change your own role: another server admin has to."
-	case problem == "" && was == now:
+	case problem == "" && slices.Contains(u.Roles, role):
 		redirectFlash(w, r, back, "No changes.")
 		return
 	}
@@ -279,4 +353,36 @@ func (s *Server) handleSetRole(w http.ResponseWriter, r *http.Request) {
 	s.adminChanged(r, back, fmt.Sprintf("%s changed the role of %s to %s", si.Username, name, now),
 		fmt.Sprintf("%s changed the role of %s from %s to %s, from %s.", si.Username, name, was, now, remoteIP(r)))
 	redirectFlash(w, r, back, name+" is now: "+now+".")
+}
+
+// dropRole takes away the role that somebody has at one tenant, or at all.
+func (s *Server) dropRole(w http.ResponseWriter, r *http.Request, u *store.User) {
+	ctx, si, back := r.Context(), sessionFrom(r), userPath(u.Username)
+	at, err := strconv.ParseInt(r.PostFormValue("tenant"), 10, 64)
+	i := slices.IndexFunc(u.Roles, func(x store.Role) bool { return x.Tenant == at })
+	switch {
+	case u.Username == si.Username:
+		redirectFlash(w, r, back, "Not changed. You can't change your own role: another server admin has to.")
+		return
+	case err != nil || i < 0:
+		redirectFlash(w, r, back, "No changes.")
+		return
+	}
+	if !s.needCode(w, r, "user.role", "", back) {
+		return
+	}
+	what := RolesAt(u.Roles[i:i+1], si.tenants)
+	switch err := s.st.DropRole(ctx, u.Username, at); {
+	case errors.Is(err, store.ErrLastAdmin):
+		redirectFlash(w, r, back, "Not changed. This is the last server admin.")
+		return
+	case err != nil && !errors.Is(err, store.ErrNotFound):
+		s.pageError(w, r, err)
+		return
+	}
+	s.log.Info("role taken away", "user", u.Username, "role", what, "by", si.Username)
+	_ = s.st.Audit(ctx, si.Username, "user.role", "", fmt.Sprintf("user=%s dropped=%q", u.Username, what), remoteIP(r))
+	s.adminChanged(r, back, fmt.Sprintf("%s took a role away from %s", si.Username, u.Username),
+		fmt.Sprintf("%s took away from %s: %s, from %s.", si.Username, u.Username, what, remoteIP(r)))
+	redirectFlash(w, r, back, u.Username+" is no longer: "+what+".")
 }

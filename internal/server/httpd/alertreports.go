@@ -191,8 +191,9 @@ func oneLineDetail(s string) string {
 	return s
 }
 
-// weeklyReport builds the weekly report.
-func (s *Server) weeklyReport(ctx context.Context, now time.Time, agents []*store.Agent, scans map[string]*store.Scan) (alertIn, error) {
+// weeklyReport builds the weekly report on what ctx may see. backup is the
+// line about MiniRMM's own backup, if any.
+func (s *Server) weeklyReport(ctx context.Context, now time.Time, agents []*store.Agent, scans map[string]*store.Scan, backup string) (alertIn, error) {
 	var total, online, offline, pendingHosts, pending, security, reboot int
 	head := []string{"Host", "Status", "Pending", "Security", "Reboot"}
 	var rows [][]string
@@ -259,11 +260,9 @@ func (s *Server) weeklyReport(ctx context.Context, now time.Time, agents []*stor
 	} else if n >= 0 {
 		lines = append(lines, fmt.Sprintf("Containers with a newer image: %d on %d hosts", n, hosts))
 	}
-	backup, err := s.backupLine(ctx, now)
-	if err != nil {
-		return alertIn{}, err
+	if backup != "" {
+		lines = append(lines, backup)
 	}
-	lines = append(lines, backup)
 	if len(rows) == 0 {
 		lines = append(lines, "Every host is online and up to date.")
 	} else if more != "" {

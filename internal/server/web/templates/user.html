@@ -8,6 +8,16 @@
   <p><strong>{{.RoleText}}</strong></p>
   <p class="muted">You can't change your own role: another server admin has to.</p>
   {{else}}
+  {{if .Role.Tenants}}{{range .At}}
+  <form method="post" action="{{$.Path}}/role" class="row has" data-confirm="Take this role away from {{$.U.Username}}?">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="action" value="drop"><input type="hidden" name="tenant" value="{{.Tenant}}">
+    <strong>{{.Name}}</strong>{{if .Where}} <span>at {{.Where}}</span>{{end}}
+    <input name="code" class="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" size="6" pattern="[0-9]{6}" placeholder="code" aria-label="Authenticator code" title="Your authenticator code" required>
+    <button type="submit" class="small ghost">Take away</button>
+  </form>
+  {{else}}<p>No role: {{.U.Username}} can sign in, but sees nothing.</p>{{end}}
+  <h3>Give a role</h3>
+  <p class="muted small">It replaces the one {{.U.Username}} has at the same tenant. One at a single tenant counts more there than one at every tenant. A server admin has no other role.</p>{{end}}
   <form method="post" action="{{.Path}}/role">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     {{template "rolefields" .Role}}

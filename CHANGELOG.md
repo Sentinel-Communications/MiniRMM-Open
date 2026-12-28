@@ -2,6 +2,24 @@
 
 Each version's section is also its release notes on GitHub. MiniRMM is alpha software: any version may change settings, the database or the agent protocol. The server upgrades its own database, and agents too old for the server are told to update.
 
+## 0.24.0 (2026-12-28)
+
+One MiniRMM server can now look after several customers or companies, and keeps them apart. They are called tenants. This is for your own staff so far: customers can't get logins yet.
+
+**Upgrading:** only the server changes; the agents can stay as they are. The database changes, so going back to 0.23 needs the backup the installer takes first (docs/install.md, Backups). **If you don't add a tenant, nothing looks different** except the new page **Settings › Tenants**.
+
+**Tenants** (docs/install.md, "Tenants"):
+
+- **Each tenant has its own** hosts, devices, groups, policies, approvals, scripts, maintenance times, Proxmox clusters, alerts and weekly report. Hosts join by the enrollment command made for their tenant, and a server admin can move them later.
+- **Lists get a choice at the top:** all tenants or one. With all, every entry says whose it is. Anything new asks for whom it is.
+- **Roles count at one tenant or at every one.** Who has a role at one tenant sees nothing of the others.
+- **Alerts go by the server's settings,** with the tenant's name in front, or by settings of the tenant's own: channels, rules, quiet hours and weekly report.
+- **A Proxmox cluster can be opened to other tenants,** for customers' VMs on your machines, with or without snapshots. A server admin confirms which guest such a host is.
+
+**Webhooks:** the JSON has a new field, `tenant`, if there are several and the channel belongs to the server.
+
+**Fixed:** on a user's page, the round buttons of the roles had different sizes on a computer, and the roles' names ran into their descriptions.
+
 ## 0.23.0 (2026-12-28)
 
 One MiniRMM server now works with any number of Proxmox clusters and standalone Proxmox machines. Until now it worked with one cluster and only watched the others. And users have roles, so not everybody who logs in may do everything.

@@ -79,7 +79,7 @@ func (s *Server) sendDue(ctx context.Context, now time.Time) error {
 	if err != nil || len(due) == 0 {
 		return err
 	}
-	c, err := s.alertSettings(ctx)
+	sets, err := s.alertSets(ctx)
 	if err != nil {
 		return err
 	}
@@ -148,9 +148,14 @@ func (s *Server) sendDue(ctx context.Context, now time.Time) error {
 		}
 	}
 
-	quietEnd, quiet := c.quietUntil(now)
-	byChannel := map[string][]*sending{}
+	// Whose settings a channel is in comes first: names repeat there.
+	type place struct {
+		c  *alertSettings
+		id string
+	}
+	byChannel := map[place][]*sending{}
 	for _, a := range due {
+		quietEnd, quiet := sets.of(a.Tenant).quietUntil(now)
 		if quiet && a.Priority != notify.PriorityUrgent && a.Type != alertTest {
 			a.DueAt = quietEnd // held until quiet hours end
 			if err := s.st.SaveDelivery(ctx, a); err != nil {
@@ -162,7 +167,8 @@ func (s *Server) sendDue(ctx context.Context, now time.Time) error {
 		for id, st := range a.Deliveries {
 			if st == store.DeliveryPending {
 				d.left++
-				byChannel[id] = append(byChannel[id], d)
+				c, _ := sets.channel(a.Tenant, id)
+				byChannel[place{c, id}] = append(byChannel[place{c, id}], d)
 			}
 		}
 		if d.left == 0 { // can't be, but would come back in every pass
@@ -170,10 +176,10 @@ func (s *Server) sendDue(ctx context.Context, now time.Time) error {
 		}
 	}
 	var wg sync.WaitGroup
-	for id, list := range byChannel {
+	for at, list := range byChannel {
 		wg.Go(func() {
 			s.safely("alert channel", func() {
-				s.sendOn(ctx, c, id, list, now, func(d *sending, later time.Time, err error) { done(d, id, later, err) })
+				s.sendOn(ctx, sets, at.c, at.id, list, now, func(d *sending, later time.Time, err error) { done(d, at.id, later, err) })
 			})
 		})
 	}
@@ -187,7 +193,7 @@ func (s *Server) sendDue(ctx context.Context, now time.Time) error {
 var errChannelGone = errors.New("the channel was deleted")
 
 // sendOn sends one channel's alerts, oldest first.
-func (s *Server) sendOn(ctx context.Context, c *alertSettings, id string, list []*sending, now time.Time, done func(d *sending, later time.Time, err error)) {
+func (s *Server) sendOn(ctx context.Context, sets *alertSets, c *alertSettings, id string, list []*sending, now time.Time, done func(d *sending, later time.Time, err error)) {
 	ch := c.channel(id)
 	var snd notify.Sender
 	var down error // no point in going on in this pass
@@ -260,7 +266,7 @@ func (s *Server) sendOn(ctx context.Context, c *alertSettings, id string, list [
 				p.sent++
 			}
 			sctx, cancel := context.WithTimeout(ctx, sendMax)
-			err = snd.Send(sctx, s.messageFor(ctx, c, together))
+			err = snd.Send(sctx, s.messageFor(ctx, sets, c, together))
 			cancel()
 			if ctx.Err() != nil && err != nil {
 				later = now // the server is stopping: not the channel's fault
@@ -276,8 +282,15 @@ func (s *Server) sendOn(ctx context.Context, c *alertSettings, id string, list [
 }
 
 // messageFor builds one message for one alert, or for many of a kind.
-func (s *Server) messageFor(ctx context.Context, c *alertSettings, list []*sending) notify.Message {
+func (s *Server) messageFor(ctx context.Context, sets *alertSets, c *alertSettings, list []*sending) notify.Message {
 	m := s.alertMessage(ctx, list[0].a)
+	title := func(a *store.Alert, t string) string {
+		if n := sets.label(c, a.Tenant); n != "" {
+			return "[" + n + "] " + t
+		}
+		return t
+	}
+	m.Title, m.Tenant = title(list[0].a, m.Title), sets.label(c, list[0].a.Tenant)
 	if len(list) == 1 {
 		return m
 	}
@@ -299,13 +312,17 @@ func (s *Server) messageFor(ctx context.Context, c *alertSettings, list []*sendi
 	}
 	for i, d := range list {
 		// Room for the last line: ntfy and Discord take 3,900 bytes.
-		if i == lines || b.Len()+len(d.a.Title) > 3700 {
+		line := title(d.a, d.a.Title)
+		if i == lines || b.Len()+len(line) > 3700 {
 			fmt.Fprintf(&b, "\n… and %d more, on the Alerts page", len(list)-i)
 			break
 		}
-		b.WriteString("\n" + d.a.Title)
+		b.WriteString("\n" + line)
 	}
-	m.Title = fmt.Sprintf("%s, and %d more", list[0].a.Title, len(list)-1)
+	m.Title = fmt.Sprintf("%s, and %d more", title(list[0].a, list[0].a.Title), len(list)-1)
+	if slices.ContainsFunc(list, func(d *sending) bool { return d.a.Tenant != list[0].a.Tenant }) {
+		m.Tenant = ""
+	}
 	m.Body, m.HTML = b.String(), ""
 	m.URL = strings.TrimRight(s.dashboardURL(c), "/") + "/alerts"
 	m.Count, m.AlertID, m.HostID, m.Host, m.Group = len(list), 0, "", "", ""

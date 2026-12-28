@@ -280,3 +280,15 @@ func (s *Server) RightOf(method, path string) (pattern, want string) {
 
 // Gives is gives, for a right by its name.
 func Gives(x store.Role, want string) bool { return gives(x, right(want)) }
+
+// Whose is what the ID in a route's path is, NeedsTenant whether the route
+// is for something new.
+func Whose(pattern string) string  { t, _ := pathThing(pattern); return t }
+func NeedsTenant() map[string]bool { return needsTenant }
+
+func (s *Server) MatchGuests(ctx context.Context, now time.Time) error {
+	return s.matchGuests(ctx, now)
+}
+func (s *Server) RelupSnapshot(ctx context.Context, a *store.Agent) (*store.Snapshot, string, error) {
+	return s.startRelupSnapshot(ctx, ctx, a, "test", time.Now())
+}

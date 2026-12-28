@@ -1,9 +1,9 @@
 {{define "title"}}{{if .New}}New rule{{else}}Rule{{end}} · Alert settings · MiniRMM{{end}}
 {{define "content"}}
 <h1>{{if .New}}New rule{{else}}Edit rule{{end}}</h1>
-<p class="muted"><a href="/settings/alerts#rules">Alert settings</a></p>
+<p class="muted"><a href="/settings/alerts{{$.Of.At}}#rules">Alert settings</a></p>
 <form method="post" action="{{if .New}}/settings/alerts/rules{{else}}/settings/alerts/rules/{{.R.ID}}{{end}}" class="policy">
-<input type="hidden" name="csrf" value="{{.CSRF}}">
+<input type="hidden" name="csrf" value="{{.CSRF}}">{{template "ofowner" $}}
 <label class="check"><input type="checkbox" name="enabled" {{if .R.Enabled}}checked{{end}}> Turned on</label>
 <div class="cards">
 <section class="card">
@@ -23,7 +23,7 @@
 </section>
 <section class="card">
   <h2>Send to</h2>
-  {{range .Channels}}<label class="check"><input type="checkbox" name="channel" value="{{.Value}}" {{if .Checked}}checked{{end}}> {{.Label}} <span class="muted">({{.Note}})</span></label>{{else}}<p class="muted small">No channels yet: <a href="/settings/alerts">add one</a> first.</p>{{end}}
+  {{range .Channels}}<label class="check"><input type="checkbox" name="channel" value="{{.Value}}" {{if .Checked}}checked{{end}}> {{.Label}} <span class="muted">({{.Note}})</span></label>{{else}}<p class="muted small">No channels yet: <a href="/settings/alerts{{$.Of.At}}">add one</a> first.</p>{{end}}
 </section>
 </div>
 <label>Authenticator code <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required></label>
@@ -33,7 +33,7 @@
 <section class="danger">
   <h2>Delete</h2>
   <form method="post" action="/settings/alerts/rules/{{.R.ID}}/delete" data-confirm="Delete this rule?">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">{{template "ofowner" $}}
     <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" size="6" pattern="[0-9]{6}" placeholder="code" aria-label="Authenticator code" title="Your authenticator code" required>
     <button type="submit" class="danger">Delete rule</button>
   </form>

@@ -20,17 +20,18 @@ type Script struct {
 	CreatedAt   time.Time
 	UpdatedBy   string
 	UpdatedAt   time.Time
+	Tenant      int64
 }
 
 // ErrDuplicate: another script has that name.
 var ErrDuplicate = errors.New("another script has that name")
 
-const scriptSelect = `SELECT id, name, description, lang, body, timeout_sec, created_by, created_at, updated_by, updated_at FROM scripts`
+const scriptSelect = `SELECT id, name, description, lang, body, timeout_sec, created_by, created_at, updated_by, updated_at, tenant_id FROM scripts`
 
 func scanScript(sc interface{ Scan(...any) error }) (*Script, error) {
 	var x Script
 	var c, u int64
-	if err := sc.Scan(&x.ID, &x.Name, &x.Description, &x.Lang, &x.Body, &x.TimeoutSec, &x.CreatedBy, &c, &x.UpdatedBy, &u); err != nil {
+	if err := sc.Scan(&x.ID, &x.Name, &x.Description, &x.Lang, &x.Body, &x.TimeoutSec, &x.CreatedBy, &c, &x.UpdatedBy, &u, &x.Tenant); err != nil {
 		return nil, err
 	}
 	x.CreatedAt, x.UpdatedAt = time.Unix(c, 0), time.Unix(u, 0)
@@ -116,6 +117,7 @@ type ScriptRun struct {
 	CreatedBy string
 	CreatedAt time.Time
 	Hosts     int
+	Tenant    int64
 }
 
 // AddScriptRun records a run.
@@ -126,12 +128,12 @@ func (s *Store) AddScriptRun(ctx context.Context, r *ScriptRun) error {
 	return err
 }
 
-const runSelect = `SELECT id, coalesce(script_id, 0), name, lang, body, created_by, created_at, hosts FROM script_runs`
+const runSelect = `SELECT id, coalesce(script_id, 0), name, lang, body, created_by, created_at, hosts, tenant_id FROM script_runs`
 
 func scanScriptRun(sc interface{ Scan(...any) error }) (*ScriptRun, error) {
 	var r ScriptRun
 	var at int64
-	if err := sc.Scan(&r.ID, &r.ScriptID, &r.Name, &r.Lang, &r.Body, &r.CreatedBy, &at, &r.Hosts); err != nil {
+	if err := sc.Scan(&r.ID, &r.ScriptID, &r.Name, &r.Lang, &r.Body, &r.CreatedBy, &at, &r.Hosts, &r.Tenant); err != nil {
 		return nil, err
 	}
 	r.CreatedAt = time.Unix(at, 0)

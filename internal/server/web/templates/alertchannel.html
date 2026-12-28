@@ -1,9 +1,9 @@
 {{define "title"}}{{if .New}}New channel{{else}}{{.Ch.Name}}{{end}} · Alert settings · MiniRMM{{end}}
 {{define "content"}}
 <h1>{{if .New}}New {{.Ch.Kind}} channel{{else}}Channel {{.Ch.Name}}{{end}}</h1>
-<p class="muted"><a href="/settings/alerts">Alert settings</a></p>
+<p class="muted"><a href="/settings/alerts{{$.Of.At}}">Alert settings</a></p>
 <form method="post" action="{{if .New}}/settings/alerts/channels{{else}}/settings/alerts/channels/{{.Ch.ID}}{{end}}" class="policy">
-<input type="hidden" name="csrf" value="{{.CSRF}}">
+<input type="hidden" name="csrf" value="{{.CSRF}}">{{template "ofowner" $}}
 {{if .New}}<input type="hidden" name="kind" value="{{.Ch.Kind}}">{{end}}
 <section class="card">
   <label>Name <input name="name" value="{{.Ch.Name}}" maxlength="64" required></label>
@@ -79,7 +79,7 @@
   <h2>Delete</h2>
   <p>Deleting removes this channel from every rule. Alerts still waiting to go to it are marked failed.</p>
   <form method="post" action="/settings/alerts/channels/{{.Ch.ID}}/delete" data-confirm="Delete the channel {{.Ch.Name}}?">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">{{template "ofowner" $}}
     <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" size="6" pattern="[0-9]{6}" placeholder="code" aria-label="Authenticator code" title="Your authenticator code" required>
     <button type="submit" class="danger">Delete channel</button>
   </form>

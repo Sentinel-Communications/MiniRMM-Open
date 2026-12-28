@@ -1,7 +1,7 @@
 {{define "title"}}Console sessions · MiniRMM{{end}}
 {{define "content"}}
 <h1>Console sessions</h1>
-{{if .Host}}<p class="notice">One host only. <a href="/consoles">Show every host</a></p>{{end}}
+{{if .Host}}<p class="notice">One host only. <a href="{{.Here "/consoles"}}">Show every host</a></p>{{end}}
 {{if .List}}
 <div class="scroll">
 <table class="small">
@@ -10,7 +10,7 @@
 {{range .List}}
 <tr>
   <td>{{date .RequestedAt}}</td>
-  <td><a href="/hosts/{{.AgentID}}">{{.Hostname}}</a></td>
+  <td><a href="/hosts/{{.AgentID}}">{{.Hostname}}</a>{{template "whose" ($.Whose .Tenant)}}</td>
   <td>{{.Admin}}</td><td>{{.Account}}</td>
   <td><span class="tag {{if eq .State "open"}}js-running{{else if eq .State "refused"}}js-failed{{end}}">{{if eq .State "refused"}}not opened{{else}}{{.State}}{{end}}</span></td>
   <td class="num">{{if .Duration}}{{duration .Duration}}{{else}}–{{end}}</td>

@@ -31,6 +31,20 @@
   {{else}}<p class="muted small">To remove it from MiniRMM, revoke the agents on its nodes first.</p>{{end}}
 </section>
 {{end}}
+{{if .Openings}}
+<section class="card">
+  <h2>Hosts of other tenants</h2>
+  <p>If their machines run here too, open {{.V.C.Title}} to them. A host of theirs that looks like a guest here is mapped once a server admin confirms it on the host's page. They see their own guest's number and node, nothing else of this cluster.</p>
+  <form method="post" action="/cluster/{{.V.C.ID}}/tenants">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="scroll">
+    <table class="small"><thead><tr><th>Tenant</th><th>Open to its hosts</th><th>With snapshots before patching, on this storage</th></tr></thead>
+    <tbody>{{range .Openings}}<tr><td>{{.Name}}</td><td><input type="checkbox" name="open" value="{{.ID}}" aria-label="Open to {{.Name}}" {{if .Open}}checked{{end}}></td><td><input type="checkbox" name="snapshots" value="{{.ID}}" aria-label="Snapshots for {{.Name}}" {{if .Snapshots}}checked{{end}}></td></tr>{{end}}</tbody></table></div>
+    <label>Your authenticator code <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required></label>
+    <button type="submit">Save</button>
+  </form>
+</section>
+{{end}}
 <section class="card">
   <h2>API token</h2>
   {{template "tokenrights" .}}

@@ -295,19 +295,27 @@ func (s *Server) beforePatch(ctx context.Context, r *store.Run, h *store.RunHost
 		}
 		return s.snapFallback(ctx, r, h, a, nil, nil, why, false, now)
 	}
+	may, own, err := s.st.MaySnapshot(ctx, c.ID, a.Tenant)
+	if err != nil {
+		return 0, "", err
+	}
+	if !may {
+		return s.snapFallback(ctx, r, h, a, nil, nil, noForeignSnapshots, false, now)
+	}
 	if !c.Token() {
 		return s.beforePatchAgent(ctx, r, h, a, c, now)
 	}
+	said := func(err error) string { return s.proxmoxSaid(own, a, err) }
 	cl, err := s.pveClient(c)
 	if err != nil {
-		return s.snapFallback(ctx, r, h, a, nil, nil, err.Error(), true, now)
+		return s.snapFallback(ctx, r, h, a, nil, nil, said(err), true, now)
 	}
 	g, err := cl.Find(ctx, a.PVEVMID)
 	if err == nil {
 		err = cl.LoadConfig(ctx, g)
 	}
 	if err != nil {
-		return s.snapFallback(ctx, r, h, a, cl, nil, "cannot reach the guest in Proxmox: "+err.Error(), true, now)
+		return s.snapFallback(ctx, r, h, a, cl, nil, "cannot reach the guest in Proxmox: "+said(err), true, now)
 	}
 	if why, err := s.notIt(ctx, a, apiGuest(c, g), now); err != nil {
 		return 0, "", err
@@ -319,14 +327,14 @@ func (s *Server) beforePatch(ctx context.Context, r *store.Run, h *store.RunHost
 	}
 	can, err := cl.CanSnapshot(ctx, g)
 	if err != nil {
-		return s.snapFallback(ctx, r, h, a, cl, g, "cannot check snapshot support: "+err.Error(), true, now)
+		return s.snapFallback(ctx, r, h, a, cl, g, "cannot check snapshot support: "+said(err), true, now)
 	}
 	if !can {
 		return s.snapFallback(ctx, r, h, a, cl, g, "the guest's storage cannot take snapshots", false, now)
 	}
 	snaps, err := cl.Snapshots(ctx, g)
 	if err != nil {
-		return s.snapFallback(ctx, r, h, a, cl, g, "cannot list snapshots: "+err.Error(), true, now)
+		return s.snapFallback(ctx, r, h, a, cl, g, "cannot list snapshots: "+said(err), true, now)
 	}
 	name := pve.SnapName(now.In(time.Local), snaps)
 	desc := fmt.Sprintf("MiniRMM: before patch run %s (group %s)", r.ID, r.GroupName)
@@ -335,7 +343,7 @@ func (s *Server) beforePatch(ctx context.Context, r *store.Run, h *store.RunHost
 		return s.lockedWait(h, err.Error(), now), "", nil
 	}
 	if err != nil {
-		return s.snapFallback(ctx, r, h, a, cl, g, "snapshot failed: "+err.Error(), true, now)
+		return s.snapFallback(ctx, r, h, a, cl, g, "snapshot failed: "+said(err), true, now)
 	}
 	sn := &store.Snapshot{AgentID: a.ID, RunID: r.ID, Kind: "snapshot", Cluster: c.ID, VMID: g.VMID, Node: g.Node, Type: g.Type, Name: name, UPID: upid, State: store.SnapRunning, CreatedAt: now}
 	if err := s.st.AddSnapshot(ctx, sn); err != nil {
@@ -344,6 +352,18 @@ func (s *Server) beforePatch(ctx context.Context, r *store.Run, h *store.RunHost
 	h.State, h.SnapID, h.RetryAt, h.Detail = store.HostSnapshotting, sn.ID, time.Time{}, "taking snapshot "+name
 	s.log.Info("snapshot started", "run", r.ID, "host", a.ID, "vmid", g.VMID, "name", name)
 	return snapStarted, "", nil
+}
+
+const noForeignSnapshots = "its Proxmox belongs to another tenant, which allows no snapshots"
+
+// proxmoxSaid is an error of Proxmox, for a host's page. It can tell of the
+// cluster, so of another tenant's only the server's log has it.
+func (s *Server) proxmoxSaid(own bool, a *store.Agent, err error) string {
+	if own {
+		return err.Error()
+	}
+	s.log.Warn("Proxmox failed for a host of another tenant", "agent", a.ID, "err", err)
+	return "Proxmox reported an error"
 }
 
 func (s *Server) lockedWait(h *store.RunHost, why string, now time.Time) snapOutcome {
@@ -366,6 +386,13 @@ func (s *Server) snapFallback(ctx context.Context, r *store.Run, h *store.RunHos
 	case store.FallbackPatch:
 		return snapProceed, "no snapshot: " + why, nil
 	case store.FallbackVzdump:
+		if a.Guest() { // a whole backup goes to the storage of a tenant's own cluster only
+			if _, own, err := s.st.MaySnapshot(ctx, a.PVECluster, a.Tenant); err != nil {
+				return 0, "", err
+			} else if !own {
+				cl, g = nil, nil
+			}
+		}
 		if cl == nil || g == nil {
 			if cl != nil && a.Guest() {
 				var err error

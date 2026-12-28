@@ -23,6 +23,7 @@ const RunKindRolling = "rolling"
 // NodeFacts are the latest facts from one node agent.
 type NodeFacts struct {
 	AgentID   string
+	Tenant    int64
 	In        int64 // the cluster it is in (Cluster.ID); 0: not sorted yet
 	Node      string
 	Cluster   string // what Proxmox calls it; "" on a standalone machine
@@ -106,7 +107,7 @@ func (s *Store) ListNodeFacts(ctx context.Context) ([]*NodeFacts, error) {
 	s.live.mu.Lock()
 	newer := maps.Clone(s.live.nodes)
 	s.live.mu.Unlock()
-	rows, err := s.db.QueryContext(ctx, `SELECT p.agent_id, coalesce(p.cluster_id, 0), p.node, p.cluster, p.facts, p.updated_at, a.machine_id FROM pve_nodes p
+	rows, err := s.db.QueryContext(ctx, `SELECT p.agent_id, coalesce(p.cluster_id, 0), p.node, p.cluster, p.facts, p.updated_at, a.machine_id, a.tenant_id FROM pve_nodes p
 		JOIN agents a ON a.id = p.agent_id
 		WHERE a.revoked_at IS NULL AND a.role = 'pve-node' AND a.pve_confirmed_at IS NOT NULL ORDER BY a.pve_confirmed_at, a.rowid`)
 	if err != nil {
@@ -118,7 +119,7 @@ func (s *Store) ListNodeFacts(ctx context.Context) ([]*NodeFacts, error) {
 		var n NodeFacts
 		var js string
 		var at int64
-		if err := rows.Scan(&n.AgentID, &n.In, &n.Node, &n.Cluster, &js, &at, &n.MachineID); err != nil {
+		if err := rows.Scan(&n.AgentID, &n.In, &n.Node, &n.Cluster, &js, &at, &n.MachineID, &n.Tenant); err != nil {
 			return nil, err
 		}
 		if r := newer[n.AgentID]; r != nil && r.at.Unix() >= at {

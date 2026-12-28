@@ -249,6 +249,7 @@ func (s *Server) outdatedContainers(ctx context.Context) (n, hosts int, err erro
 // containerGroup is a Compose project, or the containers without one.
 type containerGroup struct {
 	AgentID, Hostname, Project string
+	Tenant                     int64
 	List                       []containerView
 	Outdated                   int
 	CanUpdate                  bool
@@ -259,7 +260,7 @@ func groupContainers(l []containerView) []containerGroup {
 	var out []containerGroup
 	for _, x := range l {
 		if n := len(out); n == 0 || out[n-1].AgentID != x.AgentID || out[n-1].Project != x.Project {
-			out = append(out, containerGroup{AgentID: x.AgentID, Hostname: x.Hostname, Project: x.Project, CanUpdate: x.Project != ""})
+			out = append(out, containerGroup{AgentID: x.AgentID, Hostname: x.Hostname, Tenant: x.Tenant, Project: x.Project, CanUpdate: x.Project != ""})
 		}
 		g := &out[len(out)-1]
 		g.List = append(g.List, x)

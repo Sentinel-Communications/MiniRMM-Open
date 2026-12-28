@@ -1,6 +1,6 @@
 {{define "title"}}Enroll · MiniRMM{{end}}
 {{define "content"}}
-<h1>Enroll agents</h1>
+<h1>Enroll agents{{with .Tenant}} for {{.}}{{end}}</h1>
 
 {{if .NewToken}}
 <section class="card highlight">
@@ -33,7 +33,7 @@
 <section class="card">
   <h2>Create a token</h2>
   <form method="post" action="/enroll/tokens" class="row">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">{{template "keep" $}}
     <label>Label <input name="label" placeholder="e.g. web01 or guest rollout" maxlength="80"></label>
     <label>Uses (hosts)
       <input name="uses" type="number" min="0" max="10000" step="1" value="1" required

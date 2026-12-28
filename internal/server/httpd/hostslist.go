@@ -75,11 +75,12 @@ func hostAttention(v hostView) []attention {
 
 // hostsQuery is what the hosts list shows, as kept in its address.
 type hostsQuery struct {
-	Show string // a hostFilters key
-	Q    string
-	Sort string // a hostSorts key, "-" in front: descending
-	Page int    // 0 and 1: the first
-	Many bool   // more hosts on a page, to select them all at once
+	Show   string // a hostFilters key
+	Q      string
+	Sort   string // a hostSorts key, "-" in front: descending
+	Page   int    // 0 and 1: the first
+	Tenant int64  // the choice; 0: all
+	Many   bool   // more hosts on a page, to select them all at once
 }
 
 const (
@@ -182,6 +183,8 @@ func parseHostsQuery(v url.Values) hostsQuery {
 			q.Sort = s
 		}
 	}
+	q.Tenant, _ = strconv.ParseInt(v.Get("tenant"), 10, 64)
+	q.Tenant = max(0, q.Tenant)
 	q.Page, _ = strconv.Atoi(v.Get("page"))
 	q.Page = max(0, min(q.Page, 1_000_000))
 	q.Many = v.Get("per") == strconv.Itoa(hostsMany)
@@ -198,6 +201,9 @@ func (q hostsQuery) URL() string {
 	}
 	if q.Many {
 		v.Set("per", strconv.Itoa(hostsMany))
+	}
+	if q.Tenant != 0 {
+		v.Set("tenant", strconv.FormatInt(q.Tenant, 10))
 	}
 	return pageLink("/hosts", v, q.Page)
 }

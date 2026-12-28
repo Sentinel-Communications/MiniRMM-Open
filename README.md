@@ -3,7 +3,7 @@
 > [!IMPORTANT]
 > **This application was written with the assistance of AI, under the oversight and review of its developer.**
 
-MiniRMM is a self-hosted tool for monitoring and patching the machines in a small Proxmox setup: Linux guests, Windows guests and the Proxmox nodes themselves, from one web dashboard.
+MiniRMM is a self-hosted tool for monitoring and patching your machines from one web dashboard: Linux and Windows hosts, and Proxmox with its guests and nodes.
 
 - **Small:** two static Go binaries (a server and an agent), SQLite and systemd. No Docker, no database server, no cloud account.
 - **Careful with changes:** patches can need your approval, run in batches that stop on failure, and take a Proxmox snapshot first.
@@ -12,13 +12,32 @@ MiniRMM is a self-hosted tool for monitoring and patching the machines in a smal
 > [!WARNING]
 > MiniRMM is **alpha** software. It manages a real Proxmox cluster every day, but it has one main user so far. Expect rough edges and breaking changes between versions, take backups, and try it on machines you can afford to restore.
 
+![The list of hosts, with pending updates and what needs attention](docs/images/hosts.png)
+
+<details>
+<summary><b>More screenshots</b> (all with made-up machines)</summary>
+
+**Approving updates before the next patch run**
+
+![Hosts waiting for approval, by group](docs/images/approvals.png)
+
+**A host's health over the last day**
+
+![Graphs of load, memory and disks](docs/images/health.png)
+
+**A Proxmox cluster, ready for a rolling update**
+
+![Nodes and guests of a cluster](docs/images/cluster.png)
+
+</details>
+
 ## Who it's for
 
-- You run a handful to a few dozen Linux or Windows machines, most of them on Proxmox, and patch them yourself.
+- You run Linux or Windows machines, many of them on Proxmox perhaps, and patch them yourself. MiniRMM is at home with a few dozen, and was [measured with up to 10,000 simulated ones](docs/install.md#how-many-hosts-a-server-handles).
 - You want one place to see what needs updates, what is offline and what is failing, and to patch it on a schedule.
 - You'd rather run one small service than a large RMM suite.
 
-**What it isn't:** there is no remote desktop (use a tool such as MeshCentral or RustDesk), no ticketing or billing, and no separation between customers. It isn't built for managed service providers with many clients.
+**What it isn't:** there is no remote desktop (use a tool such as MeshCentral or RustDesk), and no ticketing or billing. Your own staff can look after several customers' machines, kept apart as [tenants](docs/install.md#tenants), but customers can't get logins of their own yet.
 
 ## What it does
 
@@ -38,8 +57,9 @@ MiniRMM is a self-hosted tool for monitoring and patching the machines in a smal
 - If a policy says so, Windows hosts also get drivers, previews, new versions of Windows, and updates of other programs through winget.
 
 **Release upgrades**
-- Moves a host to the next release: Debian 11 → 12 → 13, Ubuntu 22.04 → 24.04 → 26.04.
-- A read-only precheck simulates the upgrade first. A Proxmox snapshot is taken, hosts go one at a time, and you confirm by typing the hostname. Any host can opt out locally.
+- Moves a Proxmox guest to the next release: Debian 11 → 12 → 13, Ubuntu 22.04 → 24.04 → 26.04.
+- A read-only precheck simulates the upgrade first. You confirm by typing the hostname, and hosts go one at a time.
+- There is always a snapshot first. So it isn't for machines outside Proxmox, guests on storage without snapshots, Proxmox nodes, or the MiniRMM server itself. Any host can opt out locally.
 
 **Proxmox**
 - Snapshots before patching, through an API token or the node agents, with retention by count and age.
@@ -49,16 +69,23 @@ MiniRMM is a self-hosted tool for monitoring and patching the machines in a smal
 - Rolling node updates, one node at a time, and one cluster after the other: HA maintenance, evacuation, Ceph `noout`, upgrade, reboot, health wait, restore. Or patch nodes in place and restart them yourself.
 
 **Monitoring**
-- Host health: limits and alerts for every disk, memory, load, failed services and disk health (SMART), with 30-day graphs.
+- Host health: limits and alerts for every disk, memory, load and failed services, with 30-day graphs. Disk health (SMART) on physical Linux machines that have `smartctl`.
+- Known vulnerabilities (CVEs) in the packages of Debian and Ubuntu hosts, what fixes them, and an alert for those used in attacks. Off until you turn it on.
 - Windows: Microsoft Defender, other antivirus programs and BitLocker, with alerts when something is off.
 - Devices without an agent: ping and SNMP (v2c and v3) checks of switches, UPS units, NAS boxes, printers and your own OIDs.
+- Websites and certificates: whether a page answers, and an alert before its certificate expires.
 - Inventory: hardware, serial numbers and installed software of every host, searchable.
 
+**Containers**
+- Docker containers of every host, and which have a newer image (a daily check that you turn on).
+- An Update button for Docker Compose projects. Any host can refuse it locally.
+
 **Remote work (off by default)**
-- A terminal in the browser on Linux and Windows hosts, allowed per host or on all hosts. Any host can refuse it locally. Each session needs a fresh authenticator code and is recorded.
+- A terminal in the browser on Linux and Windows hosts, allowed per host or on all hosts. Any host can refuse it locally. Each session needs a fresh authenticator code, and is recorded unless you turn that off.
 - Saved shell and PowerShell scripts, run on many hosts at once, with the same safeguards.
 
-**Agent updates**
+**Updates of MiniRMM itself**
+- The server can look for new releases on GitHub, and upgrade itself from the dashboard. Both are up to you.
 - Agents update themselves only to releases signed with a key they trust. If a new agent doesn't check in, the previous one comes back.
 - Rollouts with a canary group, batches, a soak time, failure and rollback thresholds and a maintenance window.
 
@@ -67,13 +94,18 @@ MiniRMM is a self-hosted tool for monitoring and patching the machines in a smal
 - Quiet hours and grouping of repeats. Expected reboots don't raise offline alerts.
 - Maintenance times without alerts, and one alert instead of many when a switch or a Proxmox node goes down.
 - An alert when MiniRMM's own backup fails or doesn't run.
-- Patch run summaries and a weekly email report.
+- Patch run summaries and a weekly report.
+
+**Tenants**
+- Several customers or companies on one server, each with its own hosts, groups, policies, scripts, alerts and reports.
+- Your staff get a role at one tenant or at all. Lists show one tenant or all of them.
+- For your own staff so far, not for customers' logins.
 
 **Security**
-- Roles: server admin, manager, technician and viewer. Remote consoles and scripts are given to each person separately.
+- Roles: server admin, manager, technician and viewer, at one tenant or at all. Remote consoles and scripts are given to each person separately.
 - TOTP for every user, with recovery codes. One-time setup links, CSRF protection, a strict content security policy and an audit log with CSV export.
-- Secrets encrypted at rest. Encrypted backups (age format) on a nightly timer.
-- Regular security audits of the whole code, each with its report: [docs/security-audit.md](docs/security-audit.md).
+- Secrets encrypted at rest. Encrypted backups (age format) every night, once you have given the server a backup key.
+- Security audits of the whole code, each with its report: [docs/security-audit.md](docs/security-audit.md). They were done with AI, like much of the code. No outside firm has checked MiniRMM.
 
 The dashboard works on phones and tablets.
 
@@ -103,7 +135,7 @@ Both check the release's signature with keys built into the script before they u
 2. **Enroll hosts:** open **Hosts › Enroll**, create a token and run the one-liner it shows on each host, as root (or the PowerShell one on Windows).
 3. **Set up backups:** see [Backups](docs/install.md#backups).
 
-**Upgrading:** run the newest `install-server.sh` again. It takes a backup, replaces the server, restarts it and checks it answers. Then roll the new agents out from **Updates › Agent updates**.
+**Upgrading:** run the newest `install-server.sh` again, or use the button under **Updates › Agent updates** once the GitHub check is on there. Either way it takes a backup, replaces the server, restarts it and checks it answers. Then roll the new agents out from **Updates › Agent updates**.
 
 More options (`--help`), building it yourself and installing by hand: [Installing the server](docs/install.md#installing-the-server).
 
@@ -116,6 +148,8 @@ More options (`--help`), building it yourself and installing by hand: [Installin
 - [CONTRIBUTING.md](CONTRIBUTING.md): building, testing and sending changes.
 
 ## Build
+
+You need Go 1.26 and `make`.
 
 ```bash
 make test
@@ -146,13 +180,17 @@ Run them as the `minirmm` user (`sudo -u minirmm ...`); `-config` goes after any
 
 ```
 minirmm-agent enroll --server HOST:8444 --ca-fp SHA256 --token TOKEN [--transport lan|tunnel|auto] [--force]
-minirmm-agent run | status | facts | version
+minirmm-agent run | status | facts | inventory | version
 minirmm-agent scan [--json]
 minirmm-agent patch [--scope security|all] [--apply]
+minirmm-agent console on | off | auto | status [--user NAME]
+minirmm-agent scripts on | off | auto | status
 minirmm-agent service install | uninstall | start | stop | status    (Windows only)
 ```
 
-`scan` and `patch` print their results locally and send nothing to the server. `patch` installs only with `--apply`. Settings only the host itself can change, such as `release_upgrades: false`, go in `agent.yaml`: `/etc/minirmm/agent.yaml` on Linux, `C:\ProgramData\MiniRMM\agent.yaml` on Windows.
+`scan` and `patch` print their results locally and send nothing to the server. `patch` installs only with `--apply`.
+
+**`console off` and `scripts off`** keep remote consoles and saved scripts away from a host, whatever the server says; `auto` leaves it to the server (the default). Restart the agent afterwards. Settings only the host itself can change, such as `release_upgrades: false`, go in `agent.yaml`: `/etc/minirmm/agent.yaml` on Linux, `C:\ProgramData\MiniRMM\agent.yaml` on Windows.
 
 ## Default ports
 

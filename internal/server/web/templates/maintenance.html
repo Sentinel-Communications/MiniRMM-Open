@@ -2,7 +2,7 @@
 {{define "content"}}
 <div class="pagehead">
   <h1>Maintenance</h1>
-  {{if .Can "manage"}}<div class="pageactions"><a class="button small" href="/maintenance/new">Add</a></div>{{end}}
+  {{if .Can "manage"}}<div class="pageactions"><a class="button small" href="{{.Here "/maintenance/new"}}">Add</a></div>{{end}}
 </div>
 <p class="intro">While a maintenance time is on, alerts about the state of what it covers wait, and of what is behind it: offline, host health, device down, limits, restarts and UPS. What is still wrong afterwards is reported then. Alerts about security, patch runs and MiniRMM itself always come.</p>
 <div class="scroll">
@@ -11,7 +11,7 @@
 <tbody>
 {{range .Rows}}
 <tr class="{{if .Over}}muted{{end}}">
-  <td>{{if or .Over (not ($.Can "manage"))}}{{.Name}}{{else}}<a href="/maintenance/{{.ID}}">{{.Name}}</a>{{end}}</td>
+  <td>{{if or .Over (not ($.Can "manage"))}}{{.Name}}{{else}}<a href="/maintenance/{{.ID}}">{{.Name}}</a>{{end}}{{template "whose" ($.Whose .Tenant)}}</td>
   <td>{{if .On}}<span class="tag warn">{{.State}}</span>{{else}}{{.State}}{{end}}</td>
   <td class="wrap">{{.Covers}}</td>
   <td>{{.When}}</td>
@@ -34,10 +34,10 @@
   <div class="scroll">
   <table class="small">
   <thead><tr><th>Name</th><th>State</th><th>Why it waits</th></tr></thead>
-  <tbody>{{range .Waiting}}<tr><td><a href="{{.Link}}">{{.Name}}</a></td><td>{{.State}}</td><td class="wrap">{{.Why}}</td></tr>{{end}}</tbody>
+  <tbody>{{range .Waiting}}<tr><td><a href="{{.Link}}">{{.Name}}</a>{{template "whose" ($.Whose .Tenant)}}</td><td>{{.State}}</td><td class="wrap">{{.Why}}</td></tr>{{end}}</tbody>
   </table>
   </div>
-  {{if gt .Total (len .Waiting)}}<p class="muted small">Only the first {{len .Waiting}} of {{.Total}} are listed. <a href="/hosts?show=offline">All hosts that are offline</a></p>{{end}}
+  {{if gt .Total (len .Waiting)}}<p class="muted small">Only the first {{len .Waiting}} of {{.Total}} are listed. <a href="{{$.Here "/hosts?show=offline"}}">All hosts that are offline</a></p>{{end}}
   {{else}}<p class="muted">None.</p>{{end}}
 </section>
 {{end}}

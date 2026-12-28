@@ -1,0 +1,39 @@
+{{define "title"}}{{.T.Name}} · Tenants · MiniRMM{{end}}
+{{define "content"}}
+<h1>{{.T.Name}}</h1>
+<div class="cards">
+<section class="card">
+  <h2>What it has</h2>
+  <dl>
+    <dt>Hosts</dt><dd><a href="/hosts?tenant={{.T.ID}}">{{.T.Size.Hosts}}</a>{{if .T.Size.Revoked}} <span class="muted">+{{.T.Size.Revoked}} revoked</span>{{end}}</dd>
+    <dt>Devices</dt><dd><a href="/devices?tenant={{.T.ID}}">{{.T.Size.Devices}}</a></dd>
+    <dt>Groups</dt><dd><a href="/policies?tenant={{.T.ID}}">{{.T.Size.Groups}}</a></dd>
+    <dt>Alerts go by</dt><dd>{{if .T.OwnAlerts}}<a href="/settings/alerts?tenant={{.T.ID}}">its own settings</a>{{else}}<a href="/settings/alerts">the server's settings</a>{{end}}</dd>
+    <dt>Proxmox</dt><dd>{{range .Clusters}}<div><a href="/cluster/{{.ID}}">{{.Title}}</a></div>{{end}}{{range .Open}}<div><a href="/cluster/{{.C.ID}}/settings">{{.C.Title}}</a> <span class="muted">of {{.Of}}, open to it{{if .Snapshots}} with snapshots{{end}}</span></div>{{end}}{{if not (or .Clusters .Open)}}none{{end}}</dd>
+  </dl>
+  <p><a class="button small ghost" href="/enroll?tenant={{.T.ID}}">Enroll hosts</a></p>
+  <p class="muted small">To move a host here, open it and look at Agent and network.</p>
+</section>
+<section class="card">
+  <h2>Name</h2>
+  <form method="post" action="{{.T.Path}}" class="row">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Name <input name="name" value="{{.T.Name}}" required maxlength="64"></label>
+    <button type="submit">Rename</button>
+  </form>
+</section>
+</div>
+{{if not .Last}}
+<section class="danger">
+  <h2>Delete</h2>
+  {{if .T.Size.Hosts}}<p>Possible once it has no enrolled hosts: move or revoke them first.</p>{{else}}
+  <p>Deletes everything of {{.T.Name}}: revoked hosts and their history, devices, groups and policies, scripts, alerts, console recordings, Proxmox clusters and its roles. The audit log keeps its entries. This can't be undone.</p>
+  <form method="post" action="{{.T.Path}}/delete" class="row" data-confirm="Delete {{.T.Name}} and everything it has?">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Type its name <input name="confirm" autocomplete="off" required></label>
+    <label>Your authenticator code <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required></label>
+    <button type="submit" class="danger">Delete tenant</button>
+  </form>{{end}}
+</section>
+{{end}}
+{{end}}

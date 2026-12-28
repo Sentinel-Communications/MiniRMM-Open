@@ -11,13 +11,14 @@ import (
 // ContainerRow is a container on a host.
 type ContainerRow struct {
 	AgentID, Hostname string
+	Tenant            int64
 	api.Container
 }
 
 // Containers lists a host's containers, or every host's (""), without
 // those of revoked agents.
 func (s *Store) Containers(ctx context.Context, agentID string) ([]ContainerRow, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT c.agent_id, a.hostname, c.name, c.image, c.digests, c.state, c.project, c.can_update, c.why_not
+	rows, err := s.db.QueryContext(ctx, `SELECT c.agent_id, a.hostname, a.tenant_id, c.name, c.image, c.digests, c.state, c.project, c.can_update, c.why_not
 		FROM containers c JOIN agents a ON a.id = c.agent_id WHERE a.revoked_at IS NULL AND (?1 = '' OR c.agent_id = ?1)
 		ORDER BY a.hostname COLLATE NOCASE, c.agent_id, c.project, c.name`, agentID)
 	if err != nil {
@@ -28,7 +29,7 @@ func (s *Store) Containers(ctx context.Context, agentID string) ([]ContainerRow,
 	for rows.Next() {
 		var r ContainerRow
 		var ds string
-		if err := rows.Scan(&r.AgentID, &r.Hostname, &r.Name, &r.Image, &ds, &r.State, &r.Project, &r.CanUpdate, &r.WhyNot); err != nil {
+		if err := rows.Scan(&r.AgentID, &r.Hostname, &r.Tenant, &r.Name, &r.Image, &ds, &r.State, &r.Project, &r.CanUpdate, &r.WhyNot); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(ds), &r.Digests)

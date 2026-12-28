@@ -41,13 +41,15 @@ type thing struct {
 
 // place is what the layout knows of a thing.
 type place struct {
-	name  string
-	group int64 // a host's
-	node  thing // a guest's Proxmox node, if it has an agent
+	name   string
+	group  int64 // a host's
+	node   thing // a guest's Proxmox node, if it has an agent
+	tenant int64 // whose it is; see nameFor
 }
 
 // members is a store.Scope, quick to ask.
 type members struct {
+	tenant  int64 // whose: nothing of another one is in it, even if all is
 	all     bool
 	groups  map[int64]bool
 	hosts   map[string]bool
@@ -62,11 +64,14 @@ func set[T comparable](l []T) map[T]bool {
 	return m
 }
 
-func membersOf(c store.Scope) members {
-	return members{c.All, set(c.Groups), set(c.Hosts), set(c.Devices)}
+func membersOf(tenant int64, c store.Scope) members {
+	return members{tenant, c.All, set(c.Groups), set(c.Hosts), set(c.Devices)}
 }
 
 func (m *members) has(t thing, p place) bool {
+	if p.tenant != m.tenant {
+		return false
+	}
 	if t.Device {
 		return m.all || m.devices[t.ID]
 	}
@@ -122,7 +127,7 @@ func (s *Server) newLayout(ctx context.Context, agents []*store.Agent) (*layout,
 		if a.Revoked() {
 			continue
 		}
-		p := place{name: hostLabel(a), group: a.GroupID}
+		p := place{name: hostLabel(a), group: a.GroupID, tenant: a.Tenant}
 		if v := viewOf(clusters, a.PVECluster); v != nil && a.Guest() {
 			if n := v.on[a.PVEVMID]; n != nil && n.AgentID != a.ID {
 				p.node = thing{ID: n.AgentID}
@@ -132,9 +137,9 @@ func (s *Server) newLayout(ctx context.Context, agents []*store.Agent) (*layout,
 	}
 	for _, d := range devices {
 		t := thing{Device: true, ID: d.ID}
-		l.places[t] = place{name: d.Name}
+		l.places[t] = place{name: d.Name, tenant: d.Tenant}
 		if b := d.Config.Behind; b != nil && !b.Empty() {
-			l.fronts = append(l.fronts, &front{thing: t, members: membersOf(*b)})
+			l.fronts = append(l.fronts, &front{thing: t, members: membersOf(d.Tenant, *b)})
 		}
 	}
 	// The one with everything behind it comes last: the nearest first. The
@@ -213,6 +218,20 @@ func (l *layout) look(t thing) []thing {
 	return out
 }
 
+// nameFor is the name of x in what is said about t. A guest can be behind
+// another tenant's Proxmox node, and so behind what is in front of that: its
+// people may know that there is such a node, not more.
+func (l *layout) nameFor(t, x thing) string {
+	switch p := l.places[x]; {
+	case p.tenant == l.places[t].tenant:
+		return p.name
+	case x.Device:
+		return "the network of its Proxmox node"
+	default:
+		return "its Proxmox node"
+	}
+}
+
 // causes lists what can be the cause when t can't be reached. Two things
 // that are behind each other (the pages refuse that) must not both wait for
 // the other one.
@@ -237,7 +256,13 @@ func (l *layout) within(t thing) []string {
 		l.holds = map[thing][]string{}
 		for _, x := range l.names {
 			for _, y := range l.look(x) {
-				l.holds[y] = append(l.holds[y], l.places[x].name)
+				name := l.places[x].name
+				if l.places[x].tenant != l.places[y].tenant {
+					if name = "hosts of other tenants"; slices.Contains(l.holds[y], name) {
+						continue
+					}
+				}
+				l.holds[y] = append(l.holds[y], name)
 			}
 		}
 	}
@@ -248,7 +273,7 @@ func (l *layout) within(t thing) []string {
 func (l *layout) through(t thing) string {
 	var names []string
 	for _, x := range l.behind(t) {
-		names = append(names, l.places[x].name)
+		names = append(names, l.nameFor(t, x))
 	}
 	return namesText(names)
 }
@@ -264,7 +289,7 @@ func namesText(names []string) string {
 type view struct {
 	s      *Server
 	l      *layout
-	c      *alertSettings
+	c      *alertSets
 	now    time.Time
 	agents map[string]*store.Agent // nil: looked up
 	open   []openMaintenance
@@ -274,7 +299,7 @@ type view struct {
 }
 
 // lookAt makes a view for the alert worker, which has the hosts at hand.
-func (s *Server) lookAt(ctx context.Context, now time.Time, c *alertSettings, agents []*store.Agent) (*view, error) {
+func (s *Server) lookAt(ctx context.Context, now time.Time, c *alertSets, agents []*store.Agent) (*view, error) {
 	l, err := s.newLayout(ctx, agents)
 	if err != nil {
 		return nil, err
@@ -302,18 +327,18 @@ func (s *Server) look(ctx context.Context, now time.Time) (*view, error) {
 			s.layout.Store(l)
 		}
 	}
-	c, err := s.alertSettings(ctx)
+	c, err := s.alertSets(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return newView(s, l, c, now), nil
 }
 
-func newView(s *Server, l *layout, c *alertSettings, now time.Time) *view {
+func newView(s *Server, l *layout, c *alertSets, now time.Time) *view {
 	v := &view{s: s, l: l, c: c, now: now, states: map[thing]*condition{}}
 	for _, m := range l.maintenance {
 		if until, on := maintenanceOn(m, now); on {
-			v.open = append(v.open, openMaintenance{m, until, membersOf(m.Scope)})
+			v.open = append(v.open, openMaintenance{m, until, membersOf(m.Tenant, m.Scope)})
 		}
 	}
 	return v
@@ -355,6 +380,11 @@ func (v *view) maintenance(t thing) *openMaintenance {
 			slices.ContainsFunc(around, func(x thing) bool { return m.has(x, v.l.places[x]) }) {
 			best = m
 		}
+	}
+	if best != nil && best.tenant != v.l.places[t].tenant { // of its Proxmox node
+		is := *best.Maintenance
+		is.Name = "of its Proxmox node"
+		return &openMaintenance{&is, best.Until, best.members}
 	}
 	return best
 }
@@ -444,7 +474,7 @@ func (v *view) targets(t thing) []string {
 		typ, id = alertDeviceDown, ""
 	}
 	at, _ := alertTypeOf(typ)
-	return v.c.targets(typ, id, v.l.places[t].group, at.Priority)
+	return v.c.of(v.l.places[t].tenant).targets(typ, id, v.l.places[t].group, at.Priority)
 }
 
 // held is why an alert waits.
@@ -483,7 +513,7 @@ func (v *view) wait(ctx context.Context, t thing, gone silence, due time.Time, w
 			return nil, err
 		}
 		if slices.Contains(busy, p.node.ID) {
-			name := v.l.places[p.node].name
+			name := v.l.nameFor(t, p.node)
 			return &held{Why: "its node " + name + " is being updated by a patch run", By: p.node, Name: name, Sure: true}, nil
 		}
 	}
@@ -499,7 +529,7 @@ func (v *view) wait(ctx context.Context, t thing, gone silence, due time.Time, w
 		if !k.down && !k.maybe || !gone.fits(k.gone) && !(was != nil && was.By == x) {
 			continue
 		}
-		name := v.l.places[x].name
+		name := v.l.nameFor(t, x)
 		switch {
 		case k.down && !k.until.IsZero():
 			return &held{Why: fmt.Sprintf("it is behind %s, which has just started: it has until %s to come back too", name, clock(k.until, v.now)),
@@ -514,7 +544,7 @@ func (v *view) wait(ctx context.Context, t thing, gone silence, due time.Time, w
 		}
 	}
 	if maybe.ID != "" && v.now.Sub(due) < max(causeWait, 2*v.s.cfg.CheckinInterval) {
-		name := v.l.places[maybe].name
+		name := v.l.nameFor(t, maybe)
 		return &held{Why: "it is behind " + name + ", which is being checked", By: maybe, Name: name, Sure: was != nil && was.Sure && was.By == maybe}, nil
 	}
 	if was != nil && was.Sure {

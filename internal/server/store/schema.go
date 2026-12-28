@@ -1047,6 +1047,23 @@ ALTER TABLE setup_links ADD COLUMN console INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE setup_links ADD COLUMN scripts INTEGER NOT NULL DEFAULT 0;
 UPDATE setup_links SET role = 'admin' WHERE purpose IN ('first-admin', 'new-user');
 `,
+	// 26: several tenants (docs/plan.md, "Step 4 in detail"). One without a
+	// setting of its own uses the server's. A cluster can be open to tenants
+	// whose VMs run there.
+	`
+CREATE TABLE tenant_settings (
+	tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+	key       TEXT NOT NULL,
+	value     TEXT NOT NULL,
+	PRIMARY KEY (tenant_id, key)
+) WITHOUT ROWID;
+CREATE TABLE cluster_tenants (
+	cluster_id INTEGER NOT NULL REFERENCES clusters(id) ON DELETE CASCADE,
+	tenant_id  INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+	snapshots  INTEGER NOT NULL,
+	PRIMARY KEY (cluster_id, tenant_id)
+) WITHOUT ROWID;
+`,
 }
 
 // rebuilds are the migrations that run with foreign keys off, as they drop

@@ -2,7 +2,7 @@
 {{define "content"}}
 <div class="pagehead">
   <div><h1>Proxmox</h1>{{if .Clusters}}<span class="sub">{{len .Clusters}} clusters and standalone machines</span>{{end}}</div>
-  {{if and .Clusters (.Can "manage")}}<div class="pageactions"><a class="button small ghost" href="/settings/proxmox">Add with an API token</a></div>{{end}}
+  {{if and .Clusters (.Can "manage")}}<div class="pageactions"><a class="button small ghost" href="{{$.Here "/settings/proxmox"}}">Add with an API token</a></div>{{end}}
 </div>
 {{template "nodeclaims" .}}
 {{if .Clusters}}
@@ -13,7 +13,7 @@
 <h2>No Proxmox yet</h2>
 <p><b>With agents on the nodes:</b> install the agent on each node with the same install one-liner as for guests. It detects Proxmox VE by itself, joins the <b>Proxmox nodes</b> group and reports the cluster every 5 minutes. Once you have confirmed a node here, MiniRMM shows the cluster, matches its guests to your hosts, takes snapshots before patching, and updates the nodes one by one.</p>
 <p>Node jobs (snapshots, maintenance, moving guests, patching the node) run only on nodes where you add <code>pve_host_jobs: true</code> to <code>/etc/minirmm/agent.yaml</code> and restart the agent. The server cannot turn that on.</p>
-<p><b>With an API token:</b> no agents on the nodes; MiniRMM matches the guests and takes the snapshots, but doesn't update the nodes.{{if .Can "manage"}} <a href="/settings/proxmox">Add a cluster with an API token</a>{{end}}</p>
+<p><b>With an API token:</b> no agents on the nodes; MiniRMM matches the guests and takes the snapshots, but doesn't update the nodes.{{if .Can "manage"}} <a href="{{$.Here "/settings/proxmox"}}">Add a cluster with an API token</a>{{end}}</p>
 </section>
 {{end}}
 {{end}}

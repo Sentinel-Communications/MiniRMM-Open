@@ -64,7 +64,7 @@ func (s *Server) scopeForm(ctx context.Context, c store.Scope, nothing bool, sel
 	if err != nil {
 		return f, err
 	}
-	m := membersOf(c)
+	m := membersOf(0, c)
 	add := func(l *scopeList, value, label, note string, ticked bool) {
 		l.Items = append(l.Items, checkItem{Value: value, Label: label, Note: note, Checked: ticked})
 		if ticked {
@@ -207,7 +207,10 @@ func lengthText(minutes int) string {
 }
 
 // waitingRow is an alert that waits.
-type waitingRow struct{ Name, Link, State, Why string }
+type waitingRow struct {
+	Name, Link, State, Why string
+	Tenant                 int64
+}
 
 func (s *Server) handleMaintenanceList(w http.ResponseWriter, r *http.Request) {
 	ctx, now := r.Context(), time.Now()
@@ -252,12 +255,12 @@ func (s *Server) handleMaintenanceList(w http.ResponseWriter, r *http.Request) {
 	})
 	for id, h := range s.waitingHosts() {
 		if p, ok := l.places[thing{ID: id}]; ok {
-			d.Waiting = append(d.Waiting, waitingRow{p.name, "/hosts/" + id, "offline", h.Why})
+			d.Waiting = append(d.Waiting, waitingRow{p.name, "/hosts/" + id, "offline", h.Why, p.tenant})
 		}
 	}
 	for _, x := range devices {
 		if st := loadState(x); x.Enabled && st.Status == devDown && st.Held != nil {
-			d.Waiting = append(d.Waiting, waitingRow{x.Name, "/devices/" + x.ID, "down", st.Held.Why})
+			d.Waiting = append(d.Waiting, waitingRow{x.Name, "/devices/" + x.ID, "down", st.Held.Why, x.Tenant})
 		}
 	}
 	slices.SortFunc(d.Waiting, func(a, b waitingRow) int { return cmp.Or(text(a.Name, b.Name), cmp.Compare(a.Link, b.Link)) })

@@ -165,6 +165,7 @@ func (s *Server) relupActive(ctx context.Context, agentID string) (bool, error) 
 // startRelupSnapshot starts the snapshot that must precede the upgrade.
 // refusal: why it cannot be taken (nothing was started).
 func (s *Server) startRelupSnapshot(ctx, asking context.Context, a *store.Agent, desc string, now time.Time) (*store.Snapshot, string, error) {
+	ctx = serverWork(ctx) // its guest can be on another tenant's cluster
 	c, err := s.clusterOf(ctx, a)
 	if err != nil {
 		return nil, "", err
@@ -172,6 +173,14 @@ func (s *Server) startRelupSnapshot(ctx, asking context.Context, a *store.Agent,
 	if c == nil {
 		return nil, "it is not mapped to a Proxmox guest", nil
 	}
+	may, own, err := s.st.MaySnapshot(ctx, c.ID, a.Tenant)
+	if err != nil {
+		return nil, "", err
+	}
+	if !may {
+		return nil, noForeignSnapshots, nil
+	}
+	said := func(err error) string { return s.proxmoxSaid(own, a, err) }
 	var taken []pve.Snap
 	if prev, err := s.st.ListSnapshots(ctx, a.ID, 200); err == nil {
 		for _, p := range prev {
@@ -202,14 +211,14 @@ func (s *Server) startRelupSnapshot(ctx, asking context.Context, a *store.Agent,
 	}
 	cl, err := s.pveClient(c)
 	if err != nil {
-		return nil, err.Error(), nil
+		return nil, said(err), nil
 	}
 	g, err := cl.Find(asking, a.PVEVMID)
 	if err == nil {
 		err = cl.LoadConfig(asking, g)
 	}
 	if err != nil {
-		return nil, "cannot reach the guest in Proxmox: " + err.Error(), nil
+		return nil, "cannot reach the guest in Proxmox: " + said(err), nil
 	}
 	if why, err := s.notIt(ctx, a, apiGuest(c, g), now); err != nil {
 		return nil, "", err
@@ -221,7 +230,7 @@ func (s *Server) startRelupSnapshot(ctx, asking context.Context, a *store.Agent,
 	}
 	can, err := cl.CanSnapshot(asking, g)
 	if err != nil {
-		return nil, "cannot check snapshot support: " + err.Error(), nil
+		return nil, "cannot check snapshot support: " + said(err), nil
 	}
 	if !can {
 		return nil, "the guest's storage cannot take snapshots, and a release upgrade needs one; upgrade it by hand", nil
@@ -232,7 +241,7 @@ func (s *Server) startRelupSnapshot(ctx, asking context.Context, a *store.Agent,
 	name := pve.RelupSnapName(now.In(time.Local), taken)
 	upid, err := cl.Snapshot(asking, g, name, desc)
 	if err != nil {
-		return nil, "snapshot failed: " + err.Error(), nil
+		return nil, "snapshot failed: " + said(err), nil
 	}
 	sn := &store.Snapshot{AgentID: a.ID, Kind: "relup", Cluster: c.ID, VMID: g.VMID, Node: g.Node, Type: g.Type, Name: name, UPID: upid, State: store.SnapRunning, CreatedAt: now}
 	return sn, "", s.st.AddSnapshot(ctx, sn)

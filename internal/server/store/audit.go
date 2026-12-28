@@ -23,19 +23,30 @@ type AuditEntry struct {
 	Target string
 	Detail string
 	IP     string
+	Tenant int64 // 0: the server and its users
 }
 
 // Audit appends to the audit log. Failures are returned, but callers usually
 // log them rather than fail the action that was already taken.
 func (s *Store) Audit(ctx context.Context, actor, action, target, detail, ip string) error {
-	// Some of this comes from failed logins and agents: keep it bounded.
-	actor, action, target, ip = api.Clip(actor, maxName), api.Clip(action, maxName), api.Clip(target, maxName), api.Clip(ip, maxName)
-	detail = api.Clip(detail, maxAuditDetail)
-	tenant, err := s.auditFor(ctx, action, target)
+	tenant, err := s.auditFor(ctx, action, api.Clip(target, maxName))
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(AsServer(ctx), `INSERT INTO audit (tenant_id, at, actor, action, target, detail, ip) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+	return s.addAudit(ctx, tenant, actor, action, target, detail, ip)
+}
+
+// AuditOf records what was done with something of a tenant's, for actions
+// whose target doesn't say whose it is.
+func (s *Store) AuditOf(ctx context.Context, tenant int64, actor, action, target, detail, ip string) error {
+	return s.addAudit(ctx, sql.NullInt64{Int64: tenant, Valid: tenant != 0}, actor, action, target, detail, ip)
+}
+
+func (s *Store) addAudit(ctx context.Context, tenant any, actor, action, target, detail, ip string) error {
+	// Some of this comes from failed logins and agents: keep it bounded.
+	actor, action, target, ip = api.Clip(actor, maxName), api.Clip(action, maxName), api.Clip(target, maxName), api.Clip(ip, maxName)
+	detail = api.Clip(detail, maxAuditDetail)
+	_, err := s.db.ExecContext(AsServer(ctx), `INSERT INTO audit (tenant_id, at, actor, action, target, detail, ip) VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		tenant, time.Now().Unix(), actor, action, target, detail, ip)
 	return err
 }
@@ -44,6 +55,7 @@ func (s *Store) Audit(ctx context.Context, actor, action, target, detail, ip str
 // things. One that ends in "." or "server" stands for all that begin so.
 var serverActions = []string{"login", "login.", "logout", "user.", "session.", "backup", "backup.", "server", "ca.", "cluster.convert",
 	"release.import", "release.delete", "release.withdraw", "rollout.", "updates.", "settings.", "vulns.",
+	"tenant.", "agent.tenant", "agent.tenant.", "cluster.tenants",
 	"containers.check", "containers.settings", "script.settings", "console.settings", "agent.enroll-refused"}
 
 func aboutServer(action string) bool {
@@ -97,7 +109,7 @@ func (s *Store) QueryAudit(ctx context.Context, f AuditFilter) ([]AuditEntry, er
 	if f.Limit <= 0 {
 		f.Limit = 100
 	}
-	q := `SELECT id, at, actor, action, target, detail, ip FROM audit WHERE 1=1`
+	q := `SELECT id, at, actor, action, target, detail, ip, coalesce(tenant_id, 0) FROM audit WHERE 1=1`
 	args := []any{}
 	if f.Actor != "" {
 		q += ` AND actor = ?`
@@ -130,7 +142,7 @@ func (s *Store) QueryAudit(ctx context.Context, f AuditFilter) ([]AuditEntry, er
 	for rows.Next() {
 		var e AuditEntry
 		var at int64
-		if err := rows.Scan(&e.ID, &at, &e.Actor, &e.Action, &e.Target, &e.Detail, &e.IP); err != nil {
+		if err := rows.Scan(&e.ID, &at, &e.Actor, &e.Action, &e.Target, &e.Detail, &e.IP, &e.Tenant); err != nil {
 			return nil, err
 		}
 		e.At = time.Unix(at, 0)

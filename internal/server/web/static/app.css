@@ -56,7 +56,7 @@ label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color:
 input, select { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); color: var(--fg); min-width: 180px; }
 /* Checkboxes and radios keep their natural size (the minimum width above
    is for text fields; it made the hosts table's select column 180px+). */
-input[type=checkbox], input[type=radio] { min-width: 0; width: auto; padding: 0; margin: 0; }
+input[type=checkbox], input[type=radio] { min-width: 0; width: auto; padding: 0; margin: 0; flex: none; }
 th:has(> #select-all), td:has(> input.sel) { width: 1%; padding-right: 4px; }
 button { font: inherit; padding: 6px 14px; border-radius: 4px; border: 1px solid var(--accent); background: var(--accent); color: var(--on-accent); cursor: pointer; }
 button:disabled { opacity: .55; cursor: default; }
@@ -334,6 +334,8 @@ table.log td:last-child { white-space: normal; overflow-wrap: anywhere; }
 .scope { display: flex; flex-direction: column; gap: 8px; }
 fieldset.all { display: contents; }
 fieldset.roles .check { align-items: baseline; }
+fieldset.roles strong { color: var(--fg); }
+form.row.has { align-items: center; margin-bottom: 8px; }
 .scope fieldset.lists { border: none; padding: 0 0 0 24px; margin: 0; }
 .scope fieldset.lists:disabled { opacity: .55; }
 .scope details > summary { cursor: pointer; }
@@ -343,6 +345,8 @@ textarea.mono { font-size: 13px; }
 /* Every page: the section's tabs or the way back, then a header with the
    title and one line under it on the left, actions on the right (as on a
    host's page). One filled button per area; the rest are quiet. */
+.tenants { margin: -6px 0 12px; font-size: 13px; }
+.tenants label { display: inline-flex; flex-direction: row; align-items: center; gap: 8px; margin: 0; }
 .tabs.section { margin: -6px 0 18px; }
 .back { margin: -6px 0 10px; font-size: 13px; }
 .pagehead { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 14px; }

@@ -12,7 +12,7 @@
   <div class="scroll">
   <table class="small">
   <thead><tr><th>Host</th><th>Source package</th><th>Installed</th><th>Fixed in</th><th>What to do</th><th>Found</th></tr></thead>
-  <tbody>{{range .Hosts}}<tr><td><a href="/hosts/{{.Host}}?tab=vulns">{{.Hostname}}</a></td><td>{{.Source}}</td><td class="mono">{{.Version}}</td><td class="mono">{{if .Fixed}}{{.Fixed}}{{else}}–{{end}}</td><td>{{template "vulnstate" .}}</td><td>{{ago .FirstSeen}}</td></tr>{{end}}</tbody>
+  <tbody>{{range .Hosts}}<tr><td><a href="/hosts/{{.Host}}?tab=vulns">{{.Hostname}}</a>{{template "whose" ($.Whose .Tenant)}}</td><td>{{.Source}}</td><td class="mono">{{.Version}}</td><td class="mono">{{if .Fixed}}{{.Fixed}}{{else}}–{{end}}</td><td>{{template "vulnstate" .}}</td><td>{{ago .FirstSeen}}</td></tr>{{end}}</tbody>
   </table></div>
   {{template "pager" .Pager}}
 </section>

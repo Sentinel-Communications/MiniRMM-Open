@@ -133,6 +133,9 @@
   {{else}}
   <div class="head"><h2>Proxmox</h2><a class="small" href="/proxmox">all mappings</a></div>
   <p>{{if .A.Guest}}{{if $.PVE.Link}}<a href="{{$.PVE.Link}}" rel="noopener" target="_blank">{{.A.PVEType}} {{.A.PVEVMID}}</a>{{else}}{{.A.PVEType}} {{.A.PVEVMID}}{{end}} on {{.A.PVENode}}{{if and $.PVE.Several $.PVE.In (not $.PVE.In.Alone)}} in <a href="/cluster/{{$.PVE.In.ID}}">{{$.PVE.In.Title}}</a>{{end}} ({{if eq .A.PVEMap "manual"}}mapped by hand{{else}}matched automatically{{end}}){{else if eq .A.PVEMap "none"}}Not a Proxmox guest: patched without snapshots.{{else}}<span class="muted">Not mapped to a Proxmox guest.</span>{{end}}{{if .A.PVENote}} <span class="muted">{{.A.PVENote}}</span>{{end}}</p>
+  {{with $.PVE.Likely}}<form method="post" action="/hosts/{{$.H.A.ID}}/pve" data-confirm="Map {{$.H.A.Hostname}} to guest {{$.PVE.LikelyIn}} ({{.Name}})? A host tells its addresses itself: make sure that it is this machine.">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="vmid" value="{{.Cluster}}:{{.VMID}}">
+    <button type="submit" class="small">It is {{$.PVE.LikelyIn}}: {{.Name}}</button></form>{{end}}
   {{if $.Snapshots}}{{with index $.Snapshots 0}}<p class="small muted">Last {{if eq .Kind "vzdump"}}backup{{else}}snapshot{{end}} {{ago .CreatedAt}}: {{if eq .State "failed"}}<span class="warn">failed</span>{{else}}{{.State}}{{end}} · <a href="?tab=jobs">all</a></p>{{end}}{{end}}
   {{end}}
 </section>
@@ -335,7 +338,7 @@
 {{if not .Docker}}<p class="muted">No Docker found on this host (agents 0.20 and later look for it).</p>{{end}}
 {{if .Error}}<p class="flash error">The containers could not be read: {{.Error}}</p>{{end}}
 {{if and .Docker (not .On)}}<p class="notice">Newer images are not looked for.{{if $.Can "server"}} <a href="/containers">Turn it on</a>{{end}}</p>{{end}}
-{{template "containergroups" dict "Groups" .Groups "CSRF" $.CSRF "ShowHost" false "Update" ($.Can "patch")}}
+{{template "containergroups" dict "Groups" .Groups "CSRF" $.CSRF "ShowHost" false "Update" ($.Can "patch") "P" $}}
 {{if and .Docker (not .Groups) (not .Error)}}<p class="muted">No containers.</p>{{end}}
 {{end}}
 {{end}}
@@ -378,7 +381,7 @@
 {{end}}
 <section class="card">
   <div class="head"><h2>Jobs</h2><span class="small"><a href="/jobs?host={{.A.ID}}">all jobs for this host</a> · <a href="/alerts?host={{.A.ID}}">alerts</a></span></div>
-  {{if $.Jobs}}{{template "jobrows" dict "Jobs" $.Jobs "Host" false "Scripts" ($.Can "scripts")}}{{else}}<p class="muted">No jobs yet.{{if $.Runs}} A patch run gives a host a job only if it has something to install.{{end}}</p>{{end}}
+  {{if $.Jobs}}{{template "jobrows" dict "Jobs" $.Jobs "Host" false "Scripts" ($.Can "scripts") "P" $}}{{else}}<p class="muted">No jobs yet.{{if $.Runs}} A patch run gives a host a job only if it has something to install.{{end}}</p>{{end}}
 </section>
 {{if $.Snapshots}}
 <section class="card">
@@ -434,6 +437,15 @@
         <select name="group_id">{{range $.Groups}}<option value="{{.ID}}" {{if eq .ID $.H.A.GroupID}}selected{{end}}>{{.Name}}</option>{{end}}</select>
         <button type="submit" class="small">Move</button>
       </form>{{end}}</dd>
+    {{if $.Several}}<dt>Tenant</dt><dd>{{$.Tenant}}{{if and ($.Can "server") (not $.PVE.Node)}}
+      <details class="drop quiet"><summary>Move</summary><div>
+      <form method="post" action="/hosts/{{.A.ID}}/tenant">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <label>To <select name="tenant" required><option value="">choose…</option>{{range $.OtherTenants}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select></label>
+        <p class="muted small">It joins the default group there. Its jobs, history and alerts go along; approvals end.</p>
+        <label>Your authenticator code <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required></label>
+        <button type="submit" class="small">Move it</button>
+      </form></div></details>{{end}}</dd>{{end}}
     {{if not .A.Revoked}}<dt>Patch order</dt><dd>{{if not ($.Can "manage")}}{{.A.PatchOrder}}{{else}}
       <form method="post" action="/hosts/{{.A.ID}}/order" class="inline">
         <input type="hidden" name="csrf" value="{{$.CSRF}}">

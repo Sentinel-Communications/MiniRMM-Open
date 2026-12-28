@@ -27,7 +27,7 @@ const (
 // Alert is one message, or one group of repeats.
 type Alert struct {
 	ID       int64
-	Tenant   int64 // of a new one, if nothing else says it
+	Tenant   int64 // 0: about the server itself; of a new one, also if its host, group or device says it
 	Type     string
 	Key      string
 	AgentID  string
@@ -50,7 +50,7 @@ type Alert struct {
 }
 
 const alertColumns = `id, type, key, coalesce(agent_id, ''), title, body, html, priority, url, state, count,
-	coalesce(group_id, 0), deliveries, attempts, last_error, created_at, updated_at, due_at, sent_at`
+	coalesce(group_id, 0), deliveries, attempts, last_error, created_at, updated_at, due_at, sent_at, coalesce(tenant_id, 0)`
 
 func scanAlert(row interface{ Scan(...any) error }) (*Alert, error) {
 	var a Alert
@@ -58,7 +58,7 @@ func scanAlert(row interface{ Scan(...any) error }) (*Alert, error) {
 	var sent sql.NullInt64
 	var deliveries string
 	if err := row.Scan(&a.ID, &a.Type, &a.Key, &a.AgentID, &a.Title, &a.Body, &a.HTML, &a.Priority, &a.URL, &a.State, &a.Count,
-		&a.GroupID, &deliveries, &a.Attempts, &a.LastError, &created, &updated, &due, &sent); err != nil {
+		&a.GroupID, &deliveries, &a.Attempts, &a.LastError, &created, &updated, &due, &sent, &a.Tenant); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}

@@ -121,8 +121,8 @@ func (s *Server) schedule(ctx context.Context, now time.Time) error {
 				return err
 			} else if refusal != "" && len(runs) == 0 {
 				s.log.Warn("scheduled rolling node run not started", "reason", refusal)
-				_ = s.st.Audit(ctx, "system", "run.skip", "", fmt.Sprintf("group=%q window=%s reason=%s", g.Name, slot.Format(time.RFC3339), refusal), "")
-				s.raise(ctx, alertIn{Type: alertNodeRunStopped, Key: "start:" + slot.Format(time.RFC3339), Path: "/cluster",
+				_ = s.st.AuditOf(ctx, g.Tenant, "system", "run.skip", "", fmt.Sprintf("group=%q window=%s reason=%s", g.Name, slot.Format(time.RFC3339), refusal), "")
+				s.raise(ctx, alertIn{Type: alertNodeRunStopped, Key: fmt.Sprintf("start:%d:%s", g.ID, slot.Format(time.RFC3339)), GroupID: g.ID, Path: "/cluster",
 					Title: "Scheduled rolling node update not started", Body: upperFirst(refusal) + "."})
 			}
 			continue
@@ -131,7 +131,7 @@ func (s *Server) schedule(ctx context.Context, now time.Time) error {
 			return err
 		} else if active != nil {
 			s.log.Warn("scheduled run skipped: the previous run is still going", "group", g.Name, "run", active.ID)
-			_ = s.st.Audit(ctx, "system", "run.skip", "", fmt.Sprintf("group=%q window=%s reason=previous run %s still running", g.Name, slot.Format(time.RFC3339), active.ID), "")
+			_ = s.st.AuditOf(ctx, g.Tenant, "system", "run.skip", "", fmt.Sprintf("group=%q window=%s reason=previous run %s still running", g.Name, slot.Format(time.RFC3339), active.ID), "")
 			continue
 		}
 		if _, err := s.startRun(ctx, g, p, "schedule", "system", slot); err != nil {
@@ -164,7 +164,7 @@ func (s *Server) startRun(ctx context.Context, g store.Group, p store.Policy, tr
 		return nil, err
 	}
 	s.log.Info("patch run started", "run", r.ID, "group", g.Name, "hosts", len(hosts), "trigger", trigger)
-	_ = s.st.Audit(ctx, by, "run.start", "", fmt.Sprintf("run=%s group=%q trigger=%s hosts=%d mode=%s scope=%s", r.ID, g.Name, trigger, len(hosts), p.ApprovalMode, p.Scope), "")
+	_ = s.st.AuditOf(ctx, g.Tenant, by, "run.start", "", fmt.Sprintf("run=%s group=%q trigger=%s hosts=%d mode=%s scope=%s", r.ID, g.Name, trigger, len(hosts), p.ApprovalMode, p.Scope), "")
 	if len(hosts) == 0 {
 		_ = s.st.FinishRun(ctx, r.ID, store.RunDone, "no hosts in the group")
 	}
@@ -295,7 +295,7 @@ func (s *Server) advance(ctx context.Context, r *store.Run, now time.Time) error
 		return err
 	}
 	s.log.Info("patch run ended", "run", r.ID, "group", r.GroupName, "state", state, "summary", summary)
-	_ = s.st.Audit(ctx, "system", "run.end", "", fmt.Sprintf("run=%s group=%q state=%s %s", r.ID, r.GroupName, state, summary), "")
+	_ = s.st.AuditOf(ctx, r.Tenant, "system", "run.end", "", fmt.Sprintf("run=%s group=%q state=%s %s", r.ID, r.GroupName, state, summary), "")
 	s.runEnded(ctx, r, state, summary, stopped && r.StoppedBy == "")
 	return nil
 }

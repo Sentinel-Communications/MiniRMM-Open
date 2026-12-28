@@ -1,7 +1,29 @@
 {{define "title"}}Alert settings · MiniRMM{{end}}
 {{define "content"}}
-<h1>Alert settings</h1>
-<p class="intro">Where alerts go and when. <a href="/alerts">Alert history</a></p>
+<h1>Alert settings{{if .Of.Owner}}: {{.Tenant}}{{end}}</h1>
+<p class="intro">{{if .Of.Owner}}Where the alerts of {{.Tenant}} go and when. The server's own settings don't count for them.{{else}}Where alerts go and when.{{end}} <a href="/alerts">Alert history</a></p>
+{{if .Tenants}}
+<section class="card">
+  <h2>Whose settings</h2>
+  <p class="muted small">A tenant's alerts go by the server's settings, or by its own. Alerts about MiniRMM itself always go by the server's.</p>
+  <div class="scroll">
+  <table class="small">
+  <thead><tr><th>For</th><th>Settings</th><th></th></tr></thead>
+  <tbody>
+  <tr><td>{{if .Of.Owner}}<a href="/settings/alerts">The server</a>{{else}}<b>The server</b>{{end}}</td><td>shown {{if .Of.Owner}}there{{else}}here{{end}}</td><td></td></tr>
+  {{range .Tenants}}<tr>
+    <td>{{if not .Own}}{{.Name}}{{else if eq .ID $.Of.Owner}}<b>{{.Name}}</b>{{else}}<a href="/settings/alerts?tenant={{.ID}}">{{.Name}}</a>{{end}}</td>
+    <td>{{if .Own}}its own{{else}}the server's{{end}}</td>
+    <td><form method="post" action="/settings/alerts/own" class="inline nowrap" {{if .Own}}data-confirm="Delete {{.Name}}'s own channels and rules? Its alerts then go by the server's settings."{{end}}>
+      <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="tenant" value="{{.ID}}"><input type="hidden" name="action" value="{{if .Own}}drop{{else}}give{{end}}">
+      <input name="code" class="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" size="6" pattern="[0-9]{6}" placeholder="code" aria-label="Authenticator code" title="Your authenticator code" required>
+      <button type="submit" class="small ghost">{{if .Own}}Use the server's{{else}}Give it its own{{end}}</button></form></td>
+  </tr>{{end}}
+  </tbody>
+  </table>
+  </div>
+</section>
+{{end}}
 
 <section class="card">
   <h2>Channels</h2>
@@ -12,14 +34,14 @@
   <tbody>
   {{range .Channels}}
   <tr>
-    <td><a href="/settings/alerts/channels/{{.ID}}">{{.Name}}</a></td>
+    <td><a href="/settings/alerts/channels/{{.ID}}{{$.Of.At}}">{{.Name}}</a></td>
     <td>{{.Kind}}</td>
     <td>{{.Target}}</td>
     <td>{{if .Enabled}}on{{else}}<span class="muted">off</span>{{end}}</td>
     <td>{{if .Used}}{{.Used}}{{else}}<span class="warn">none</span>{{end}}</td>
     <td>
       <form method="post" action="/settings/alerts/channels/{{.ID}}/test" class="inline">
-        <input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="small ghost">Send test</button>
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">{{template "ofowner" $}}<button type="submit" class="small ghost">Send test</button>
       </form>
     </td>
   </tr>
@@ -30,9 +52,9 @@
   </table>
   </div>
   <p>Add a channel:
-    <a href="/settings/alerts/channels/new?kind=webhook">Webhook</a> ·
-    <a href="/settings/alerts/channels/new?kind=ntfy">ntfy</a> ·
-    <a href="/settings/alerts/channels/new?kind=email">Email</a></p>
+    <a href="/settings/alerts/channels/new?kind=webhook{{with .Of.Owner}}&amp;tenant={{.}}{{end}}">Webhook</a> ·
+    <a href="/settings/alerts/channels/new?kind=ntfy{{with .Of.Owner}}&amp;tenant={{.}}{{end}}">ntfy</a> ·
+    <a href="/settings/alerts/channels/new?kind=email{{with .Of.Owner}}&amp;tenant={{.}}{{end}}">Email</a></p>
 </section>
 
 <section class="card" id="rules">
@@ -44,14 +66,14 @@
   <tbody>
   {{range .Rules}}
   <tr class="{{if not .Enabled}}muted{{end}}">
-    <td><a href="/settings/alerts/rules/{{.ID}}">Rule {{.N}}</a></td>
+    <td><a href="/settings/alerts/rules/{{.ID}}{{$.Of.At}}">Rule {{.N}}</a></td>
     <td class="wrap">{{.Types}}</td>
     <td>{{.AppliesTo}}</td>
     <td>{{.Channels}}</td>
     <td>{{if .Enabled}}on{{else}}off{{end}}</td>
     <td>
-      {{if gt .N 1}}<form method="post" action="/settings/alerts/rules/{{.ID}}/move" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="dir" value="up"><button type="submit" class="small" aria-label="Move up">↑</button></form>{{end}}
-      {{if not .Last}}<form method="post" action="/settings/alerts/rules/{{.ID}}/move" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="dir" value="down"><button type="submit" class="small" aria-label="Move down">↓</button></form>{{end}}
+      {{if gt .N 1}}<form method="post" action="/settings/alerts/rules/{{.ID}}/move" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}">{{template "ofowner" $}}<input type="hidden" name="dir" value="up"><button type="submit" class="small" aria-label="Move up">↑</button></form>{{end}}
+      {{if not .Last}}<form method="post" action="/settings/alerts/rules/{{.ID}}/move" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}">{{template "ofowner" $}}<input type="hidden" name="dir" value="down"><button type="submit" class="small" aria-label="Move down">↓</button></form>{{end}}
     </td>
   </tr>
   {{else}}
@@ -60,14 +82,14 @@
   </tbody>
   </table>
   </div>
-  <p><a href="/settings/alerts/rules/new">Add a rule</a></p>
+  <p><a href="/settings/alerts/rules/new{{.Of.At}}">Add a rule</a></p>
   {{if .Unrouted}}<details><summary class="small">{{len .Unrouted}} kind{{if ne (len .Unrouted) 1}}s{{end}} of alert go{{if eq (len .Unrouted) 1}}es{{end}} nowhere</summary>
   <p class="muted small">No rule that is on sends these to a channel that is on. They are only kept in the alert history.</p>
   <ul class="plain">{{range .Unrouted}}<li>{{.}}</li>{{end}}</ul></details>{{end}}
 </section>
 
 <form method="post" action="/settings/alerts" class="policy">
-<input type="hidden" name="csrf" value="{{.CSRF}}">
+<input type="hidden" name="csrf" value="{{.CSRF}}">{{template "ofowner" $}}
 <div class="cards">
 <section class="card">
   <h2>Quiet hours</h2>
@@ -82,12 +104,12 @@
   <label>Grouping window, minutes <input name="dedup_minutes" type="number" min="1" max="1440" value="{{.C.DedupMinutes}}"></label>
   <p class="muted small">The first alert goes out at once; repeats of the same alert for the same host within the window are sent as one message when it ends.</p>
   <label>Alert when a reboot has been pending for, days <input name="reboot_days" type="number" min="1" max="365" value="{{.C.RebootDays}}"></label>
-  <label>MiniRMM's own backup should run every, days (0: don't check) <input name="backup_days" type="number" min="0" max="365" value="{{.C.BackupDays}}"></label>
-  <p class="muted small">{{.Backup}}.</p>
+{{if not .Of.Owner}}  <label>MiniRMM's own backup should run every, days (0: don't check) <input name="backup_days" type="number" min="0" max="365" value="{{.C.BackupDays}}"></label>
+  <p class="muted small">{{.Backup}}.</p>{{end}}
   <label class="check"><input type="checkbox" name="weekly_enabled" {{if .C.WeeklyEnabled}}checked{{end}}> Weekly report</label>
   <label>On <select name="weekly_day">{{range $i, $d := .Days}}<option value="{{$i}}" {{if eq $i $.C.WeeklyDay}}selected{{end}}>{{$d}}</option>{{end}}</select></label>
   <label>At hour (0-23, quiet-hours time zone) <input name="weekly_hour" type="number" min="0" max="23" value="{{.C.WeeklyHour}}"></label>
-  <label>Dashboard URL for links <input name="dashboard_url" value="{{.C.DashboardURL}}" placeholder="{{.DefaultURL}}"></label>
+  {{if not .Of.Owner}}<label>Dashboard URL for links <input name="dashboard_url" value="{{.C.DashboardURL}}" placeholder="{{.DefaultURL}}"></label>{{end}}
 </section>
 </div>
 <label>Authenticator code <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required></label>

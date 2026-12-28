@@ -102,16 +102,36 @@ type page struct {
 	Back    *navItem  // the way back, on a page inside a tab
 	roles   []store.Role
 	may     func(href string) bool
+
+	// With several tenants (tenants.go):
+	Several  bool
+	TenantID int64          // the one that the page is about; 0: all
+	Tenant   string         // its name
+	Choice   []tenantChoice // at the top of a list
+	names    map[int64]string
+	all      []store.Tenant // that the login may see here
 }
 
 func (s *Server) basePage(r *http.Request, nav string) page {
 	p := page{Nav: nav, Version: Version, Source: sourceLink()}
 	if v := r.Context().Value(sessCtxKey{}); v != nil {
 		si := v.(sessInfo)
-		p.User, p.CSRF, p.roles = si.Username, si.CSRF, si.Roles
-		p.may = func(href string) bool { return s.mayOpen(si.Roles, href) }
+		p.User, p.CSRF, p.roles = si.Username, si.CSRF, si.here()
+		p.may = func(href string) bool { return s.mayOpen(p.roles, href) }
+		p.tenants(r, si)
 	}
-	p.Menu, p.Tabs, p.Back = pageNav(r.URL.Path, p.May)
+	// The menu leads to every tenant's things from the page of one.
+	p.Menu, p.Tabs, p.Back = pageNav(r.URL.Path, func(href string) bool { return p.User != "" && s.mayOpen(sessionFrom(r).Roles, href) })
+	if p.Several {
+		for _, l := range [][]navItem{p.Menu, p.Tabs} {
+			for i := range l {
+				s.keepTenant(&l[i], p)
+			}
+		}
+		if p.Back != nil {
+			s.keepTenant(p.Back, p)
+		}
+	}
 	return p
 }
 
@@ -300,7 +320,7 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	var hist []store.AuditEntry
-	if can(sessionFrom(r).Roles, rightUsers) { // the audit log isn't for everybody
+	if can(sessionFrom(r).here(), rightUsers) { // the audit log isn't for everybody
 		hist, _ = s.st.ListAudit(ctx, a.ID, 50)
 	}
 	sc, err := s.st.GetScan(ctx, a.ID)
@@ -349,7 +369,7 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		s.pageError(w, r, err)
 		return
 	}
-	pveOf, err := s.hostProxmox(ctx, a)
+	pveOf, err := s.hostProxmox(ctx, a, can(sessionFrom(r).Roles, rightServer))
 	if err != nil {
 		s.pageError(w, r, err)
 		return
@@ -457,16 +477,27 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 
 // hostProxmox is what a host is to Proxmox.
 type hostProxmox struct {
-	Node     bool           // it is a node
-	In       *store.Cluster // the cluster of the node or guest; nil: none
-	Several  bool           // MiniRMM knows several
-	Replaced bool           // a node with a newer entry of the same name
-	Link     string         // to the guest in Proxmox
+	Node     bool            // it is a node
+	In       *store.Cluster  // the cluster of the node or guest; nil: none
+	Several  bool            // MiniRMM knows several
+	Replaced bool            // a node with a newer entry of the same name
+	Link     string          // to the guest in Proxmox
+	Likely   *store.PVEGuest // for server admins: what it seems to be, on another tenant's cluster
+	LikelyIn string
 }
 
-func (s *Server) hostProxmox(ctx context.Context, a *store.Agent) (h hostProxmox, err error) {
+func (s *Server) hostProxmox(ctx context.Context, a *store.Agent, server bool) (h hostProxmox, err error) {
 	h.Node = a.Role == api.RolePVENode
 	if !h.Node && !a.Guest() {
+		if server && a.PVEMap == "" {
+			l, err := s.guestList(serverWork(ctx), time.Now())
+			if err != nil {
+				return h, err
+			}
+			if h.Likely = l.elsewhere(a); h.Likely != nil {
+				h.LikelyIn = l.name(h.Likely)
+			}
+		}
 		return h, nil
 	}
 	vs, err := s.clusterViews(ctx)

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -203,6 +204,8 @@ type alertSettings struct {
 	WeeklyDay     int    `json:"weekly_day"`  // 0 = Sunday
 	WeeklyHour    int    `json:"weekly_hour"` // 0-23 in TimeZone
 	DashboardURL  string `json:"dashboard_url"`
+
+	owner int64 // the tenant whose they are; 0: the server's (alertsets.go)
 }
 
 func defaultAlertSettings() *alertSettings {
@@ -220,6 +223,7 @@ func defaultAlertSettings() *alertSettings {
 	}
 }
 
+// alertSettings returns the server's.
 func (s *Server) alertSettings(ctx context.Context) (*alertSettings, error) {
 	c := defaultAlertSettings()
 	raw, err := s.st.GetSetting(ctx, alertSettingKey)
@@ -233,19 +237,26 @@ func (s *Server) alertSettings(ctx context.Context) (*alertSettings, error) {
 		return nil, fmt.Errorf("alerts setting: %w", err)
 	}
 	c.upgradeLegacy()
+	c.bound()
+	return c, nil
+}
+
+func (c *alertSettings) bound() {
 	if c.DedupMinutes <= 0 {
 		c.DedupMinutes = defaultDedupMins
 	}
 	if c.RebootDays <= 0 {
 		c.RebootDays = 7
 	}
-	return c, nil
 }
 
 func (s *Server) saveAlertSettings(ctx context.Context, c *alertSettings) error {
 	b, err := json.Marshal(c)
 	if err != nil {
 		return err
+	}
+	if c.owner != 0 {
+		return s.st.SetTenantSetting(ctx, c.owner, alertSettingKey, string(b))
 	}
 	return s.st.SetSetting(ctx, alertSettingKey, string(b))
 }
@@ -334,7 +345,7 @@ type alertIn struct {
 	// GroupID: the group the alert is about when it has no host (a patch
 	// run); otherwise the host's group is used. For routing rules.
 	GroupID int64
-	// Tenant, if the alert has no host, group or device. 0: it is about the
+	// Tenant, if no host, group or device says it. 0: the alert is about the
 	// server itself.
 	Tenant int64
 	// Once: raise only if this type and key were never raised (a
@@ -364,10 +375,16 @@ func (s *Server) raiseAt(ctx context.Context, in alertIn, now time.Time) error {
 	if !ok {
 		return fmt.Errorf("unknown alert type %q", in.Type)
 	}
-	c, err := s.alertSettings(ctx)
+	sets, err := s.alertSets(ctx)
 	if err != nil {
 		return err
 	}
+	if in.Tenant == 0 {
+		if in.Tenant, err = s.st.AlertTenant(ctx, in.AgentID, in.GroupID, in.Key); err != nil {
+			return err
+		}
+	}
+	c := sets.of(in.Tenant)
 	in.Title = api.Clip(in.Title, 300)
 	if len(in.Body) > 16<<10 {
 		in.Body = api.Clip(in.Body, 16<<10) + "\n…"
@@ -488,7 +505,7 @@ func (s *Server) alertMessage(ctx context.Context, a *store.Alert) notify.Messag
 // --- conditions ---
 
 func (s *Server) checkConditions(ctx context.Context, now time.Time) error {
-	c, err := s.alertSettings(ctx)
+	sets, err := s.alertSets(ctx)
 	if err != nil {
 		return err
 	}
@@ -505,14 +522,14 @@ func (s *Server) checkConditions(ctx context.Context, now time.Time) error {
 		return err
 	}
 	// What is behind what, and who is being worked on: only when asked.
-	look := sync.OnceValues(func() (*view, error) { return s.lookAt(ctx, now, c, agents) })
+	look := sync.OnceValues(func() (*view, error) { return s.lookAt(ctx, now, sets, agents) })
 	if err := s.checkOffline(ctx, now, agents, states, look); err != nil {
 		return err
 	}
 	if err := s.checkHealth(ctx, now, agents, states, look); err != nil {
 		return err
 	}
-	if err := s.checkBackup(ctx, now, c, states); err != nil {
+	if err := s.checkBackup(ctx, now, sets.server, states); err != nil {
 		return err
 	}
 	if l := s.layout.Load(); l != nil && time.Since(l.built) > time.Minute {
@@ -539,7 +556,7 @@ func (s *Server) checkConditions(ctx context.Context, now time.Time) error {
 			}
 		}
 		if sc := scans[a.ID]; sc != nil && sc.RebootRequired && !sc.RebootSince.IsZero() &&
-			now.Sub(sc.RebootSince) >= time.Duration(c.RebootDays)*24*time.Hour {
+			now.Sub(sc.RebootSince) >= time.Duration(sets.of(a.Tenant).RebootDays)*24*time.Hour {
 			why := ""
 			if len(sc.RebootReasons) > 0 {
 				why = "\nReason: " + strings.Join(sc.RebootReasons, ", ")
@@ -556,20 +573,52 @@ func (s *Server) checkConditions(ctx context.Context, now time.Time) error {
 				Body:  fmt.Sprintf("The server certificate expires on %s and has not been renewed. The server renews it on its own 30 days before; check the server log for \"server certificate renewal failed\".", cert.NotAfter.Format(time.RFC1123))})
 		}
 	}
-	if c.WeeklyEnabled {
+	return s.weeklyReports(ctx, now, sets, agents, scans)
+}
+
+// weeklyReports raises the report of every tenant for which it is time.
+func (s *Server) weeklyReports(ctx context.Context, now time.Time, sets *alertSets, agents []*store.Agent, scans map[string]*store.Scan) error {
+	tenants, err := s.st.ListTenants(ctx)
+	if err != nil {
+		return err
+	}
+	for _, t := range tenants {
+		c := sets.of(t.ID)
 		local := now.In(c.location())
-		if int(local.Weekday()) == c.WeeklyDay && local.Hour() >= c.WeeklyHour {
-			y, w := local.ISOWeek()
-			key := fmt.Sprintf("%d-W%02d", y, w)
-			if _, err := s.st.LatestAlert(ctx, alertWeekly, key); errors.Is(err, store.ErrNotFound) {
-				in, err := s.weeklyReport(ctx, now, agents, scans)
-				if err != nil {
-					return err
-				}
-				in.Key, in.Once, in.Tenant = key, true, s.st.OnlyTenant(ctx)
-				s.raiseNow(ctx, now, in)
+		if !c.WeeklyEnabled || int(local.Weekday()) != c.WeeklyDay || local.Hour() < c.WeeklyHour {
+			continue
+		}
+		its, in := agents, ctx
+		if len(tenants) > 1 {
+			in = store.AsTenants(ctx, t.ID) // what it counts
+			its = slices.DeleteFunc(slices.Clone(agents), func(a *store.Agent) bool { return a.Tenant != t.ID })
+			if !slices.ContainsFunc(its, func(a *store.Agent) bool { return !a.Revoked() }) {
+				continue // nothing to report
 			}
 		}
+		y, w := local.ISOWeek()
+		key := fmt.Sprintf("%d-W%02d", y, w)
+		if t.ID != store.DefaultTenant { // its key is from before there were others
+			key += fmt.Sprintf("/%d", t.ID)
+		}
+		if _, err := s.st.LatestAlert(ctx, alertWeekly, key); !errors.Is(err, store.ErrNotFound) {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		backup := ""
+		if c == sets.server { // how MiniRMM itself does is no business of a tenant's own channels
+			if backup, err = s.backupLine(ctx, now); err != nil {
+				return err
+			}
+		}
+		report, err := s.weeklyReport(in, now, its, scans, backup)
+		if err != nil {
+			return err
+		}
+		report.Key, report.Once, report.Tenant = key, true, t.ID
+		s.raiseNow(ctx, now, report)
 	}
 	return nil
 }

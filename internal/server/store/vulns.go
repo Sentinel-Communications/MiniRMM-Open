@@ -325,13 +325,14 @@ type HostVuln struct {
 	vulns.Match
 	vulns.Info
 	Hostname  string
+	Tenant    int64
 	FirstSeen time.Time
 }
 
 // hostVulns goes host by host, or straight to one: host_vulns is sorted by
 // host, then CVE.
 func (s *Store) hostVulns(ctx context.Context, where string, args ...any) ([]HostVuln, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT h.agent_id, a.hostname, h.cve, h.source, h.version, h.fixed, h.state, h.first_seen,
+	rows, err := s.db.QueryContext(ctx, `SELECT h.agent_id, a.hostname, a.tenant_id, h.cve, h.source, h.version, h.fixed, h.state, h.first_seen,
 		v.severity, v.cvss, v.summary, v.exploited, v.exploit_name, v.exploit_from
 		FROM agents a CROSS JOIN host_vulns h ON h.agent_id = a.id CROSS JOIN vulns v ON v.cve = h.cve WHERE `+where, args...)
 	if err != nil {
@@ -342,7 +343,7 @@ func (s *Store) hostVulns(ctx context.Context, where string, args ...any) ([]Hos
 	for rows.Next() {
 		var h HostVuln
 		var seen int64
-		if err := rows.Scan(&h.Host, &h.Hostname, &h.CVE, &h.Source, &h.Version, &h.Fixed, &h.State, &seen,
+		if err := rows.Scan(&h.Host, &h.Hostname, &h.Tenant, &h.CVE, &h.Source, &h.Version, &h.Fixed, &h.State, &seen,
 			&h.Severity, &h.CVSS, &h.Summary, &h.Exploited, &h.ExploitName, &h.ExploitedFrom); err != nil {
 			return nil, err
 		}

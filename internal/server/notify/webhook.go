@@ -95,6 +95,7 @@ type WebhookPayload struct {
 	Count     int          `json:"count"`
 	Host      *WebhookHost `json:"host,omitempty"`
 	Group     string       `json:"group,omitempty"`
+	Tenant    string       `json:"tenant,omitempty"` // on a server with several, if the channel gets the alerts of all
 	CreatedAt time.Time    `json:"created_at"`
 	Test      bool         `json:"test,omitempty"`
 }
@@ -108,7 +109,7 @@ type WebhookHost struct {
 // Payload builds the FormatJSON body for m.
 func Payload(m Message) WebhookPayload {
 	p := WebhookPayload{Version: 1, ID: m.AlertID, Type: m.Type, TypeName: m.TypeName, Priority: m.Priority,
-		Title: m.Title, Body: m.Body, URL: m.URL, Count: m.Count, Group: m.Group, CreatedAt: m.Time.UTC(), Test: m.Test}
+		Title: m.Title, Body: m.Body, URL: m.URL, Count: m.Count, Group: m.Group, Tenant: m.Tenant, CreatedAt: m.Time.UTC(), Test: m.Test}
 	if p.Count < 1 {
 		p.Count = 1
 	}

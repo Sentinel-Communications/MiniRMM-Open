@@ -44,6 +44,7 @@ type Message struct {
 	Count    int
 	HostID   string
 	Host     string
+	Tenant   string // if the channel gets those of several
 	Group    string
 	Time     time.Time
 	Test     bool

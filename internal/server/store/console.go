@@ -32,6 +32,7 @@ type ConsoleSession struct {
 	BytesOut    int64
 	Recording   int64 // bytes; 0: none
 	Cut         bool  // the recording reached its size limit
+	Tenant      int64
 }
 
 // Duration is how long the shell was open.
@@ -76,13 +77,13 @@ func (s *Store) CloseStaleConsoles(ctx context.Context, reason string) error {
 }
 
 const consoleSelect = `SELECT id, agent_id, hostname, account, admin, ip, state, requested_at, opened_at, closed_at, reason,
-	bytes_in, bytes_out, recording, cut FROM console_sessions`
+	bytes_in, bytes_out, recording, cut, tenant_id FROM console_sessions`
 
 func scanConsole(sc interface{ Scan(...any) error }) (*ConsoleSession, error) {
 	var c ConsoleSession
 	var requested, opened, closed sql.NullInt64
 	if err := sc.Scan(&c.ID, &c.AgentID, &c.Hostname, &c.Account, &c.Admin, &c.IP, &c.State, &requested, &opened, &closed, &c.Reason,
-		&c.BytesIn, &c.BytesOut, &c.Recording, &c.Cut); err != nil {
+		&c.BytesIn, &c.BytesOut, &c.Recording, &c.Cut, &c.Tenant); err != nil {
 		return nil, err
 	}
 	c.RequestedAt, c.OpenedAt, c.ClosedAt = fromUnix(requested), fromUnix(opened), fromUnix(closed)

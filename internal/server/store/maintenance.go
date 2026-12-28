@@ -36,18 +36,19 @@ type Maintenance struct {
 	SkipUntil  time.Time // every week: ended early, not on before this
 	CreatedBy  string
 	CreatedAt  time.Time
+	Tenant     int64
 }
 
 // Weekly reports whether it repeats.
 func (m *Maintenance) Weekly() bool { return m.Days != 0 }
 
-const maintenanceColumns = `id, name, scope, start_at, end_at, days, start_time, minutes, time_zone, skip_until, created_by, created_at`
+const maintenanceColumns = `id, name, scope, start_at, end_at, days, start_time, minutes, time_zone, skip_until, created_by, created_at, tenant_id`
 
 func scanMaintenance(row interface{ Scan(...any) error }) (*Maintenance, error) {
 	var m Maintenance
 	var scope string
 	var start, end, skip, created int64
-	if err := row.Scan(&m.ID, &m.Name, &scope, &start, &end, &m.Days, &m.StartTime, &m.Minutes, &m.TimeZone, &skip, &m.CreatedBy, &created); err != nil {
+	if err := row.Scan(&m.ID, &m.Name, &scope, &start, &end, &m.Days, &m.StartTime, &m.Minutes, &m.TimeZone, &skip, &m.CreatedBy, &created, &m.Tenant); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -123,6 +124,7 @@ func (s *Store) SaveMaintenance(ctx context.Context, m *Maintenance) error {
 	if err != nil {
 		return err
 	}
+	m.Tenant = tenant
 	m.ID, err = res.LastInsertId()
 	return err
 }

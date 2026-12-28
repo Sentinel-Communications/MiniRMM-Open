@@ -264,6 +264,27 @@ function setupOnce() {
   });
 }
 
+// With several tenants, a list shows one or all of them, as its address
+// says. The pages about one thing don't have that choice, so the tab
+// remembers it for the links from there back to the lists.
+function setupTenants() {
+  var form = document.querySelector("form.tenants");
+  try {
+    if (form) {
+      sessionStorage.setItem("tenant", form.dataset.tenant);
+      return;
+    }
+    var id = sessionStorage.getItem("tenant");
+    if (!/^[1-9][0-9]*$/.test(id || "")) return;
+    document.querySelectorAll("a[data-list]").forEach(function (a) {
+      var u = new URL(a.href);
+      if (u.searchParams.has("tenant")) return;
+      u.searchParams.set("tenant", id);
+      a.href = u.pathname + u.search;
+    });
+  } catch (e) {} // no storage: the lists show all
+}
+
 // Click a pre.copy to copy its text.
 function setupCopy() {
   document.querySelectorAll("pre.copy").forEach(function (pre) {
@@ -285,6 +306,7 @@ document.addEventListener("DOMContentLoaded", function () {
   setupHosts();
   setupCheckAll();
   setupAutosubmit();
+  setupTenants();
   setupScopes();
   setupConfirm();
   setupOnce();

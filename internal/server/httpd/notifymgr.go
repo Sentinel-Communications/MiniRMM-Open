@@ -177,6 +177,9 @@ func (c *alertSettings) useRules() {
 func (c *alertSettings) unrouted() []string {
 	var out []string
 	for _, t := range alertTypes {
+		if c.owner != 0 && slices.Contains(serverOnly, t.ID) {
+			continue
+		}
 		if !slices.ContainsFunc(c.Rules, func(r rule) bool {
 			return r.Enabled && (len(r.Types) == 0 || slices.Contains(r.Types, t.ID)) && slices.ContainsFunc(r.Channels, func(id string) bool {
 				ch := c.channel(id)

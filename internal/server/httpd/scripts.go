@@ -373,7 +373,7 @@ func (s *Server) handleRunScript(w http.ResponseWriter, r *http.Request) {
 	s.log.Info("script run started", "by", si.Username, "run", run.ID, "script", x.Name, "hosts", len(names))
 	_ = s.st.Audit(ctx, si.Username, "script.run", strconv.FormatInt(id, 10), detail, remoteIP(r))
 	if cfg.Alert {
-		s.raise(ctx, alertIn{Type: alertScriptRun, Key: run.ID, Path: "/scripts/runs/" + run.ID,
+		s.raise(ctx, alertIn{Type: alertScriptRun, Key: run.ID, Tenant: x.Tenant, Path: "/scripts/runs/" + run.ID,
 			Title: fmt.Sprintf("Script %q started by %s on %d host%s", x.Name, si.Username, len(names), plural(len(names))),
 			Body:  fmt.Sprintf("%s ran the saved script %q on: %s.", si.Username, x.Name, strings.Join(names, ", "))})
 	}
@@ -467,10 +467,7 @@ func (s *Server) scriptSettingsPage(w http.ResponseWriter, r *http.Request, code
 			d.Hosts = append(d.Hosts, a)
 		}
 	}
-	if ac, err := s.alertSettings(r.Context()); err == nil && c.Alert {
-		t, _ := alertTypeOf(alertScriptRun)
-		d.NoRule = len(ac.targets(alertScriptRun, "", 0, t.Priority)) == 0
-	}
+	d.NoRule = c.Alert && s.noRule(r, alertScriptRun)
 	d.Flash, d.Error = r.URL.Query().Get("flash"), errMsg
 	s.ui.Render(w, code, "scriptsettings", "", d)
 }

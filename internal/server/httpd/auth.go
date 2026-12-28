@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,6 +37,22 @@ type sessCtxKey struct{}
 type sessInfo struct {
 	*store.Session
 	cookie string
+	// What limit found out:
+	right   right
+	tenants []store.Tenant // at which the login has it, by name
+	one     int64          // the one that the request is about; 0: all of them
+}
+
+// here are the roles that count for the request.
+func (si sessInfo) here() []store.Role {
+	if si.one == 0 {
+		return si.Roles
+	}
+	return slices.DeleteFunc(slices.Clone(si.Roles), func(x store.Role) bool { return x.Tenant != 0 && x.Tenant != si.one })
+}
+
+func withSession(r *http.Request, si sessInfo) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), sessCtxKey{}, si))
 }
 
 func sessionFrom(r *http.Request) sessInfo { return r.Context().Value(sessCtxKey{}).(sessInfo) }
@@ -515,7 +532,13 @@ func (s *Server) accountPage(w http.ResponseWriter, r *http.Request, code int, f
 	left, _ := s.st.UnusedRecoveryCodes(r.Context(), u.ID)
 	p := s.basePage(r, "account")
 	p.Flash, p.Error = flash, errMsg
-	s.ui.Render(w, code, "account", "", accountData{p, u, left, newCodes, minPasswordLen, RoleText(si.Roles)})
+	role := RoleText(si.Roles)
+	if all, err := s.st.ListTenants(r.Context()); err == nil && len(all) > 1 {
+		if x, err := s.st.GetUserRoles(r.Context(), si.Username); err == nil {
+			role = RolesAt(x.Roles, all)
+		}
+	}
+	s.ui.Render(w, code, "account", "", accountData{p, u, left, newCodes, minPasswordLen, role})
 }
 
 func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
@@ -649,7 +672,7 @@ func (s *Server) handleCreateSetupLink(w http.ResponseWriter, r *http.Request) {
 			fail(problem)
 			return
 		}
-		what = "a setup link for the new account " + username + " (" + RoleText([]store.Role{role}) + ")"
+		what = "a setup link for the new account " + username + " (" + RolesAt([]store.Role{role}, si.tenants) + ")"
 	}
 	if !s.needCode(w, r, "user.setup-link", "", "/users") {
 		return
@@ -661,7 +684,7 @@ func (s *Server) handleCreateSetupLink(w http.ResponseWriter, r *http.Request) {
 	}
 	detail := "kind=" + kind + " user=" + username
 	if kind == store.SetupNewUser {
-		detail += fmt.Sprintf(" role=%q", RoleText([]store.Role{role}))
+		detail += fmt.Sprintf(" role=%q", RolesAt([]store.Role{role}, si.tenants))
 	}
 	_ = s.st.Audit(ctx, si.Username, "user.setup-link", "", detail, remoteIP(r))
 	s.adminChanged(r, "/users", si.Username+" made "+what, si.Username+" made "+what+", from "+remoteIP(r)+".")

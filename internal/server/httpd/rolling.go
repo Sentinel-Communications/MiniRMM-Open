@@ -106,7 +106,7 @@ func (s *Server) SetServerMACs(m []string) {
 }
 
 // startRolling starts a rolling update for every cluster and standalone
-// machine that the node policy includes, or only for one of them. They take
+// machine of the tenant that its node policy includes, or only for one of them. They take
 // turns: the next begins when the one before is over. refusal is a reason
 // for the admin, with the run that is in the way, if there is one.
 func (s *Server) startRolling(ctx context.Context, g store.Group, p store.Policy, trigger, by string, start time.Time, only int64) (runs []*store.Run, refusal string, err error) {
@@ -118,7 +118,7 @@ func (s *Server) startRolling(ctx context.Context, g store.Group, p store.Policy
 	var busy *store.Run
 	refusal = "no Proxmox node agent has reported cluster facts yet"
 	for _, v := range vs {
-		if only != 0 && v.C.ID != only || len(v.Nodes) == 0 {
+		if v.C.Tenant != g.Tenant || only != 0 && v.C.ID != only || len(v.Nodes) == 0 {
 			continue
 		}
 		if only == 0 && !v.C.Updates {
@@ -135,7 +135,7 @@ func (s *Server) startRolling(ctx context.Context, g store.Group, p store.Policy
 		}
 		busy = r
 		s.log.Warn("no new rolling node run: one is going", "cluster", v.C.Title(), "run", r.ID, "trigger", trigger)
-		_ = s.st.Audit(ctx, by, "run.skip", "", fmt.Sprintf("group=%q cluster=%q trigger=%s reason=run %s still running", g.Name, v.C.Title(), trigger, r.ID), "")
+		_ = s.st.AuditOf(ctx, g.Tenant, by, "run.skip", "", fmt.Sprintf("group=%q cluster=%q trigger=%s reason=run %s still running", g.Name, v.C.Title(), trigger, r.ID), "")
 	}
 	if len(todo) == 0 {
 		if busy != nil {
@@ -194,7 +194,7 @@ func (s *Server) startRolling(ctx context.Context, g store.Group, p store.Policy
 			note += "; it waits for the update of " + runs[len(runs)-1].About
 		}
 		_ = s.st.AddRunEvent(ctx, r.ID, "", fmt.Sprintf("rolling update of %s started by %s%s", strings.Join(order, ", "), by, note))
-		_ = s.st.Audit(ctx, by, "run.start", "", fmt.Sprintf("run=%s kind=rolling cluster=%q trigger=%s nodes=%s", r.ID, v.C.Title(), trigger, strings.Join(order, ",")), "")
+		_ = s.st.AuditOf(ctx, g.Tenant, by, "run.start", "", fmt.Sprintf("run=%s kind=rolling cluster=%q trigger=%s nodes=%s", r.ID, v.C.Title(), trigger, strings.Join(order, ",")), "")
 		s.log.Info("rolling node run started", "run", r.ID, "cluster", v.C.Title(), "nodes", order)
 		runs = append(runs, r)
 	}
@@ -745,7 +745,7 @@ func (s *Server) resumeRolling(ctx context.Context, r *store.Run, by string) (st
 		return "", err
 	}
 	_ = s.st.AddRunEvent(ctx, r.ID, "", "resumed by "+by+" at step "+stepNames[ro.Step])
-	_ = s.st.Audit(ctx, by, "run.resume", "", "run="+r.ID+" step="+ro.Step, "")
+	_ = s.st.AuditOf(ctx, r.Tenant, by, "run.resume", "", "run="+r.ID+" step="+ro.Step, "")
 	return "", nil
 }
 
@@ -770,7 +770,7 @@ func (s *Server) continueRolling(ctx context.Context, r *store.Run, by string) (
 		}
 	}
 	_ = s.st.AddRunEvent(ctx, r.ID, node, by+" continued: "+stepNames[ro.Step])
-	_ = s.st.Audit(ctx, by, "run.continue", "", "run="+r.ID+" step="+ro.Step, "")
+	_ = s.st.AuditOf(ctx, r.Tenant, by, "run.continue", "", "run="+r.ID+" step="+ro.Step, "")
 	return "", nil
 }
 

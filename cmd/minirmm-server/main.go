@@ -374,6 +374,10 @@ func cmdAdmin(args []string) error {
 			if err != nil {
 				return err
 			}
+			tenants, err := e.st.ListTenants(ctx)
+			if err != nil {
+				return err
+			}
 			for _, u := range users {
 				totp := "no TOTP yet"
 				if u.TOTPEnabled() {
@@ -383,7 +387,7 @@ func cmdAdmin(args []string) error {
 				if !u.LastLoginAt.IsZero() {
 					last = u.LastLoginAt.Format(time.DateTime)
 				}
-				fmt.Printf("%-20s %-14s %-24s last login %s\n", u.Username, httpd.RoleText(u.Roles), totp, last)
+				fmt.Printf("%-20s %-14s %-24s last login %s\n", u.Username, httpd.RolesAt(u.Roles, tenants), totp, last)
 			}
 			return nil
 		}

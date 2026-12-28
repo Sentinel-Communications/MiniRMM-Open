@@ -5,7 +5,7 @@
 {{range .Groups}}{{if .Rows}}{{$g := .}}
 <section class="card">
   <div class="head">
-    <h2>{{.G.Name}} <span class="muted small">{{.Mode}} · {{if .Review}}{{.Review}} to review{{else}}nothing to review{{end}} · {{if isZero .Next}}no run scheduled{{else}}next run {{date .Next}}{{end}}</span></h2>
+    <h2>{{.G.Name}}{{template "whose" ($.Whose .G.Tenant)}} <span class="muted small">{{.Mode}} · {{if .Review}}{{.Review}} to review{{else}}nothing to review{{end}} · {{if isZero .Next}}no run scheduled{{else}}next run {{date .Next}}{{end}}</span></h2>
     {{if and .Review ($.Can "patch")}}
     <form method="post" action="/approvals/group/{{.G.ID}}/security" class="inline" data-confirm="Approve the pending security updates on every host in {{.G.Name}} that needs a decision?">
       <input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="small ghost">Approve all security</button>
@@ -52,7 +52,7 @@
 {{end}}{{end}}
 {{template "pager" .Pager}}
 {{$quiet := 0}}{{range .Groups}}{{if not .N}}{{$quiet = 1}}{{end}}{{end}}
-{{if $quiet}}<p class="muted">Nothing waiting in {{$first := true}}{{range .Groups}}{{if not .N}}{{if not $first}}, {{end}}{{$first = false}}<a href="/policies/{{.G.ID}}">{{.G.Name}}</a>{{end}}{{end}}: every host there is up to date or decided.</p>{{end}}
+{{if $quiet}}<p class="muted">Nothing waiting in {{$first := true}}{{range .Groups}}{{if not .N}}{{if not $first}}, {{end}}{{$first = false}}<a href="/policies/{{.G.ID}}">{{$.Label .G.Name .G.Tenant}}</a>{{end}}{{end}}: every host there is up to date or decided.</p>{{end}}
 {{if not .Groups}}
 <p class="muted">No group uses approvals: every policy is in <code>auto</code> mode. Change a group's approval mode on Policies.</p>
 {{end}}

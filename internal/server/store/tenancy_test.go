@@ -62,7 +62,7 @@ func TestEveryTableBelongs(t *testing.T) {
 		has := func(c string) bool {
 			return slices.ContainsFunc(columnsOf(t, st, name), func(x column) bool { return x.name == c })
 		}
-		if has("tenant_id") != (b.kind == owned || name == "roles" || name == "setup_links") {
+		if has("tenant_id") != (b.kind == owned || name == "roles" || name == "setup_links" || name == "tenant_settings" || name == "cluster_tenants") {
 			t.Errorf("%s: in the list as kind %d, but has a tenant_id: %t", name, b.kind, has("tenant_id"))
 		}
 		if b.kind == follows && (!has(b.column) || tables[b.owner].kind != owned) {
@@ -93,6 +93,10 @@ func twoOfEverything(t *testing.T, st *Store) int64 {
 		q, args := newRow(t, st, name, 1, "")
 		exec(q, args...)
 	}
+	defer func() {
+		exec("INSERT INTO tenant_settings VALUES (1, 'alerts', 'x'), (?, 'alerts', 'x')", other)
+		exec("INSERT INTO cluster_tenants VALUES (100, ?, 1)", other)
+	}()
 	for _, tenant := range []int64{1, other} {
 		for _, name := range []string{"clusters", "agents", "runs", "devices"} {
 			q, args := newRow(t, st, name, tenant, "")
@@ -198,8 +202,9 @@ func TestTenantsApart(t *testing.T) {
 		if b.kind != owned && b.kind != follows {
 			for _, tenant := range []int64{1, other} {
 				me := AsTenants(t.Context(), tenant)
-				want := map[string]int{"tenants": 1, "users": 0, "vulns": 0}
-				if n, ok := count(me, "SELECT count(*) FROM "+name), want[name]; name == "tenants" || name == "users" || name == "vulns" {
+				want := map[string]int{"tenants": 1, "users": 0, "vulns": 0, "tenant_settings": 0, "cluster_tenants": 0}
+				n := count(me, "SELECT count(*) FROM "+name)
+				if ok, listed := want[name]; listed {
 					if n != ok {
 						t.Errorf("%s: tenant %d sees %d rows, not %d", name, tenant, n, ok)
 					}
@@ -520,6 +525,9 @@ var inTransactions = map[string]string{
 	"scans.go SaveScan":           "agents only",
 	"users.go userID":             "own account, or a server admin",
 	"store.go migrateOnce":        "before anybody can log in",
+	"tenants.go DeleteTenant":     "the server only (serverOnly)",
+	"tenants.go MoveAgent":        "the server only (serverOnly)",
+	"tenants.go moveVulnsTx":      "the server only (serverOnly)",
 	"users.go otherAdminsTx":      "a server admin",
 	"users.go CompleteSetupLink":  "nobody is logged in",
 	"vulns.go SaveHostVulns":      "the server only",
@@ -763,7 +771,7 @@ func TestSetRole(t *testing.T) {
 	}
 	for _, x := range []Role{
 		{}, {Name: "owner", Tenant: 1}, {Name: RoleAdmin, Tenant: 1}, {Name: RoleAdmin, Console: true},
-		{Name: RoleManager}, {Name: RoleTechnician}, {Name: RoleViewer}, {Name: RoleViewer, Tenant: 1, Scripts: true}, {Name: RoleViewer, Tenant: 1, Console: true},
+		{Name: RoleViewer, Scripts: true}, {Name: RoleViewer, Tenant: 1, Scripts: true}, {Name: RoleViewer, Tenant: 1, Console: true},
 	} {
 		if err := st.SetRole(ctx, "bea", x); !errors.Is(err, ErrRole) {
 			t.Errorf("%+v: %v", x, err)
@@ -784,6 +792,57 @@ func TestSetRole(t *testing.T) {
 	}
 	if u, err := st.GetUserRoles(ctx, "bea"); err != nil || !slices.Equal(u.Roles, []Role{want}) {
 		t.Errorf("%+v, %v", u, err)
+	}
+	// One at every tenant counts where there is no other, also at a tenant
+	// that is added later.
+	all, there := Role{Name: RoleViewer}, Role{Name: RoleManager, Tenant: 1, Scripts: true}
+	for _, x := range []Role{all, there} {
+		if err := st.SetRole(ctx, "bea", x); err != nil {
+			t.Fatal(err)
+		}
+	}
+	acme, err := st.AddTenant(ctx, "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	roles := func() []Role {
+		t.Helper()
+		u, err := st.GetUserRoles(ctx, "bea")
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, ss, err := st.CreateSession(ctx, u.ID, "", time.Hour, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.DeleteSession(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		return ss.Roles
+	}
+	if got := roles(); !slices.Equal(got, []Role{there, {Name: RoleViewer, Tenant: acme}}) {
+		t.Errorf("in a session: %+v", got)
+	}
+	if err := st.DropRole(ctx, "bea", 1); err != nil {
+		t.Fatal(err)
+	}
+	if got := roles(); !slices.Equal(got, []Role{{Name: RoleViewer, Tenant: 1}, {Name: RoleViewer, Tenant: acme}}) {
+		t.Errorf("without the one at a tenant: %+v", got)
+	}
+	if err := st.DropRole(ctx, "bea", 1); !errors.Is(err, ErrNotFound) {
+		t.Errorf("dropping none: %v", err)
+	}
+	if err := st.DropRole(ctx, "ann", 0); !errors.Is(err, ErrLastAdmin) {
+		t.Errorf("dropping the last admin: %v", err)
+	}
+	// A server admin has no other role.
+	for _, x := range []Role{{Name: RoleAdmin}, want} {
+		if err := st.SetRole(ctx, "bea", x); err != nil {
+			t.Fatal(err)
+		}
+		if got := roles(); !slices.Equal(got, []Role{x}) {
+			t.Errorf("%+v: %+v", x, got)
+		}
 	}
 	// Ann is the last server admin now, though there is another user.
 	if err := st.SetRole(ctx, "ann", want); !errors.Is(err, ErrLastAdmin) {

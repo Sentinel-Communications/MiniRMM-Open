@@ -1,6 +1,6 @@
 {{define "title"}}Proxmox settings · MiniRMM{{end}}
 {{define "content"}}
-<h1>Proxmox settings</h1>
+<h1>Proxmox settings{{with .Tenant}}: {{.}}{{end}}</h1>
 <p class="intro">MiniRMM finds out which guest each host is, and takes snapshots before patching. It does that for every cluster and standalone machine, through the MiniRMM agents on the nodes or with an API token. <a href="/proxmox">Guest mapping</a></p>
 {{if .Clusters}}{{template "clusterrows" .}}{{end}}
 <section class="card">
@@ -9,7 +9,7 @@
 </section>
 <section class="card">
   <h2>Add a cluster with an API token</h2>
-  <form method="post" action="/settings/proxmox">
+  <form method="post" action="/settings/proxmox">{{template "keep" $}}
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <label>Name in MiniRMM (empty: what Proxmox calls it) <input name="label" value="{{.C.Label}}" maxlength="64"></label>
     {{template "tokenfields" .}}

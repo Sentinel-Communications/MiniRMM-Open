@@ -439,6 +439,7 @@ Under **Settings › Users**, a server admin adds people and chooses what each m
 
 - **Consoles and scripts are full control of every host.** Tick them only for people you would give the root password.
 - **To change a role,** open the user. It takes your authenticator code, raises an alert, and counts at once: a console that is open ends within seconds.
+- With several [tenants](#tenants), a role counts at one of them, or at every one. Somebody can have several: technician at every tenant, say, and manager at one. Where both apply, the one for the single tenant counts.
 - You can't change your own role, and one server admin always stays.
 - Pages show only what your role may use.
 - Accounts from before 0.23.0 are server admins.
@@ -451,6 +452,32 @@ Under **Settings › Users**, a server admin adds people and chooses what each m
 - Locked out with no recovery codes: on the server, `sudo -u minirmm minirmm-server admin reset NAME` prints a new password, removes TOTP and ends the user's sessions. The role stays. `minirmm-server admin add-user NAME` makes a server admin.
 - Thirty wrong passwords in an hour lock the user name, but not for addresses that user logged in from before: guessing can't lock you out where you usually work.
 - Five wrong authenticator codes in a minute, or twenty in an hour, lock that step for the user; the server logs a warning, since it means someone has the password. Wrong codes entered while logged in are counted for that session only: logging out and in again helps.
+
+## Tenants
+
+One server can look after the machines of several customers or companies and keep them apart. Each is a **tenant** with its own hosts, devices, groups, policies, approvals, scripts, maintenance times, Proxmox clusters, alerts and reports. With one tenant, nothing about this shows.
+
+**So far, tenants are for your own staff.** Don't give logins to customers yet: the dashboard is still one address for all, and a manager can have the server check addresses inside your network.
+
+**To begin:** under **Settings › Tenants**, a server admin adds the second one, with an authenticator code. Everything there is now stays with the first tenant, "Default", which you can rename. Then:
+
+- **Enroll hosts:** the page asks for which tenant. The enrollment token decides where a host belongs, so use each tenant's own command.
+- **Move a host** that is enrolled already: on its page, under **Agent and network**. Its jobs, inventory, alerts, console recordings and audit entries go along. It starts in the new tenant's default group, without approvals. It can't move during a run, or while it has an open job, console or release upgrade. Proxmox nodes stay with their cluster.
+- **Give people their roles** under **Settings › Users**, at one tenant or at every one ([Users and roles](#users-and-roles)). Somebody who has a role at one tenant sees nothing of the others.
+
+**On the pages:** who may see several tenants gets a choice at the top of every list, all or one. With all, each entry says whose it is. A page about one host, group or device shows and offers only what belongs to the same tenant. Anything new asks for whom it is. A script or a maintenance time for selected hosts works within one tenant.
+
+**Alerts:** a tenant's alerts go by the server's settings, and the messages begin with its name: "[Acme] Patch failed on web1". Or give it **its own settings** under **Settings › Alerts**: channels, rules, quiet hours and weekly report. They start without channels and rules, and the server's no longer count for its alerts, so nothing is sent twice. Alerts about MiniRMM itself, such as its backup or changed users, always go by the server's. The weekly report is one per tenant.
+
+**Your Proxmox cluster with a customer's VMs on it:** the cluster belongs to one tenant, usually yours. On its settings page, under **Hosts of other tenants**, you open it to others:
+
+- MiniRMM doesn't match such a host by itself, because a host could claim to be somebody else's VM. Its page says which guest it looks like, and a server admin confirms that.
+- **With snapshots:** the host's policies may then take snapshots on the cluster before patching. Its backups there (the vzdump fallback) are not possible.
+- When a node is down, its guests' alerts wait, across tenants too. The tenant's own people see "its Proxmox node", not its name.
+
+**Deleting a tenant** deletes everything it has, console recordings included. It must have no enrolled hosts left. The audit log keeps its entries for server admins.
+
+**The same for all tenants:** vulnerability data, agent updates, limits for host health, and whether consoles and scripts are on.
 
 ## Proxmox snapshots
 
@@ -560,6 +587,8 @@ A host can be moved to the next release of its distribution from the dashboard: 
 
 Changing alert settings, channels or rules needs an authenticator code. The channels that got the alert "Admin account, tunnel, transport or alert settings changed" before the change are told of it, even one that is being deleted.
 
+With several [tenants](#tenants), each can have settings of its own. What follows holds for those too.
+
 Set up under **Settings › Alerts** (`/settings/alerts`), then press **Send test to ntfy** and **Send test email**.
 
 - **ntfy:** server URL (default `https://ntfy.sh`), topic and an optional access token for a self-hosted server. On the public ntfy.sh anyone who knows the topic can read it, so use a long random topic or your own server. Messages carry an **Open** button that links to the host, job or run.
@@ -595,6 +624,7 @@ When a switch goes down, you want one alert for the switch, not one for each hos
 - Once the switch is back, the rest has 10 minutes to come back too. What is still missing then is reported.
 - What still answered several minutes after the switch went silent doesn't depend on it, and gets its own alert. So a dead management port hides nothing.
 - An alert only waits if everyone who would get it also gets the one about the switch.
+- With several tenants, "everything" is everything of the same tenant.
 - Only one device can have everything behind it: your router, for example.
 
 ## Monitoring devices (ping and SNMP)

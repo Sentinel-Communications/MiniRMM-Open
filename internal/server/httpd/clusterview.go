@@ -324,7 +324,18 @@ func (s *Server) sortNodes(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return s.st.SortNodes(ctx, sortInto(entries, nf, guests))
+	// Every tenant's by themselves: what a node reports decides nothing about
+	// another tenant's clusters.
+	var sorted []store.Sorted
+	seen := map[int64]bool{}
+	for _, n := range nf {
+		if t := n.Tenant; !seen[t] {
+			seen[t] = true
+			sorted = append(sorted, sortInto(slices.DeleteFunc(slices.Clone(entries), func(e *store.Cluster) bool { return e.Tenant != t }),
+				slices.DeleteFunc(slices.Clone(nf), func(n *store.NodeFacts) bool { return n.Tenant != t }), guests)...)
+		}
+	}
+	return s.st.SortNodes(ctx, sorted)
 }
 
 // saveNodeFacts stores what a node agent reports. If that tells something

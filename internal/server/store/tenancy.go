@@ -128,12 +128,6 @@ func (s *Store) mine(ctx context.Context, table string, id any) error {
 	return err
 }
 
-// OnlyTenant is the tenant if there is only one, else 0.
-func (s *Store) OnlyTenant(ctx context.Context) int64 {
-	id, _ := s.newFor(ctx)
-	return id
-}
-
 func (s *Store) tenantIDs(ctx context.Context) ([]int64, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id FROM tenants ORDER BY id`)
 	if err != nil {
@@ -219,11 +213,13 @@ var tables = map[string]belongs{
 	// Which CVEs there are says something about the hosts that have them.
 	"vulns": {kind: shared, seen: "cve IN (SELECT cve FROM main.vuln_counts WHERE tenant_id IN (%s))"},
 
-	"recovery_codes": {kind: hidden},
-	"roles":          {kind: hidden},
-	"sessions":       {kind: hidden},
-	"setup_links":    {kind: hidden},
-	"users":          {kind: hidden},
+	"cluster_tenants": {kind: hidden},
+	"recovery_codes":  {kind: hidden},
+	"roles":           {kind: hidden},
+	"sessions":        {kind: hidden},
+	"setup_links":     {kind: hidden},
+	"tenant_settings": {kind: hidden}, // secrets of alert channels
+	"users":           {kind: hidden},
 }
 
 // inserted are the tables that are read in the order things were added,

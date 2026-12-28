@@ -1,14 +1,14 @@
 {{define "title"}}{{if .New}}New script{{else}}{{.S.Name}}{{end}} · MiniRMM{{end}}
 {{define "content"}}
 <div class="pagehead">
-  <div><h1>{{if .New}}New script{{else}}{{.S.Name}}{{end}}</h1>
+  <div><h1>{{if .New}}New script{{with .Tenant}} for {{.}}{{end}}{{else}}{{.S.Name}}{{end}}</h1>
   {{if not .New}}<span class="sub">{{if eq .S.Lang "powershell"}}PowerShell{{else}}shell{{end}} · changed {{date .S.UpdatedAt}} by {{.S.UpdatedBy}}</span>{{end}}</div>
 </div>
 <div class="cards">
 <section class="card">
   <h2>Script</h2>
   <form method="post" action="/scripts/{{if .New}}new{{else}}{{.S.ID}}{{end}}">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">{{template "keep" .}}
     <label>Name <input name="name" value="{{.S.Name}}" maxlength="100" required></label>
     <label>Description <input name="description" value="{{.S.Description}}" maxlength="500"></label>
     <label>Language <select name="lang">{{range .Langs}}<option value="{{.ID}}" {{if eq .ID $.S.Lang}}selected{{end}}>{{.Name}}</option>{{end}}</select></label>

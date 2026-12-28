@@ -181,9 +181,8 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 		}
 		d.Rows = append(d.Rows, row)
 	}
-	if c, err := s.alertSettings(ctx); err == nil && len(list) > 0 {
-		t, _ := alertTypeOf(alertDeviceDown)
-		d.NoRule = len(c.targets(alertDeviceDown, "", 0, t.Priority)) == 0
+	if len(list) > 0 {
+		d.NoRule = s.noRule(r, alertDeviceDown)
 	}
 	s.ui.Render(w, http.StatusOK, "devices", "", d)
 }

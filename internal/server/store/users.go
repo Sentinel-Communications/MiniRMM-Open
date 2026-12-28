@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -71,14 +72,39 @@ func otherAdminsTx(ctx context.Context, tx *dbTx, userID int64) (n int, err erro
 	return n, err
 }
 
-// SetRole gives a user this role instead of the ones they have. It counts
-// from their next request. The last server admin stays one. The unused setup
-// links of somebody who isn't an admin any more end: they could have made one
-// for themselves.
+// SetRole gives a user this role at its tenant, or at all of them, instead
+// of the one they have there; one at a tenant counts more than one at all. A
+// server admin has that role and no other. It counts from their next
+// request. The last server admin stays one.
 func (s *Store) SetRole(ctx context.Context, username string, r Role) error {
 	if err := r.check(); err != nil {
 		return err
 	}
+	return s.changeRole(ctx, username, func(tx *dbTx, id int64) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM roles WHERE user_id = ?1 AND (?2 = 'admin' OR role = 'admin' OR coalesce(tenant_id, 0) = ?3)`, id, r.Name, r.Tenant); err != nil {
+			return err
+		}
+		return addRoleTx(ctx, tx, id, r)
+	}, r.Name == RoleAdmin)
+}
+
+// DropRole takes the role that a user has at a tenant, or at all (0).
+func (s *Store) DropRole(ctx context.Context, username string, tenant int64) error {
+	return s.changeRole(ctx, username, func(tx *dbTx, id int64) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM roles WHERE user_id = ? AND coalesce(tenant_id, 0) = ?`, id, tenant)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		return nil
+	}, false)
+}
+
+// changeRole changes a user's roles. The unused setup links of somebody who
+// is no server admin afterwards end: they could have made one for themselves.
+func (s *Store) changeRole(ctx context.Context, username string, change func(tx *dbTx, id int64) error, admin bool) error {
 	tx, err := s.db.BeginTx(ctx)
 	if err != nil {
 		return err
@@ -88,7 +114,7 @@ func (s *Store) SetRole(ctx context.Context, username string, r Role) error {
 	if err != nil {
 		return err
 	}
-	if r.Name != RoleAdmin {
+	if !admin {
 		if n, err := otherAdminsTx(ctx, tx, id); err != nil {
 			return err
 		} else if n == 0 {
@@ -98,13 +124,33 @@ func (s *Store) SetRole(ctx context.Context, username string, r Role) error {
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM roles WHERE user_id = ?`, id); err != nil {
-		return err
-	}
-	if err := addRoleTx(ctx, tx, id, r); err != nil {
+	if err := change(tx, id); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// everywhere puts a role at all tenants into one per tenant, except where
+// the user has another one. A server admin's stays: it is more than that.
+func (s *Store) everywhere(ctx context.Context, have []Role) ([]Role, error) {
+	i := slices.IndexFunc(have, func(r Role) bool { return r.Tenant == 0 && r.Name != RoleAdmin })
+	if i < 0 {
+		return have, nil
+	}
+	ids, err := s.tenantIDs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	all := have[i]
+	out := slices.Delete(slices.Clone(have), i, i+1)
+	for _, id := range ids {
+		if !slices.ContainsFunc(out, func(r Role) bool { return r.Tenant == id }) {
+			r := all
+			r.Tenant = id
+			out = append(out, r)
+		}
+	}
+	return out, nil
 }
 
 // UserLike returns the user whose name differs from username at most in
@@ -399,12 +445,12 @@ type Session struct {
 	MFAOK       bool
 	TOTPEnabled bool
 	ExpiresAt   time.Time
-	Roles       []Role
+	Roles       []Role // one at all tenants is one at each here, except a server admin's
 }
 
 // Role is what a user may do for a tenant.
 type Role struct {
-	Tenant  int64 // 0: every tenant, those added later too; server admins only
+	Tenant  int64 // 0: every tenant, those added later too
 	Name    string
 	Console bool // may open consoles: root on the hosts
 	Scripts bool // may write and run scripts: root on the hosts
@@ -431,11 +477,9 @@ func (r Role) check() error {
 			return nil
 		}
 	case RoleManager, RoleTechnician:
-		if r.Tenant != 0 {
-			return nil
-		}
+		return nil
 	case RoleViewer: // only looks
-		if r.Tenant != 0 && !r.Console && !r.Scripts {
+		if !r.Console && !r.Scripts {
 			return nil
 		}
 	}
@@ -484,8 +528,8 @@ func (s *Store) GetSession(ctx context.Context, id string) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	sess.Roles = byUser[sess.UserID]
-	return &sess, nil
+	sess.Roles, err = s.everywhere(ctx, byUser[sess.UserID])
+	return &sess, err
 }
 
 // DeleteSession ends a session.

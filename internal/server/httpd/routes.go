@@ -3,6 +3,7 @@ package httpd
 import (
 	"context"
 	"net/http"
+	"slices"
 
 	"github.com/sentinel-communications/minirmm-open/internal/server/store"
 )
@@ -67,6 +68,14 @@ func (s *Server) adminRoutes() []adminRoute {
 		{"GET /settings/alerts", rightServer, s.handleAlertSettings},
 		{"POST /settings/alerts", rightServer, s.handleSaveAlertSettings},
 		{"POST /settings/alerts/test", rightServer, s.handleTestChannel},
+		{"GET /settings/tenants", rightServer, s.handleTenants},
+		{"POST /settings/tenants", rightServer, s.handleAddTenant},
+		{"GET /settings/tenants/{tid}", rightServer, s.handleTenant},
+		{"POST /settings/tenants/{tid}", rightServer, s.handleRenameTenant},
+		{"POST /settings/tenants/{tid}/delete", rightServer, s.handleDeleteTenant},
+		{"POST /hosts/{id}/tenant", rightServer, s.handleHostTenant},
+		{"POST /cluster/{id}/tenants", rightServer, s.handleOpenCluster},
+		{"POST /settings/alerts/own", rightServer, s.handleOwnAlertSettings},
 		{"GET /settings/alerts/channels/new", rightServer, s.handleNewChannel},
 		{"POST /settings/alerts/channels", rightServer, s.handleSaveChannel},
 		{"GET /settings/alerts/channels/{id}", rightServer, s.handleChannel},
@@ -235,25 +244,45 @@ func (s *Server) require(want right, h http.HandlerFunc) http.Handler {
 	})
 }
 
-// limit limits a request to the tenants at which the login has a right. If
-// there are none, it says so and returns nil. For a form with buttons that
-// need different rights, a handler uses it once more.
+// limit limits a request to the tenants at which the login has a right, and
+// to the one that it is about (tenants.go). If there are none, or something
+// new doesn't say for whom it is, it answers and returns nil. For a form
+// with buttons that need different rights, a handler uses it once more.
 func (s *Server) limit(w http.ResponseWriter, r *http.Request, want right) *http.Request {
+	si := sessionFrom(r)
+	si.right, si.tenants, si.one = want, nil, 0
 	if want == rightOwn {
+		r = withSession(r, si)
 		return r.WithContext(store.AsServer(r.Context()))
 	}
-	all, ids := reach(sessionFrom(r).Roles, want)
+	all, ids := reach(si.Roles, want)
 	if all && s.asTenant != 0 && want != rightServer {
 		all, ids = false, []int64{s.asTenant}
 	}
+	if !all && len(ids) == 0 {
+		s.forbidden(w, r)
+		return nil
+	}
+	list, err := s.st.ListTenants(store.AsServer(r.Context()))
+	if err != nil {
+		s.pageError(w, r, err)
+		return nil
+	}
+	si.tenants = slices.DeleteFunc(list, func(t store.Tenant) bool { return !all && !slices.Contains(ids, t.ID) })
+	if want != rightServer {
+		var answered bool
+		if si.one, answered = s.about(w, r, &si); answered {
+			return nil
+		}
+	}
+	r = withSession(r, si)
 	switch {
+	case si.one != 0:
+		return r.WithContext(store.AsTenants(r.Context(), si.one))
 	case all:
 		return r.WithContext(store.AsServer(r.Context()))
-	case len(ids) > 0:
-		return r.WithContext(store.AsTenants(r.Context(), ids...))
 	}
-	s.forbidden(w, r)
-	return nil
+	return r.WithContext(store.AsTenants(r.Context(), ids...))
 }
 
 // reach is where these roles give a right: at every tenant, or at some.

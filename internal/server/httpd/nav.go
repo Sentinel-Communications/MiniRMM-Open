@@ -7,6 +7,7 @@ import "strings"
 type navItem struct {
 	Label, Href string
 	On          bool
+	List        bool     // the choice of a tenant goes along (tenants.go)
 	alt         []string // other paths that are this tab's page
 	prefixes    []string // pages inside the tab (detail pages)
 }
@@ -37,6 +38,7 @@ func sections() []navSection {
 			t("Proxmox", "/settings/proxmox"),
 			{Label: "Tunnel", Href: "/settings"},
 			t("Users", "/users"),
+			t("Tenants", "/settings/tenants"),
 			t("Audit", "/audit"),
 		}},
 	}

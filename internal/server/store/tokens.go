@@ -28,6 +28,7 @@ type EnrollToken struct {
 	CreatedAt  time.Time
 	LastUsedAt time.Time
 	UseCount   int64
+	Tenant     int64
 }
 
 // Active reports whether the token can still be used.
@@ -76,13 +77,13 @@ func (s *Store) getEnrollToken(ctx context.Context, id int64) (*EnrollToken, err
 	return scanEnrollToken(rows)
 }
 
-const enrollTokenSelect = `SELECT id, label, group_id, uses_left, expires_at, created_by, created_at, last_used_at, use_count FROM enroll_tokens`
+const enrollTokenSelect = `SELECT id, label, group_id, uses_left, expires_at, created_by, created_at, last_used_at, use_count, tenant_id FROM enroll_tokens`
 
 func scanEnrollToken(rows *sql.Rows) (*EnrollToken, error) {
 	var t EnrollToken
 	var exp, created int64
 	var used sql.NullInt64
-	if err := rows.Scan(&t.ID, &t.Label, &t.GroupID, &t.UsesLeft, &exp, &t.CreatedBy, &created, &used, &t.UseCount); err != nil {
+	if err := rows.Scan(&t.ID, &t.Label, &t.GroupID, &t.UsesLeft, &exp, &t.CreatedBy, &created, &used, &t.UseCount, &t.Tenant); err != nil {
 		return nil, err
 	}
 	t.ExpiresAt = time.Unix(exp, 0)

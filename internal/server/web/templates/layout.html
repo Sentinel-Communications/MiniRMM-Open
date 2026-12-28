@@ -14,7 +14,7 @@
   <button type="button" class="menu" aria-expanded="false" aria-controls="menubar">Menu</button>
   <div class="menubar" id="menubar">
   <nav>
-    {{range .Menu}}<a href="{{.Href}}" {{if .On}}class="on" aria-current="true"{{end}}>{{.Label}}</a>
+    {{range .Menu}}<a href="{{.Href}}" {{if .List}}data-list{{end}} {{if .On}}class="on" aria-current="true"{{end}}>{{.Label}}</a>
     {{end}}
   </nav>
   <form method="post" action="/logout" class="logout">
@@ -26,8 +26,9 @@
 </header>
 {{end}}
 <main>
-{{if .Tabs}}<nav class="tabs section" aria-label="Section">{{range .Tabs}}<a href="{{.Href}}" {{if .On}}aria-current="page"{{end}}>{{.Label}}</a>{{end}}</nav>
-{{else if .Back}}<p class="back"><a href="{{.Back.Href}}">← {{.Back.Label}}</a></p>
+{{if .Choice}}<form method="get" class="tenants" data-tenant="{{.TenantID}}"><label>Tenant <select name="tenant" data-autosubmit>{{range .Choice}}<option value="{{.Value}}" {{if .On}}selected{{end}}>{{.Name}}</option>{{end}}</select></label> <button type="submit" class="small ghost noscript">Show</button></form>
+{{end}}{{if .Tabs}}<nav class="tabs section" aria-label="Section">{{range .Tabs}}<a href="{{.Href}}" {{if .List}}data-list{{end}} {{if .On}}aria-current="page"{{end}}>{{.Label}}</a>{{end}}</nav>
+{{else if .Back}}<p class="back"><a href="{{.Back.Href}}" {{if .Back.List}}data-list{{end}}>← {{.Back.Label}}</a>{{if .Tenant}} <span class="tag">{{.Tenant}}</span>{{end}}</p>
 {{end}}
 {{if .Flash}}<p class="flash">{{.Flash}}</p>{{end}}
 {{if .Error}}<p class="flash error">{{.Error}}</p>{{end}}
@@ -39,6 +40,12 @@
 
 {{define "pager"}}{{if or .Prev .Next}}<nav class="pager" aria-label="Pages">{{if .Prev}}<a class="button small ghost" href="{{.Prev}}">← Previous</a>{{end}}<span class="muted small">{{.From}} to {{.To}} of {{.Total}}</span>{{if .Next}}<a class="button small ghost" href="{{.Next}}">Next →</a>{{end}}</nav>{{end}}{{end}}
 
+{{/* With several tenants: the choice in the forms of a list, and whose alert
+     settings a form is about. */}}
+{{define "keep"}}{{if .TenantID}}<input type="hidden" name="tenant" value="{{.TenantID}}">{{end}}{{end}}
+{{define "whose"}}{{if .}} <span class="tag">{{.}}</span>{{end}}{{end}}
+{{define "ofowner"}}{{if .Of.Owner}}<input type="hidden" name="tenant" value="{{.Of.Owner}}">{{end}}{{end}}
+
 {{define "jobstatus"}}<span class="tag js-{{.}}">{{.}}</span>{{end}}
 
 {{define "jobrows"}}
@@ -49,7 +56,7 @@
 {{range .Jobs}}
 <tr>
   <td>{{date .CreatedAt}}</td>
-  {{if $.Host}}<td><a href="/hosts/{{.AgentID}}">{{if .Hostname}}{{.Hostname}}{{else}}{{.AgentID}}{{end}}</a></td>{{end}}
+  {{if $.Host}}<td><a href="/hosts/{{.AgentID}}">{{if .Hostname}}{{.Hostname}}{{else}}{{.AgentID}}{{end}}</a>{{template "whose" ($.P.Whose .Tenant)}}</td>{{end}}
   <td>{{.What}}</td>
   <td>{{if .ByLink}}<a href="{{.ByLink}}">{{.By}}</a>{{else}}{{.By}}{{end}}</td>
   <td>{{template "jobstatus" .Status}}{{if .ClosedByServer}} <span class="muted" title="closed by the server; a late result from the agent replaces it">*</span>{{end}}</td>
@@ -68,8 +75,8 @@
 <table class="small">
 <thead><tr><th>Started</th><th>Group</th><th>Trigger</th><th>State</th><th>Summary</th><th></th></tr></thead>
 <tbody>
-{{range .}}
-<tr><td>{{date .StartedAt}}</td><td>{{.Title}}</td><td>{{.Trigger}}</td><td><span class="tag run-{{.State}}">{{.State}}</span></td><td>{{.Summary}}</td><td><a href="/runs/{{.ID}}">details</a></td></tr>
+{{range .Runs}}
+<tr><td>{{date .StartedAt}}</td><td>{{.Title}}{{template "whose" ($.P.Whose .Tenant)}}</td><td>{{.Trigger}}</td><td><span class="tag run-{{.State}}">{{.State}}</span></td><td>{{.Summary}}</td><td><a href="/runs/{{.ID}}">details</a></td></tr>
 {{end}}
 </tbody>
 </table>
@@ -84,7 +91,7 @@
 <tbody>
 {{range .Clusters}}
 <tr>
-  <td><a href="/cluster/{{.C.ID}}">{{.C.Title}}</a>{{if and .C.Label .C.Name (ne .C.Label .C.Name)}} <span class="muted">{{.C.Name}}</span>{{end}}</td>
+  <td><a href="/cluster/{{.C.ID}}">{{.C.Title}}</a>{{if and .C.Label .C.Name (ne .C.Label .C.Name)}} <span class="muted">{{.C.Name}}</span>{{end}}{{template "whose" ($.Whose .C.Tenant)}}</td>
   <td>{{.C.Kind}}</td>
   <td>{{.Nodes}}{{if lt .Agents .Nodes}} <span class="muted">({{if .Agents}}{{.Agents}} with an agent{{else}}no agents{{end}})</span>{{end}}</td>
   <td>{{.Versions}}</td>
@@ -110,7 +117,7 @@
     <tbody>
     {{range .Waiting}}
     <tr>
-      <td><a href="/hosts/{{.ID}}">{{.Hostname}}</a></td>
+      <td><a href="/hosts/{{.ID}}">{{.Hostname}}</a>{{template "whose" ($.Whose .Tenant)}}</td>
       <td>{{.Node}}</td>
       <td class="mono">{{.LastIP}}</td>
       <td>{{date .EnrolledAt}}</td>
@@ -192,11 +199,16 @@
 {{/* The choice of a role (httpd.roleForm). */}}
 {{define "rolefields"}}
 <fieldset class="roles"><legend>Role</legend>
-  {{range .Kinds}}<label class="check"><input type="radio" name="role" value="{{.ID}}" {{if eq .ID $.Now.Name}}checked{{end}} required> <span>{{.Name}} <span class="muted small">{{.About}}</span></span></label>
+  {{range .Kinds}}<label class="check"><input type="radio" name="role" value="{{.ID}}" {{if eq .ID $.Now.Name}}checked{{end}} required> <span><strong>{{.Name}}</strong> <span class="muted small">{{.About}}</span></span></label>
   {{end}}
+  {{if .Tenants}}<label>At which tenant (a server admin has them all) <select name="tenant">
+    <option value="">choose…</option>
+    {{range .Tenants}}<option value="{{.ID}}" {{if and $.Now.Name (eq .ID $.Now.Tenant)}}selected{{end}}>{{.Name}}</option>{{end}}
+    <option value="0" {{if and $.Now.Name (eq $.Now.Tenant 0)}}selected{{end}}>every tenant, and those added later</option>
+  </select></label>{{end}}
   <p class="muted small">A manager or technician can also get these. Both give full control of every host, so tick them only for people you would give the root password.</p>
-  <label class="check"><input type="checkbox" name="console" value="1" {{if .Now.Console}}checked{{end}}> <span>Remote consoles <span class="muted small">and their recordings</span></span></label>
-  <label class="check"><input type="checkbox" name="scripts" value="1" {{if .Now.Scripts}}checked{{end}}> <span>Scripts <span class="muted small">write and run them, and see what they print</span></span></label>
+  <label class="check"><input type="checkbox" name="console" value="1" {{if .Now.Console}}checked{{end}}> <span><strong>Remote consoles</strong> <span class="muted small">and their recordings</span></span></label>
+  <label class="check"><input type="checkbox" name="scripts" value="1" {{if .Now.Scripts}}checked{{end}}> <span><strong>Scripts</strong> <span class="muted small">write and run them, and see what they print</span></span></label>
 </fieldset>
 {{end}}
 
@@ -217,7 +229,7 @@
 {{define "vulnstate"}}{{if eq .State "fix"}}update the host{{else if eq .State "restart"}}restart the host: the fixed kernel is installed{{else if eq .State "pro"}}the fix needs Ubuntu Pro{{else}}<span class="muted">no fix yet</span>{{end}}{{end}}
 {{define "containergroups"}}{{range .Groups}}
 <section class="card">
-  <div class="head"><h2>{{if .Project}}{{.Project}}{{else}}Not in a Compose project{{end}} {{if $.ShowHost}}<span class="muted small">on <a href="/hosts/{{.AgentID}}?tab=containers">{{.Hostname}}</a></span>{{end}}</h2>
+  <div class="head"><h2>{{if .Project}}{{.Project}}{{else}}Not in a Compose project{{end}} {{if $.ShowHost}}<span class="muted small">on <a href="/hosts/{{.AgentID}}?tab=containers">{{.Hostname}}</a></span>{{template "whose" ($.P.Whose .Tenant)}}{{end}}</h2>
   {{if .Project}}{{if and .CanUpdate $.Update}}<form method="post" action="/hosts/{{.AgentID}}/containers" class="inline nowrap" data-confirm="Update {{.Project}} on {{.Hostname}}? It pulls new images and restarts the containers that change. Changes made to its Compose files since its last start are applied too.">
     <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="project" value="{{.Project}}">
     <input name="code" class="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" size="6" pattern="[0-9]{6}" placeholder="code" aria-label="Authenticator code" title="Your authenticator code" required>

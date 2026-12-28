@@ -27,6 +27,7 @@ type Group struct {
 	Name    string
 	Builtin string // "default", "pve-nodes" or ""
 	Hosts   int    // enrolled, not revoked
+	Tenant  int64
 }
 
 // ErrExists is returned when a name is taken.
@@ -38,7 +39,7 @@ var ErrBuiltin = errors.New("store: built-in group")
 // ListGroups lists groups with their host counts, built-in first.
 func (s *Store) ListGroups(ctx context.Context) ([]Group, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT g.id, g.name, coalesce(g.builtin, ''),
-		(SELECT count(*) FROM agents a WHERE a.group_id = g.id AND a.revoked_at IS NULL)
+		(SELECT count(*) FROM agents a WHERE a.group_id = g.id AND a.revoked_at IS NULL), g.tenant_id
 		FROM groups g ORDER BY g.builtin IS NULL, g.id`)
 	if err != nil {
 		return nil, err
@@ -47,7 +48,7 @@ func (s *Store) ListGroups(ctx context.Context) ([]Group, error) {
 	var out []Group
 	for rows.Next() {
 		var g Group
-		if err := rows.Scan(&g.ID, &g.Name, &g.Builtin, &g.Hosts); err != nil {
+		if err := rows.Scan(&g.ID, &g.Name, &g.Builtin, &g.Hosts, &g.Tenant); err != nil {
 			return nil, err
 		}
 		out = append(out, g)
@@ -59,8 +60,8 @@ func (s *Store) ListGroups(ctx context.Context) ([]Group, error) {
 func (s *Store) GetGroup(ctx context.Context, id int64) (*Group, error) {
 	var g Group
 	err := s.db.QueryRowContext(ctx, `SELECT g.id, g.name, coalesce(g.builtin, ''),
-		(SELECT count(*) FROM agents a WHERE a.group_id = g.id AND a.revoked_at IS NULL)
-		FROM groups g WHERE g.id = ?`, id).Scan(&g.ID, &g.Name, &g.Builtin, &g.Hosts)
+		(SELECT count(*) FROM agents a WHERE a.group_id = g.id AND a.revoked_at IS NULL), g.tenant_id
+		FROM groups g WHERE g.id = ?`, id).Scan(&g.ID, &g.Name, &g.Builtin, &g.Hosts, &g.Tenant)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -577,6 +578,7 @@ type Run struct {
 	Summary   string
 	StoppedBy string         // the admin who pressed Stop, else ""
 	About     string         // of a node update: the cluster, if there are several
+	Tenant    int64          // 0: an agent rollout
 	Counts    map[string]int // host states, filled by ListRuns and GetRun
 }
 
@@ -688,14 +690,14 @@ func (s *Store) CreateRun(ctx context.Context, r *Run, hosts []RunHost) error {
 	return tx.Commit()
 }
 
-const runColumns = `id, kind, coalesce(group_id, 0), group_name, policy, state, trigger, created_by, started_at, window_end, ended_at, summary, stopped_by, about`
+const runColumns = `id, kind, coalesce(group_id, 0), group_name, policy, state, trigger, created_by, started_at, window_end, ended_at, summary, stopped_by, about, coalesce(tenant_id, 0)`
 
 func scanRun(sc interface{ Scan(...any) error }) (*Run, error) {
 	var r Run
 	var pol string
 	var started, wend int64
 	var ended sql.NullInt64
-	if err := sc.Scan(&r.ID, &r.Kind, &r.GroupID, &r.GroupName, &pol, &r.State, &r.Trigger, &r.CreatedBy, &started, &wend, &ended, &r.Summary, &r.StoppedBy, &r.About); err != nil {
+	if err := sc.Scan(&r.ID, &r.Kind, &r.GroupID, &r.GroupName, &pol, &r.State, &r.Trigger, &r.CreatedBy, &started, &wend, &ended, &r.Summary, &r.StoppedBy, &r.About, &r.Tenant); err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal([]byte(pol), &r.Policy)

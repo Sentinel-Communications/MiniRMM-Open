@@ -1,0 +1,10 @@
+{{define "title"}}Which tenant? · MiniRMM{{end}}
+{{define "content"}}
+<h1>For which tenant?</h1>
+{{if .Here}}<p>What you add here belongs to one tenant. The others don't see it.</p>
+<ul class="plain">
+  {{range .List}}<li><a class="button ghost" href="{{$.Here}}?tenant={{.ID}}">{{.Name}}</a></li>
+  {{end}}
+</ul>
+{{else}}<p>Go back, choose the tenant and try again.</p>{{end}}
+{{end}}

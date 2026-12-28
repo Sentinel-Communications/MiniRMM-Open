@@ -4,6 +4,7 @@ package httpd
 // and standalone machine, or what the API shows of it.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -37,13 +38,13 @@ func (s *Server) clusterFromPath(w http.ResponseWriter, r *http.Request) *cluste
 	return v
 }
 
-// nodeGroup is the group of the Proxmox nodes, with its policy.
-func (s *Server) nodeGroup(ctx context.Context) (*store.Group, store.Policy, error) {
+// nodeGroup is a tenant's group of the Proxmox nodes, with its policy.
+func (s *Server) nodeGroup(ctx context.Context, tenant int64) (*store.Group, store.Policy, error) {
 	groups, err := s.st.ListGroups(ctx)
 	if err != nil {
 		return nil, store.Policy{}, err
 	}
-	i := slices.IndexFunc(groups, func(g store.Group) bool { return g.Builtin == "pve-nodes" })
+	i := slices.IndexFunc(groups, func(g store.Group) bool { return g.Builtin == "pve-nodes" && g.Tenant == tenant })
 	if i < 0 {
 		return nil, store.Policy{}, store.ErrNotFound
 	}
@@ -148,12 +149,14 @@ func (s *Server) handleClusters(w http.ResponseWriter, r *http.Request) {
 		s.pageError(w, r, err)
 		return
 	}
-	g, _, err := s.nodeGroup(ctx)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		s.pageError(w, r, err)
-		return
-	}
 	pg := s.basePage(r, "cluster")
+	var g *store.Group
+	if si := sessionFrom(r); si.one != 0 || len(si.tenants) == 1 { // else each has its own
+		if g, _, err = s.nodeGroup(ctx, cmp.Or(si.one, si.tenants[0].ID)); err != nil && !errors.Is(err, store.ErrNotFound) {
+			s.pageError(w, r, err)
+			return
+		}
+	}
 	pg.Flash = r.URL.Query().Get("flash")
 	s.ui.Render(w, http.StatusOK, "clusters", "", struct {
 		page
@@ -210,7 +213,7 @@ func (s *Server) clusterPage(w http.ResponseWriter, r *http.Request, v *clusterV
 			byVMID[a.PVEVMID] = a
 		}
 	}
-	group, pol, err := s.nodeGroup(ctx)
+	group, pol, err := s.nodeGroup(ctx, v.C.Tenant)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.pageError(w, r, err)
 		return
@@ -335,7 +338,7 @@ func (s *Server) handleConfirmNode(w http.ResponseWriter, r *http.Request) {
 	if v.C.Alone {
 		msg = fmt.Sprintf("Node agent confirmed: %s is a standalone machine.", node)
 	}
-	if _, pol, err := s.nodeGroup(ctx); err == nil && pol.Exists && pol.Enabled && pol.Days != 0 {
+	if _, pol, err := s.nodeGroup(ctx, v.C.Tenant); err == nil && pol.Exists && pol.Enabled && pol.Days != 0 {
 		msg += map[bool]string{true: " The scheduled node updates include it; its settings turn that off.",
 			false: " The scheduled node updates leave it out, as its settings say."}[v.C.Updates]
 	}
@@ -372,7 +375,7 @@ func (s *Server) handleClusterUpdate(w http.ResponseWriter, r *http.Request) {
 	if v == nil {
 		return
 	}
-	g, p, err := s.nodeGroup(r.Context())
+	g, p, err := s.nodeGroup(r.Context(), v.C.Tenant)
 	if err != nil {
 		s.pageError(w, r, err)
 		return

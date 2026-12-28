@@ -325,10 +325,7 @@ func (s *Server) consoleSettingsPage(w http.ResponseWriter, r *http.Request, cod
 			d.Old++
 		}
 	}
-	if ac, err := s.alertSettings(r.Context()); err == nil && c.Alert {
-		t, _ := alertTypeOf(alertConsoleOpened)
-		d.NoRule = len(ac.targets(alertConsoleOpened, "", 0, t.Priority)) == 0
-	}
+	d.NoRule = c.Alert && s.noRule(r, alertConsoleOpened)
 	d.Flash, d.Error = r.URL.Query().Get("flash"), errMsg
 	s.ui.Render(w, code, "consolesettings", "", d)
 }

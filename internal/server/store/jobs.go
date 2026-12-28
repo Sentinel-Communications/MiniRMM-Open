@@ -39,6 +39,7 @@ type JobRow struct {
 	Status     string
 	Attempt    int
 	Output     string
+	Tenant     int64 // its host's
 	CreatedBy  string
 	CreatedAt  time.Time
 	SentAt     time.Time
@@ -304,7 +305,7 @@ type JobFilter struct {
 }
 
 const jobColumns = `j.id, j.agent_id, j.type, j.params, j.status, j.attempt, j.output, j.created_by, j.created_at,
-	j.sent_at, j.started_at, j.finished_at, j.progress_at, j.closed_by_server, coalesce(a.hostname, ''), coalesce(a.os_id, ''), j.rowid`
+	j.sent_at, j.started_at, j.finished_at, j.progress_at, j.closed_by_server, coalesce(a.hostname, ''), coalesce(a.os_id, ''), j.rowid, coalesce(a.tenant_id, 0)`
 
 // listColumns are the same without what no list shows: a job's output and
 // a script's text can be 200 KB each.
@@ -317,7 +318,7 @@ func scanJobRow(sc interface{ Scan(...any) error }) (*JobRow, error) {
 	var closed int
 	var sent, started, finished, progress sql.NullInt64
 	if err := sc.Scan(&j.ID, &j.AgentID, &j.Type, &params, &j.Status, &j.Attempt, &j.Output, &j.CreatedBy, &created,
-		&sent, &started, &finished, &progress, &closed, &j.Hostname, &j.OSID, &j.Seq); err != nil {
+		&sent, &started, &finished, &progress, &closed, &j.Hostname, &j.OSID, &j.Seq, &j.Tenant); err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal([]byte(params), &j.Params)

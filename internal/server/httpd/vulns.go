@@ -511,10 +511,7 @@ func (s *Server) handleVulns(w http.ResponseWriter, r *http.Request) {
 			return b.Counts.Todo() - a.Counts.Todo()
 		})
 		d.Hosts, d.Pager = pageOf(r, d.Hosts, hostsPerPage)
-		if c, err := s.alertSettings(ctx); err == nil {
-			t, _ := alertTypeOf(alertVuln)
-			d.NoRule = len(c.targets(alertVuln, "", 0, t.Priority)) == 0
-		}
+		d.NoRule = s.noRule(r, alertVuln)
 	}
 	s.ui.Render(w, http.StatusOK, "vulns", "", d)
 }

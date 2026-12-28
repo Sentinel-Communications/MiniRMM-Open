@@ -1,9 +1,9 @@
 {{define "title"}}{{if .M.ID}}{{.M.Name}}{{else}}Add maintenance{{end}} · MiniRMM{{end}}
 {{define "content"}}
-<h1>{{if .M.ID}}Edit {{.M.Name}}{{else}}Add maintenance{{end}}</h1>
+<h1>{{if .M.ID}}Edit {{.M.Name}}{{else}}Add maintenance{{with .Tenant}} for {{.}}{{end}}{{end}}</h1>
 <section class="card">
 <form method="post" action="/maintenance{{if .M.ID}}/{{.M.ID}}{{end}}" class="policy wide">
-  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">{{template "keep" .}}
   <label>Name <input name="name" value="{{.M.Name}}" maxlength="100" placeholder="New switch in the rack" required></label>
   <div class="formgrid">
   <fieldset><legend>When</legend>

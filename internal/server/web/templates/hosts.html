@@ -4,7 +4,7 @@
   <h1>Hosts</h1>
   {{template "summary" .}}
   {{if .Total}}
-  <form method="get" action="/hosts" class="search" role="search">
+  <form method="get" action="/hosts" class="search" role="search">{{template "keep" $}}
     {{if .Query.Show}}<input type="hidden" name="show" value="{{.Query.Show}}">{{end}}
     {{if .Query.Sort}}<input type="hidden" name="sort" value="{{.Query.Sort}}">{{end}}
     {{if .Query.Many}}<input type="hidden" name="per" value="1000">{{end}}
@@ -29,14 +29,14 @@
   {{end}}{{end}}
   {{if .Can "scripts"}}<button type="submit" name="action" value="script" class="small">Run script…</button>{{end}}
   {{if .Can "manage"}}<button type="submit" name="action" value="maintenance" class="small">Maintenance…</button>
-  <span class="move"><select name="group_id" aria-label="Group to move to">{{range .Groups}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+  <span class="move"><select name="group_id" aria-label="Group to move to">{{range .Groups}}<option value="{{.ID}}">{{$.Label .Name .Tenant}}</option>{{end}}</select>
   <button type="submit" name="action" value="move" class="small">Move to group</button></span>
   <span class="move"><select name="place" aria-label="Place in the patch order">{{template "places" 5}}</select>
   <button type="submit" name="action" value="order" class="small">Set patch order</button></span>{{end}}
   <span class="muted small">Proxmox nodes and hosts with the same job already open are skipped.</span>
 </form>{{end}}
 {{else}}
-<p>No agents yet.{{if .Can "manage"}} <a href="/enroll">Create an enrollment token</a> and run the install one-liner on a guest.{{end}}</p>
+<p>No agents yet.{{if .Can "manage"}} <a href="{{.Here "/enroll"}}">Create an enrollment token</a> and run the install one-liner on a guest.{{end}}</p>
 {{end}}
 {{end}}
 
@@ -68,7 +68,7 @@
 {{range .Hosts}}
 <tr class="st-{{.Status}}">
   <td class="c-sel">{{if and (not .A.Revoked) ($.Can "patch")}}<input type="checkbox" name="id" value="{{.A.ID}}" form="bulk" class="sel" aria-label="Select {{.A.Hostname}}">{{end}}</td>
-  <td class="c-host"><span class="dot {{.Status}}" role="img" aria-label="{{.StatusText}}" title="{{.StatusText}}, last seen {{ago .A.LastSeen}}"></span><a href="/hosts/{{.A.ID}}">{{if .A.Hostname}}{{.A.Hostname}}{{else}}{{.A.ID}}{{end}}</a>{{if eq .A.Role "pve-node"}} <span class="tag">PVE</span>{{end}}{{if .A.Container}} <span class="tag">LXC</span>{{end}}{{if .Maintenance}} <a class="tag" href="/maintenance" title="{{.Maintenance}}">maintenance</a>{{end}}</td>
+  <td class="c-host"><span class="dot {{.Status}}" role="img" aria-label="{{.StatusText}}" title="{{.StatusText}}, last seen {{ago .A.LastSeen}}"></span><a href="/hosts/{{.A.ID}}">{{if .A.Hostname}}{{.A.Hostname}}{{else}}{{.A.ID}}{{end}}</a>{{if eq .A.Role "pve-node"}} <span class="tag">PVE</span>{{end}}{{if .A.Container}} <span class="tag">LXC</span>{{end}}{{template "whose" ($.Whose .A.Tenant)}}{{if .Maintenance}} <a class="tag" href="/maintenance" title="{{.Maintenance}}">maintenance</a>{{end}}</td>
   <td class="c-os">{{.A.OSPretty}}</td>
   <td class="num c-updates">{{template "updates" .}}</td>
   <td class="c-att">{{if .A.Revoked}}<span class="tag">revoked</span>{{end}}{{range .Attention}}<a class="tag {{if .Bad}}sec{{else}}warn{{end}}" href="{{.Link}}" title="{{.Title}}">{{.Text}}</a> {{end}}</td>
@@ -78,7 +78,7 @@
   <td class="more num">{{pct .A.DiskTotalKB .A.DiskAvailKB}}%</td>
 </tr>
 {{else}}
-<tr><td colspan="9" class="none muted">No hosts match. <a href="/hosts">Show all hosts</a></td></tr>
+<tr><td colspan="9" class="none muted">No hosts match. <a href="{{.Here "/hosts"}}">Show all hosts</a></td></tr>
 {{end}}
 </tbody>
 {{end}}

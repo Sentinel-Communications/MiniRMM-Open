@@ -146,6 +146,7 @@ func (x *theirThings) path(t *testing.T, pattern string) string {
 		"/policies/{gid}": "/policies/" + x.group, "/groups/{gid}": "/groups/" + x.group, "/approvals/group/{gid}": "/approvals/group/" + x.group,
 		"/approvals/{id}": "/approvals/" + x.host, "/runs/{id}": "/runs/" + x.run, "/jobs/{id}": "/jobs/" + x.job, "/enroll/tokens/{id}": "/enroll/tokens/" + x.token,
 	}
+	at["/settings/tenants/{tid}"] = "/settings/tenants/1"
 	_, p, _ := strings.Cut(pattern, " ")
 	for _, k := range slices.SortedFunc(maps.Keys(at), func(a, b string) int { return len(b) - len(a) }) {
 		if strings.HasPrefix(p, k) {
@@ -587,19 +588,26 @@ func TestConsoleApart(t *testing.T) {
 // come from somebody limited to a tenant. Each needs a reason: nothing of
 // what is read there may show up in the answer.
 var widened = map[string]string{
-	"agentapi.go forServer":     "the agents' side: no login; an agent is checked by its certificate or token",
-	"alertpages.go tellBefore":  "stores an alert about the server",
-	"alerts.go raiseAt":         "who hears of an alert isn't the business of whose request it was",
-	"auth.go loadSession":       "nobody is logged in yet",
-	"auth.go guard":             "looks at the session only; limit comes next",
-	"clusterview.go sortNodes":  "needs all node agents; answers with an error or nothing",
-	"console.go runConsole":     "copies between one browser and one host; asks consoleForbidden",
-	"console.go finishConsole":  "ends the one session",
-	"consolepages.go freshCode": "the login's own authenticator code",
-	"routes.go require":         "pages without a login",
-	"routes.go limit":           "server admins, and one's own account",
-	"routes.go serverWork":      "it is this",
-	"server.go Run":             "the server's own work",
+	"admin.go hostProxmox":          "for server admins: which guest of another tenant's cluster a host looks like",
+	"alertsets.go alertSets":        "whose settings count; a page shows the names of channels that its tenant's alerts went to",
+	"guestmatch.go matchGuests":     "reads every host and cluster to find duplicates; writes to the tenant's own hosts, and its notes name no others",
+	"proxmoxpages.go handleHostPVE": "for server admins: a guest of a cluster that is open to the host's tenant",
+	"relup.go startRelupSnapshot":   "the host's own guest, on a cluster that allows its tenant snapshots",
+	"tenantpages.go openingRows":    "for server admins: which tenants a cluster is open to",
+	"tenants.go tenantOfPath":       "whose something is; that it is another tenant's looks as if it weren't there",
+	"agentapi.go forServer":         "the agents' side: no login; an agent is checked by its certificate or token",
+	"alertpages.go tellBefore":      "stores an alert about the server",
+	"alerts.go raiseAt":             "who hears of an alert isn't the business of whose request it was",
+	"auth.go loadSession":           "nobody is logged in yet",
+	"auth.go guard":                 "looks at the session only; limit comes next",
+	"clusterview.go sortNodes":      "needs all node agents; answers with an error or nothing",
+	"console.go runConsole":         "copies between one browser and one host; asks consoleForbidden",
+	"console.go finishConsole":      "ends the one session",
+	"consolepages.go freshCode":     "the login's own authenticator code",
+	"routes.go require":             "pages without a login",
+	"routes.go limit":               "server admins, and one's own account",
+	"routes.go serverWork":          "it is this",
+	"server.go Run":                 "the server's own work",
 }
 
 func TestWidened(t *testing.T) {
@@ -632,7 +640,7 @@ func TestWidened(t *testing.T) {
 				t.Errorf("%s works for the whole server and isn't on the list", name)
 			}
 		}
-		if strings.Contains(s, "AsTenants(") && f != "routes.go" && f != "console.go" {
+		if strings.Contains(s, "AsTenants(") && f != "routes.go" && f != "console.go" && f != "alerts.go" { // there: a tenant's weekly report
 			t.Errorf("%s chooses tenants itself", f)
 		}
 	}

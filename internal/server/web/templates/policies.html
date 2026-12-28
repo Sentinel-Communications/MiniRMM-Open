@@ -8,7 +8,7 @@
 <tbody>
 {{range .Rows}}
 <tr>
-  <td><a href="/policies/{{.G.ID}}">{{.G.Name}}</a>{{if .G.Builtin}} <span class="tag">built-in</span>{{end}}</td>
+  <td><a href="/policies/{{.G.ID}}">{{.G.Name}}</a>{{template "whose" ($.Whose .G.Tenant)}}{{if .G.Builtin}} <span class="tag">built-in</span>{{end}}</td>
   <td class="num">{{.G.Hosts}}</td>
   {{if eq .G.Builtin "pve-nodes"}}
   <td>{{if not .P.Exists}}<span class="muted">manual only until saved</span>{{else}}{{if not .P.Enabled}}<span class="tag warn">paused</span> {{end}}{{.When}}{{end}}</td>
@@ -34,6 +34,7 @@
   <h2>New group</h2>
   <form method="post" action="/groups" class="row">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
+    {{if not .TenantID}}{{with .Choice}}<label>For <select name="tenant" required><option value="">choose…</option>{{range .}}{{if ne .Value "all"}}<option value="{{.Value}}">{{.Name}}</option>{{end}}{{end}}</select></label>{{end}}{{else}}{{template "keep" .}}{{end}}
     <label>Name <input name="name" required maxlength="64"></label>
     <button type="submit">Create</button>
   </form>

@@ -248,7 +248,16 @@ func (s *Server) handleBulk(w http.ResponseWriter, r *http.Request) {
 			back("Select at least one host.")
 			return
 		}
-		http.Redirect(w, r, to+pickQuery(ids), http.StatusSeeOther)
+		one, ok, err := s.oneTenant(r, ids)
+		if err != nil {
+			s.pageError(w, r, err)
+			return
+		}
+		if !ok {
+			back("Select hosts of one tenant only: a script or a maintenance time belongs to one.")
+			return
+		}
+		http.Redirect(w, r, withTenant(to+pickQuery(ids), one), http.StatusSeeOther)
 		return
 	}
 	if !ok {
@@ -407,6 +416,7 @@ func (s *Server) handleJobs(w http.ResponseWriter, r *http.Request) {
 	f := store.JobFilter{Type: q.Get("type"), Status: q.Get("status"), AgentID: q.Get("host")}
 	f.Before, _ = strconv.ParseInt(q.Get("before"), 10, 64)
 	const pageSize = 100
+	one := sessionFrom(r).chosen()
 	jobs, err := s.st.ListAllJobs(r.Context(), f, pageSize+1)
 	if err != nil {
 		s.pageError(w, r, err)
@@ -422,7 +432,7 @@ func (s *Server) handleJobs(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		v.Set("before", strconv.FormatInt(jobs[len(jobs)-1].Seq, 10))
-		next = "/jobs?" + v.Encode()
+		next = withTenant("/jobs?"+v.Encode(), one)
 	}
 	p := s.basePage(r, "jobs")
 	p.Flash = q.Get("flash")
@@ -444,7 +454,7 @@ func (s *Server) handleJobs(w http.ResponseWriter, r *http.Request) {
 		if len(v) > 0 {
 			href += "?" + v.Encode()
 		}
-		chips = append(chips, navItem{Label: c[1], Href: href, On: f.Status == c[0]})
+		chips = append(chips, navItem{Label: c[1], Href: withTenant(href, one), On: f.Status == c[0]})
 	}
 	if f.Status != "" && !slices.ContainsFunc(chips, func(n navItem) bool { return n.On }) {
 		chips = append(chips, navItem{Label: f.Status, Href: "#", On: true})
@@ -504,7 +514,7 @@ func (s *Server) handleJob(w http.ResponseWriter, r *http.Request) {
 		J           jobView
 		Transaction []api.PackageUpdate
 		Cancel      bool
-	}{p, viewJob(j), tx, (j.Status == "queued" || j.Status == "sent") && can(sessionFrom(r).Roles, jobRight(j.Type))})
+	}{p, viewJob(j), tx, (j.Status == "queued" || j.Status == "sent") && can(sessionFrom(r).here(), jobRight(j.Type))})
 }
 
 // handleCancelJob: POST /jobs/{id}/cancel, for jobs that have not started.
@@ -585,8 +595,15 @@ func (s *Server) bulkMove(w http.ResponseWriter, r *http.Request, ids []string, 
 		back("Choose a group.")
 		return
 	}
-	s.bulkSet(w, r, ids, back, func(a *store.Agent) (string, error) { return s.moveHost(r, a, g) },
-		func(n int) string { return fmt.Sprintf("Moved %d host%s to %s.", n, plural(n), g.Name) })
+	s.bulkSet(w, r, ids, back, func(a *store.Agent) (string, error) {
+		if a.Tenant != g.Tenant {
+			return "the group is another tenant's", nil
+		}
+		return s.moveHost(r, a, g)
+	},
+		func(n int) string {
+			return fmt.Sprintf("Moved %d host%s to %s.", n, plural(n), s.basePage(r, "").Label(g.Name, g.Tenant))
+		})
 }
 
 // bulkOrder gives the selected hosts a place in the patch order.

@@ -5,7 +5,7 @@
     <h1>Devices</h1>
     {{if .Rows}}<span class="sub">{{len .Rows}} watched · {{if .Down}}<span class="warn">{{.Down}} down</span>{{else}}none down{{end}} · {{.Problem}} with problems</span>{{end}}
   </div>
-  {{if .Can "manage"}}<div class="pageactions"><a class="button small" href="/devices/new">Add device</a> <a class="button small ghost" href="/devices/new?kind=web">Add website</a></div>{{end}}
+  {{if .Can "manage"}}<div class="pageactions"><a class="button small" href="{{.Here "/devices/new"}}">Add device</a> <a class="button small ghost" href="{{.Here "/devices/new?kind=web"}}">Add website</a></div>{{end}}
 </div>
 {{if and .NoRule (.May "/settings/alerts")}}<p class="flash error">No alert rule sends device alerts, so you won't be told when one goes down. Add the device alert types to a rule in <a href="/settings/alerts">Alert settings</a>.</p>{{end}}
 {{if .Rows}}
@@ -16,7 +16,7 @@
 {{range .Rows}}
 <tr>
   <td><span class="dot {{.Dot}}"></span>{{.Status}}</td>
-  <td><a href="/devices/{{.D.ID}}">{{.D.Name}}</a>{{if .Maintenance}} <a class="tag" href="/maintenance" title="{{.Maintenance}}">maintenance</a>{{end}}</td>
+  <td><a href="/devices/{{.D.ID}}">{{.D.Name}}</a>{{template "whose" ($.Whose .D.Tenant)}}{{if .Maintenance}} <a class="tag" href="/maintenance" title="{{.Maintenance}}">maintenance</a>{{end}}</td>
   <td class="mono">{{.D.Address}}</td>
   <td>{{.Kind}}</td>
   <td class="num">{{if .St.RTT}}{{printf "%.1f" .St.RTT}} ms{{else if and .St.Web .St.Web.Millis}}{{printf "%.0f" .St.Web.Millis}} ms{{else}}–{{end}}</td>

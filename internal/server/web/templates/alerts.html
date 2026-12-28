@@ -2,7 +2,7 @@
 {{define "content"}}
 <div class="hostshead">
   <h1>Alerts</h1>
-  <form method="get" action="/alerts" class="search">
+  <form method="get" action="/alerts" class="search">{{template "keep" $}}
     {{if .AgentID}}<input type="hidden" name="host" value="{{.AgentID}}">{{end}}
     <select name="type" aria-label="Type" data-autosubmit>
       <option value="">every type</option>
@@ -21,7 +21,7 @@
 {{range .Alerts}}
 <tr class="{{if or (eq .State "logged") (eq .State "cleared")}}muted{{end}}">
   <td title="{{.CreatedAt}}">{{date .CreatedAt}}</td>
-  <td><details><summary>{{.Title}}{{if gt .Count 1}} <span class="tag">{{.Count}} times</span>{{end}}</summary><pre class="output">{{.Body}}</pre>{{if .Opens}}<a href="{{.URL}}">open</a>{{end}}</details></td>
+  <td><details><summary>{{.Title}}{{if gt .Count 1}} <span class="tag">{{.Count}} times</span>{{end}}{{template "whose" ($.Whose .Tenant)}}</summary><pre class="output">{{.Body}}</pre>{{if .Opens}}<a href="{{.URL}}">open</a>{{end}}</details></td>
   <td>{{.TypeName}} <span class="muted">({{.Priority}})</span></td>
   <td>
     {{if eq .State "sent"}}sent {{date .SentAt}}
@@ -40,5 +40,5 @@
 </tbody>
 </table>
 </div>
-{{if .Older}}<p><a href="/alerts?before={{.Older}}{{if .Type}}&amp;type={{.Type}}{{end}}{{if .AgentID}}&amp;host={{.AgentID}}{{end}}">Older</a></p>{{end}}
+{{if .Older}}<p><a href="/alerts?before={{.Older}}{{if .Type}}&amp;type={{.Type}}{{end}}{{if .AgentID}}&amp;host={{.AgentID}}{{end}}{{if .TenantID}}&amp;tenant={{.TenantID}}{{end}}">Older</a></p>{{end}}
 {{end}}

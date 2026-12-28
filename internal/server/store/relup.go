@@ -39,6 +39,9 @@ type Relup struct {
 // Open reports whether the upgrade is still under way.
 func (r *Relup) Open() bool { return r.State == RelupSnapshotting || r.State == RelupUpgrading }
 
+// openRelup is the condition for that in SQL.
+const openRelup = `state IN ('snapshotting', 'upgrading')`
+
 const relupColumns = `id, agent_id, from_release, to_release, target, precheck_job, coalesce(snap_id, 0), coalesce(job_id, ''),
 	state, detail, created_by, created_at, finished_at, recovered_at`
 

@@ -18,6 +18,7 @@ type Device struct {
 	Config    DeviceConfig
 	State     string // JSON, see package httpd
 	CreatedAt time.Time
+	Tenant    int64
 }
 
 // DeviceConfig says what is checked and what raises an alert.
@@ -69,13 +70,13 @@ type CustomOID struct {
 	Limit float64 `json:"limit,omitempty"`
 }
 
-const deviceColumns = `id, name, address, kind, enabled, config, state, created_at`
+const deviceColumns = `id, name, address, kind, enabled, config, state, created_at, tenant_id`
 
 func scanDevice(row interface{ Scan(...any) error }) (*Device, error) {
 	var d Device
 	var cfg string
 	var created int64
-	if err := row.Scan(&d.ID, &d.Name, &d.Address, &d.Kind, &d.Enabled, &cfg, &d.State, &created); err != nil {
+	if err := row.Scan(&d.ID, &d.Name, &d.Address, &d.Kind, &d.Enabled, &cfg, &d.State, &created, &d.Tenant); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
