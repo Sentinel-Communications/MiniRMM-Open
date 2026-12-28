@@ -38,7 +38,7 @@ type network struct {
 
 func newNetwork(t *testing.T, hosts, devices string) *network {
 	ts, b := m9Setup(t)
-	n := &network{T: t, ts: ts, b: b, ctx: context.Background(), now: time.Now().Add(10 * time.Minute).Truncate(time.Second), ids: map[string]string{}, off: map[string]bool{}}
+	n := &network{T: t, ts: ts, b: b, ctx: serverCtx, now: time.Now().Add(10 * time.Minute).Truncate(time.Second), ids: map[string]string{}, off: map[string]bool{}}
 	ts.srv.SetDeviceProbe(func(_ context.Context, address string, _ int, _ time.Duration) (monitor.PingResult, error) {
 		if n.off[address] {
 			return monitor.PingResult{Sent: 3}, nil
@@ -366,11 +366,15 @@ func TestOutageNode(t *testing.T) {
 	}
 	facts := &api.PVEFacts{CollectedAt: time.Now(), Node: "pve1", Nodes: []api.PVENode{{Name: "pve1", Online: true}},
 		Guests: []api.PVEVM{{VMID: 101, Node: "pve1", Name: "vm1"}, {VMID: 102, Node: "pve1", Name: "vm2"}}}
-	if err := n.ts.st.SaveNodeFacts(n.ctx, n.ids["pve1"], facts); err != nil {
+	if err := n.ts.srv.SaveNodeFacts(n.ctx, n.ids["pve1"], facts); err != nil {
 		t.Fatal(err)
 	}
+	cluster, err := n.ts.st.NodeCluster(n.ctx, n.ids["pve1"])
+	if err != nil || cluster == 0 {
+		t.Fatalf("cluster %d, %v", cluster, err)
+	}
 	for i, vm := range []string{"vm1", "vm2"} {
-		if err := n.ts.st.SetAgentGuest(n.ctx, n.ids[vm], 101+i, "pve1", "qemu", store.MapManual, ""); err != nil {
+		if err := n.ts.st.SetAgentGuest(n.ctx, n.ids[vm], &store.PVEGuest{Cluster: cluster, VMID: 101 + i, Node: "pve1", Type: "qemu"}, store.MapManual, ""); err != nil {
 			t.Fatal(err)
 		}
 	}

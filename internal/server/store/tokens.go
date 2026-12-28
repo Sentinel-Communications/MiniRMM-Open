@@ -50,8 +50,12 @@ func (s *Store) CreateEnrollToken(ctx context.Context, label string, groupID int
 	if uses > 0 {
 		u = uses
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT INTO enroll_tokens (token_hash, label, group_id, uses_left, expires_at, created_by, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`, HashSecret(secret), label, g, u, now.Add(ttl).Unix(), createdBy, now.Unix())
+	tenant, err := s.tenantOfGroup(ctx, groupID)
+	if err != nil {
+		return "", nil, err
+	}
+	res, err := s.db.ExecContext(ctx, `INSERT INTO enroll_tokens (tenant_id, token_hash, label, group_id, uses_left, expires_at, created_by, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, tenant, HashSecret(secret), label, g, u, now.Add(ttl).Unix(), createdBy, now.Unix())
 	if err != nil {
 		return "", nil, err
 	}
@@ -119,20 +123,24 @@ func (s *Store) ExpireEnrollToken(ctx context.Context, id int64) error {
 
 // ConsumeEnrollToken checks a token and uses it up in one statement, so two
 // agents racing on a single-use token cannot both succeed. It returns the
-// group the token enrolls into (0 for the default).
-func (s *Store) ConsumeEnrollToken(ctx context.Context, secret string) (groupID int64, err error) {
+// tenant and the group the token enrolls into (group 0: the default).
+func (s *Store) ConsumeEnrollToken(ctx context.Context, secret string) (tenant, groupID int64, err error) {
+	// Written with QueryRowContext, which reads elsewhere: so it asks itself.
+	if a, err := s.db.access(ctx); err != nil || !a.all {
+		return 0, 0, errors.Join(err, ErrTokenInvalid)
+	}
 	now := time.Now().Unix()
 	var g sql.NullInt64
 	err = s.db.write.QueryRowContext(ctx, `UPDATE enroll_tokens
 		SET uses_left = CASE WHEN uses_left IS NULL THEN NULL ELSE uses_left - 1 END,
 			use_count = use_count + 1, last_used_at = ?
 		WHERE token_hash = ? AND expires_at > ? AND (uses_left IS NULL OR uses_left > 0)
-		RETURNING group_id`, now, HashSecret(secret), now).Scan(&g)
+		RETURNING tenant_id, group_id`, now, HashSecret(secret), now).Scan(&tenant, &g)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, ErrTokenInvalid
+		return 0, 0, ErrTokenInvalid
 	}
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	return g.Int64, nil
+	return tenant, g.Int64, nil
 }

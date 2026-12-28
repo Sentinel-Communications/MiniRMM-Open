@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/sentinel-communications/minirmm-open/internal/api"
@@ -29,9 +31,49 @@ func (s *Store) Audit(ctx context.Context, actor, action, target, detail, ip str
 	// Some of this comes from failed logins and agents: keep it bounded.
 	actor, action, target, ip = api.Clip(actor, maxName), api.Clip(action, maxName), api.Clip(target, maxName), api.Clip(ip, maxName)
 	detail = api.Clip(detail, maxAuditDetail)
-	_, err := s.db.ExecContext(ctx, `INSERT INTO audit (at, actor, action, target, detail, ip) VALUES (?, ?, ?, ?, ?, ?)`,
-		time.Now().Unix(), actor, action, target, detail, ip)
+	tenant, err := s.auditFor(ctx, action, target)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(AsServer(ctx), `INSERT INTO audit (tenant_id, at, actor, action, target, detail, ip) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		tenant, time.Now().Unix(), actor, action, target, detail, ip)
 	return err
+}
+
+// serverActions are about the server and its users, not about a tenant's
+// things. One that ends in "." or "server" stands for all that begin so.
+var serverActions = []string{"login", "login.", "logout", "user.", "session.", "backup", "backup.", "server", "ca.", "cluster.convert",
+	"release.import", "release.delete", "release.withdraw", "rollout.", "updates.", "settings.", "vulns.",
+	"containers.check", "containers.settings", "script.settings", "console.settings", "agent.enroll-refused"}
+
+func aboutServer(action string) bool {
+	return slices.ContainsFunc(serverActions, func(a string) bool {
+		return a == action || (strings.HasSuffix(a, ".") || a == "server") && strings.HasPrefix(action, a)
+	})
+}
+
+// auditFor is the tenant an entry belongs to; nil: only server admins see
+// it. When in doubt, that.
+func (s *Store) auditFor(ctx context.Context, action, target string) (any, error) {
+	a, err := s.db.access(ctx)
+	if err != nil || aboutServer(action) {
+		return nil, err
+	}
+	var id int64
+	err = s.db.QueryRowContext(ctx, `SELECT tenant_id FROM agents WHERE id = ?1 UNION ALL SELECT tenant_id FROM devices WHERE id = ?1 LIMIT 1`, target).Scan(&id)
+	if err == nil {
+		return id, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if id, err = s.newFor(ctx); err == nil {
+		return id, nil
+	}
+	if errors.Is(err, ErrWhichTenant) || !a.all {
+		return nil, nil
+	}
+	return nil, err
 }
 
 // ListAudit returns the newest entries first, optionally only for one target.

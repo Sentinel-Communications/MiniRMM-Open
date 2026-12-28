@@ -332,6 +332,8 @@ table.log td:last-child { white-space: normal; overflow-wrap: anywhere; }
 .pick label.check { margin: 0; }
 /* Groups, hosts and devices to tick (the "scope" template). */
 .scope { display: flex; flex-direction: column; gap: 8px; }
+fieldset.all { display: contents; }
+fieldset.roles .check { align-items: baseline; }
 .scope fieldset.lists { border: none; padding: 0 0 0 24px; margin: 0; }
 .scope fieldset.lists:disabled { opacity: .55; }
 .scope details > summary { cursor: pointer; }

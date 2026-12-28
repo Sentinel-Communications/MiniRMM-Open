@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -13,7 +12,7 @@ import (
 // TestCleanUp (C1): old history goes, and what is still needed stays.
 func TestCleanUp(t *testing.T) {
 	st := openTest(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	now := time.Unix(1_800_000_000, 0)
 	day := func(ago int) int64 { return now.AddDate(0, 0, -ago).Unix() }
 	exec := func(q string, args ...any) {
@@ -41,7 +40,7 @@ func TestCleanUp(t *testing.T) {
 	// another kind, one still going, one recent.
 	gid := 1
 	run := func(id, kind, state string, started, ended int) {
-		exec(`INSERT INTO runs (id, kind, group_id, group_name, policy, state, trigger, created_by, started_at, window_end, ended_at) VALUES (?, ?, ?, 'g', '{}', ?, 'x', 'x', ?, 0, ?)`,
+		exec(`INSERT INTO runs (tenant_id, id, kind, group_id, group_name, policy, state, trigger, created_by, started_at, window_end, ended_at) VALUES (1, ?, ?, ?, 'g', '{}', ?, 'x', 'x', ?, 0, ?)`,
 			id, kind, gid, state, day(started), day(ended))
 		exec(`INSERT INTO run_hosts (run_id, agent_id, state, updated_at) VALUES (?, 'idle', 'done', 0)`, id)
 		exec(`INSERT INTO run_events (run_id, at, text) VALUES (?, 0, 'x')`, id)
@@ -50,7 +49,7 @@ func TestCleanUp(t *testing.T) {
 	run("r-last", "patch", RunDone, 200, 199)
 	run("r-rollout", "rollout", RunStopped, 250, 249)
 	run("r-going", "rolling", RunRunning, 120, 120)
-	exec(`INSERT INTO script_runs VALUES ('s-old', 1, 'n', 'sh', 'b', 'x', ?, 1), ('s-new', 1, 'n', 'sh', 'b', 'x', ?, 1)`, day(100), day(10))
+	exec(`INSERT INTO script_runs (id, script_id, name, lang, body, created_by, created_at, hosts, tenant_id) VALUES ('s-old', 1, 'n', 'sh', 'b', 'x', ?, 1, 1), ('s-new', 1, 'n', 'sh', 'b', 'x', ?, 1, 1)`, day(100), day(10))
 	// Release upgrades: old and done; old, failed and not cleared (its
 	// snapshot exists); the last one.
 	snap := func(id int, host, kind, state string, ago int) {
@@ -77,7 +76,7 @@ func TestCleanUp(t *testing.T) {
 	}
 	for ago := range 800 {
 		for range 3 {
-			exec(`INSERT INTO audit (at, actor, action) VALUES (?, 'a', 'x')`, day(ago)-1)
+			exec(`INSERT INTO audit (tenant_id, at, actor, action) VALUES (1, ?, 'a', 'x')`, day(ago)-1)
 		}
 	}
 	before, err := st.LatestDecision(ctx, "busy")
@@ -132,7 +131,7 @@ func TestCleanUp(t *testing.T) {
 // is handed out once.
 func TestJobQueue(t *testing.T) {
 	st := openTest(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	addHost(t, st, "a")
 	addHost(t, st, "b")
 	id, err := st.QueueOnly(ctx, "a", "reboot", nil, "x")

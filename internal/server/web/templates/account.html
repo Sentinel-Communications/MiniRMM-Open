@@ -6,6 +6,7 @@
   <h2>Sign-in</h2>
   <dl>
     <dt>Username</dt><dd>{{.U.Username}}</dd>
+    <dt>Role</dt><dd>{{.Role}}</dd>
     <dt>Authenticator</dt><dd>set up {{date .U.TOTPEnabledAt}}</dd>
     <dt>Recovery codes</dt><dd class="{{if lt .CodesLeft 3}}warn{{end}}">{{.CodesLeft}} unused</dd>
     <dt>Last login</dt><dd>{{if isZero .U.LastLoginAt}}–{{else}}{{date .U.LastLoginAt}}{{end}}</dd>
@@ -39,5 +40,5 @@
   {{end}}
 </section>
 </div>
-<p class="muted">Lost your authenticator and your recovery codes? Another admin can send you a reset link from Users, or run <code>minirmm-server admin reset {{.U.Username}}</code> on the server.</p>
+<p class="muted">Lost your authenticator and your recovery codes? A server admin can send you a reset link from Users, or run <code>minirmm-server admin reset {{.U.Username}}</code> on the server.</p>
 {{end}}

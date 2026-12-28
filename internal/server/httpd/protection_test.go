@@ -1,7 +1,6 @@
 package httpd_test
 
 import (
-	"context"
 	"net/url"
 	"slices"
 	"strings"
@@ -16,7 +15,7 @@ import (
 // BitLocker suspended is a problem, after some time.
 func TestProtectionAlerts(t *testing.T) {
 	ts, b := m9Setup(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	a := newFakeAgent(t, ts, "win", "0.22.0", api.RoleGuest, "bc:24:11:00:00:01")
 	a.f.OSID, a.f.OSPretty = "windows", "Windows 11 Pro"
 	a.f.CPUs, a.f.Disks = 2, []api.DiskUse{{Mount: "C:", FS: "NTFS", TotalKB: 100 << 20, AvailKB: 50 << 20}}
@@ -246,10 +245,10 @@ func TestProtectionPage(t *testing.T) {
 		long.Drives = append(long.Drives, api.DriveProtection{Drive: strings.Repeat("d", 50), State: strings.Repeat("s", 50)})
 	}
 	show(long)
-	if err := ts.st.Flush(context.Background(), time.Now()); err != nil {
+	if err := ts.st.Flush(serverCtx, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	h, err := ts.st.GetHealth(context.Background(), a.id)
+	h, err := ts.st.GetHealth(serverCtx, a.id)
 	if err != nil || h.Protection == nil {
 		t.Fatalf("%v %+v", err, h)
 	}

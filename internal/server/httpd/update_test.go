@@ -113,11 +113,11 @@ func (e *updEnv) importRelease(t *testing.T, version string) {
 
 func (e *updEnv) lastJob(t *testing.T) *store.JobRow {
 	t.Helper()
-	js, err := e.ts.st.ListAllJobs(context.Background(), store.JobFilter{AgentID: e.id, Type: "update-agent"}, 1)
+	js, err := e.ts.st.ListAllJobs(serverCtx, store.JobFilter{AgentID: e.id, Type: "update-agent"}, 1)
 	if err != nil || len(js) == 0 {
 		t.Fatalf("no update job: %v", err)
 	}
-	j, err := e.ts.st.GetJob(context.Background(), js[0].ID) // lists have no output
+	j, err := e.ts.st.GetJob(serverCtx, js[0].ID) // lists have no output
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,8 +134,9 @@ func read(t *testing.T, p string) string {
 }
 
 func TestAgentSelfUpdate(t *testing.T) {
+	needsServer(t, "the releases' audit entries")
 	ts := startServer(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	hash, _ := auth.HashPassword("correct horse battery")
 	_ = ts.st.CreateUser(ctx, "admin", hash)
 	b := newBrowser(t, ts)
@@ -288,7 +289,7 @@ func TestAgentSelfUpdate(t *testing.T) {
 // signing key refuses it and keeps running its own binary.
 func TestAgentUpdateSeveralKeys(t *testing.T) {
 	ts := startServer(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	hash, _ := auth.HashPassword("correct horse battery")
 	_ = ts.st.CreateUser(ctx, "admin", hash)
 	b := newBrowser(t, ts)

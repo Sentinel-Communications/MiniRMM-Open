@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"strings"
 	"testing"
 	"time"
@@ -12,7 +11,7 @@ import (
 // Node agents come by node name, and know in which order they were
 // confirmed; confirming one again doesn't change that.
 func TestNodeAgentOrder(t *testing.T) {
-	ctx, st := context.Background(), openTest(t)
+	ctx, st := serverCtx, openTest(t)
 	var ids []string
 	for _, node := range []string{"zeta", "beta", "alpha"} {
 		id := enrollTest(t, st, node)
@@ -24,7 +23,7 @@ func TestNodeAgentOrder(t *testing.T) {
 		if err := st.Flush(ctx, time.Now()); err != nil {
 			t.Fatal(err)
 		}
-		if err := st.SaveNodeFacts(ctx, id, &api.PVEFacts{Node: node}); err != nil {
+		if _, err := st.SaveNodeFacts(ctx, id, &api.PVEFacts{Node: node}); err != nil {
 			t.Fatal(err)
 		}
 		ids = append(ids, id)
@@ -60,8 +59,14 @@ func TestNodeAgentOrder(t *testing.T) {
 // Retention looks at every host's own snapshots, and a deleted one isn't
 // listed again, whatever it was taken for.
 func TestSnapshotsBefore(t *testing.T) {
-	ctx, st := context.Background(), openTest(t)
+	ctx, st := serverCtx, openTest(t)
 	a, gone := enrollTest(t, st, "a"), enrollTest(t, st, "gone")
+	here, other := &Cluster{Name: "here"}, &Cluster{Name: "other"}
+	for _, c := range []*Cluster{here, other} {
+		if err := st.AddCluster(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
 	now := time.Now()
 	for i, sn := range []*Snapshot{
 		{AgentID: a, Kind: "snapshot", Name: "due", State: SnapOK, CreatedAt: now.Add(-48 * time.Hour)},
@@ -72,7 +77,7 @@ func TestSnapshotsBefore(t *testing.T) {
 		{AgentID: a, Kind: "vzdump", Name: "backup", State: SnapOK, CreatedAt: now.Add(-48 * time.Hour)},
 		{AgentID: gone, Kind: "snapshot", Name: "of a revoked host", State: SnapOK, CreatedAt: now.Add(-48 * time.Hour)},
 	} {
-		sn.VMID = 100 + i
+		sn.VMID, sn.Cluster = 100+i, here.ID
 		if err := st.AddSnapshot(ctx, sn); err != nil {
 			t.Fatal(err)
 		}
@@ -81,9 +86,12 @@ func TestSnapshotsBefore(t *testing.T) {
 		t.Fatal(err)
 	}
 	for vmid, name := range map[int]string{103: "deleted", 104: "upgrade", 105: "backup"} {
-		if err := st.MarkSnapshotDeleted(ctx, vmid, name); err != nil {
+		if err := st.MarkSnapshotDeleted(ctx, here.ID, vmid, name); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := st.MarkSnapshotDeleted(ctx, other.ID, 100, "due"); err != nil {
+		t.Fatal(err)
 	}
 	names := func(l []*Snapshot, err error) string {
 		t.Helper()
@@ -96,8 +104,11 @@ func TestSnapshotsBefore(t *testing.T) {
 		}
 		return strings.Join(out, ", ")
 	}
-	if got := names(st.SnapshotsBefore(ctx, now.Add(-24*time.Hour))); got != "due ok" {
+	if got := names(st.SnapshotsBefore(ctx, here.ID, now.Add(-24*time.Hour))); got != "due ok" {
 		t.Errorf("due: %s", got)
+	}
+	if got := names(st.SnapshotsBefore(ctx, other.ID, now.Add(-24*time.Hour))); got != "" {
+		t.Errorf("due in the other cluster: %s", got)
 	}
 	if got, want := names(st.ListSnapshots(ctx, a, 10)), "backup ok, upgrade deleted, deleted deleted, failed failed, new ok, due ok"; got != want {
 		t.Errorf("of the host: %s, want %s", got, want)

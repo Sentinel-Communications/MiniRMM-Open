@@ -1,6 +1,7 @@
 package httpd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -38,7 +39,7 @@ func (s *Server) consoleCardFor(r *http.Request, a *store.Agent) consoleCard {
 // login's limits and replay guard. Recovery codes don't count here. The
 // text says what is wrong, for the user.
 func (s *Server) freshCode(r *http.Request) (problem string, err error) {
-	si, ctx := sessionFrom(r), r.Context()
+	si, ctx := sessionFrom(r), serverWork(r.Context()) // users are nobody's to see
 	// Counted per session, apart from logins: whoever holds a stolen
 	// session can't lock the admin out by entering wrong codes.
 	g := s.sessionTake(r)
@@ -167,12 +168,25 @@ func terminalCSP(w http.ResponseWriter, r *http.Request) {
 
 var buildRE = regexp.MustCompile(`^10\.0\.(\d+)`)
 
+// liveConsole is a session that isn't over, if the caller may see it. The
+// hub itself knows nothing of tenants; only the hosts' side asks it directly.
+func (s *Server) liveConsole(ctx context.Context, id string) *console {
+	c := s.consoles.get(id)
+	if c == nil {
+		return nil
+	}
+	if _, err := s.st.GetConsole(ctx, c.rec.ID); err != nil {
+		return nil
+	}
+	return c
+}
+
 // handleConsolePage shows the terminal. It carries the one-time ticket, so
 // it works once and only in the login session that asked for it; after
 // that the session's record is shown.
 func (s *Server) handleConsolePage(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	c := s.consoles.get(id)
+	c := s.liveConsole(r.Context(), id)
 	if c == nil || !sameToken(c.cookie, sessionFrom(r).cookie) {
 		http.Redirect(w, r, "/consoles/"+url.PathEscape(id), http.StatusSeeOther)
 		return
@@ -266,7 +280,7 @@ func (s *Server) handleConsoleRecording(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleEndConsole(w http.ResponseWriter, r *http.Request) {
 	id, si := r.PathValue("id"), sessionFrom(r)
-	c := s.consoles.get(id)
+	c := s.liveConsole(r.Context(), id)
 	if c == nil {
 		redirectFlash(w, r, "/consoles", "That session has already ended.")
 		return

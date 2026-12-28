@@ -23,13 +23,14 @@ import (
 	"github.com/sentinel-communications/minirmm-open/internal/agent/patcher"
 	"github.com/sentinel-communications/minirmm-open/internal/api"
 	"github.com/sentinel-communications/minirmm-open/internal/server/pve"
+	"github.com/sentinel-communications/minirmm-open/internal/server/pve/pvetest"
 	"github.com/sentinel-communications/minirmm-open/internal/server/store"
 )
 
 // Changes to who controls MiniRMM need a fresh code and raise an alert.
 func TestAdminChangesNeedCode(t *testing.T) {
 	ts, b := m9Setup(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	_ = ts.st.CreateUser(ctx, "bob", "x")
 	id := newFakeAgent(t, ts, "h1", "0.18.0", "", "02:00:00:00:00:31").id
 	forms := []struct {
@@ -37,7 +38,7 @@ func TestAdminChangesNeedCode(t *testing.T) {
 		f    url.Values
 		done func() bool
 	}{
-		{"/users/links", url.Values{"kind": {"new-user"}, "username": {"eve"}}, func() bool { return count(t, ts, "setup_links WHERE username = 'eve'") > 0 }},
+		{"/users/links", url.Values{"kind": {"new-user"}, "username": {"eve"}, "role": {"viewer"}}, func() bool { return count(t, ts, "setup_links WHERE username = 'eve'") > 0 }},
 		{"/users/links", url.Values{"kind": {"reset"}, "username": {"bob"}}, func() bool { return count(t, ts, "setup_links WHERE username = 'bob'") > 0 }},
 		{"/users/bob/delete", url.Values{}, func() bool { _, err := ts.st.GetUser(ctx, "bob"); return err != nil }},
 		{"/settings/tunnel", url.Values{"enabled": {"on"}, "url": {"https://rogue.example"}, "client_id": {"x"}, "client_secret": {"y"}},
@@ -91,7 +92,7 @@ func TestTunnelCannotAllowScripts(t *testing.T) {
 	public := x509.NewCertPool() // stands for the public CAs
 	public.AddCert(rogue.Certificate())
 	ts, _ := m9Setup(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	sealed, _ := ts.box.Seal("y", "setting:tunnel.client_secret")
 	raw, _ := json.Marshal(map[string]any{"enabled": true, "version": 1, "url": rogue.URL, "client_id": "x", "client_secret_sealed": sealed})
 	_ = ts.st.SetSetting(ctx, "tunnel", string(raw))
@@ -136,7 +137,7 @@ func TestAgentRefusesRedirects(t *testing.T) {
 	agentCfgs[c].TunnelURL = red.URL
 	pool := red.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
 	c.SetTunnelRootCAs(pool)
-	_, err := c.Enroll(context.Background(), "mre_x", testFacts("0.18.0"))
+	_, err := c.Enroll(serverCtx, "mre_x", testFacts("0.18.0"))
 	if err == nil || !strings.Contains(err.Error(), "refused a redirect") || hits.Load() != 0 {
 		t.Errorf("err %v, %d requests at the other host", err, hits.Load())
 	}
@@ -156,7 +157,7 @@ func TestLoginBounded(t *testing.T) {
 	if count(t, ts, "audit WHERE actor LIKE 'bbb%'") != 0 {
 		t.Error("a 5 MB login form was read")
 	}
-	_ = ts.st.Audit(context.Background(), strings.Repeat("c", 1<<20), "x", strings.Repeat("c", 1<<20), strings.Repeat("d", 1<<20), "")
+	_ = ts.st.Audit(serverCtx, strings.Repeat("c", 1<<20), "x", strings.Repeat("c", 1<<20), strings.Repeat("d", 1<<20), "")
 	_ = ts.st.DB().QueryRow("SELECT max(length(actor) + length(target) + length(detail)) FROM audit").Scan(&n)
 	if n > 70<<10 {
 		t.Errorf("audit entry of %d bytes", n)
@@ -166,18 +167,18 @@ func TestLoginBounded(t *testing.T) {
 // Links end with the account that made them.
 func TestLinksEndWithCreator(t *testing.T) {
 	ts, _ := m9Setup(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	for _, end := range []func() error{
 		func() error { return ts.st.DeleteUser(ctx, "bob") },
 		func() error { return ts.st.ResetUser(ctx, "bob", "y") },
 		func() error {
-			tok, _ := ts.st.CreateSetupLink(ctx, "bob", store.SetupReset, "admin", time.Hour)
+			tok, _ := ts.st.CreateSetupLink(ctx, "bob", store.SetupReset, store.Role{}, "admin", time.Hour)
 			_, err := ts.st.CompleteSetupLink(ctx, tok, "bob", "z")
 			return err
 		},
 	} {
 		_ = ts.st.CreateUser(ctx, "bob", "x")
-		tok, _ := ts.st.CreateSetupLink(ctx, "spare", store.SetupNewUser, "bob", time.Hour)
+		tok, _ := ts.st.CreateSetupLink(ctx, "spare", store.SetupNewUser, store.Role{Name: store.RoleAdmin}, "bob", time.Hour)
 		if err := end(); err != nil {
 			t.Fatal(err)
 		}
@@ -194,23 +195,30 @@ func TestStoredSecretsStay(t *testing.T) {
 	got.Store("")
 	rogue := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got.Store(r.Header.Get("Authorization")) }))
 	defer rogue.Close()
-	fp := pve.Fingerprint(rogue.Certificate())
-	form := func(u, method string) url.Values {
-		return url.Values{"url": {u}, "token_id": {"m@pve!r"}, "fingerprint": {fp}, "method": {method}, "retention_days": {"7"}, "relup_retention_days": {"7"}}
+	real := pvetest.New(t)
+	form := func(u, fp, method string) url.Values {
+		return url.Values{"url": {u}, "token_id": {real.TokenID}, "fingerprint": {fp}, "method": {method}, "retention_days": {"7"}, "relup_retention_days": {"7"}, "updates": {"1"}}
 	}
-	f := form("https://pve.invalid:8006", "")
-	f.Set("secret", "STORED")
-	b.post("/settings/proxmox", f)
-	if r, _ := b.post("/settings/proxmox", form("https://pve.invalid:8006", "")); r.StatusCode != http.StatusOK {
+	mine, its := pve.Fingerprint(real.Cert), pve.Fingerprint(rogue.Certificate())
+	f := form(real.URL, mine, "token")
+	f.Set("secret", real.Secret)
+	r, body := b.post("/settings/proxmox", f)
+	at := r.Request.URL.Path // of the new cluster
+	if !strings.HasPrefix(flashOf(r), "Added.") {
+		t.Fatalf("%s %s", at, between(body, `class="flash error">`, "<"))
+	}
+	if r, _ := b.post(at, form(real.URL, mine, "token")); !strings.HasPrefix(flashOf(r), "Saved.") {
 		t.Error("saving without a change asks for the secret")
 	}
-	if r, body := b.post("/settings/proxmox", form(rogue.URL, "")); r.StatusCode != http.StatusBadRequest || !strings.Contains(body, "secret again") {
+	if r, body := b.post(at, form(rogue.URL, its, "token")); r.StatusCode != http.StatusBadRequest || !strings.Contains(body, "secret again") {
 		t.Errorf("Proxmox: %d", r.StatusCode)
 	}
-	b.post("/settings/proxmox", form(rogue.URL, "agent")) // nor by way of the other method
-	b.post("/settings/proxmox", form(rogue.URL, ""))
-	b.post("/settings/proxmox/test", url.Values{})
-	if s := got.Load().(string); strings.Contains(s, "STORED") {
+	b.post(at, form(rogue.URL, its, "")) // nor by way of the other method
+	b.post(at, form(rogue.URL, its, "token"))
+	b.post("/settings/proxmox", form(rogue.URL, its, "token")) // nor as another cluster
+	b.post(strings.Replace(at, "/settings", "/test", 1), url.Values{})
+	b.post("/proxmox/sync", url.Values{})
+	if s := got.Load().(string); strings.Contains(s, real.Secret) {
 		t.Error("the stored Proxmox secret was sent to another address")
 	}
 

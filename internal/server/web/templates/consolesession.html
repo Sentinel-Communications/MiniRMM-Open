@@ -5,7 +5,7 @@
 <p class="muted small"><a href="/consoles">All sessions</a> · <a href="/hosts/{{.AgentID}}">host</a></p>
 <section class="card">
   <dl>
-    <dt>Admin</dt><dd>{{.Admin}} from <span class="mono">{{.IP}}</span></dd>
+    <dt>Opened by</dt><dd>{{.Admin}} from <span class="mono">{{.IP}}</span></dd>
     <dt>Ran as</dt><dd>{{.Account}}</dd>
     <dt>State</dt><dd>{{if eq .State "refused"}}not opened{{else}}{{.State}}{{end}}{{if .Reason}}: {{.Reason}}{{end}}</dd>
     <dt>Requested</dt><dd>{{date .RequestedAt}}</dd>

@@ -65,6 +65,10 @@ type Server struct {
 	log *slog.Logger
 	ui  *web.UI
 	box *secrets.Box
+	// For mayOpen: the dashboard's routes, and the right each takes.
+	routesOnce sync.Once
+	routeMux   *http.ServeMux
+	routeRight map[string]right
 	// access checks Cloudflare Access tokens on the tunnel listener; nil
 	// when the check is turned off.
 	access *tunnel.Verifier
@@ -83,7 +87,8 @@ type Server struct {
 	webhookClient *http.Client
 	notifyMu      sync.Mutex // alert settings edits
 
-	pveMu sync.Mutex // one Proxmox sync pass at a time
+	pveMu  sync.Mutex // one Proxmox sync pass at a time
+	sortMu sync.Mutex // node agents are sorted into clusters by one at a time
 	// relupMu: one release-upgrade pass or start at a time; relupPrunedAt: the
 	// last snapshot retention pass for them.
 	relupMu       sync.Mutex
@@ -135,6 +140,8 @@ type Server struct {
 	devSoon  soonList
 
 	consoles *consoleHub
+
+	asTenant int64 // tests: limit every admin to this tenant
 }
 
 // New builds a server. The CA must already have a server certificate.
@@ -249,6 +256,7 @@ func lockWithin(mu *sync.Mutex, d time.Duration) bool {
 
 // Run serves both listeners until ctx is cancelled.
 func (s *Server) Run(ctx context.Context) error {
+	ctx = store.AsServer(ctx)
 	servers := []*http.Server{
 		{Addr: s.cfg.AdminListen, Handler: s.AdminHandler(), TLSConfig: s.AdminTLSConfig()},
 		{Addr: s.cfg.AgentListen, Handler: s.AgentHandler(), TLSConfig: s.AgentTLSConfig()},
@@ -263,6 +271,9 @@ func (s *Server) Run(ctx context.Context) error {
 	// Sessions do not survive a restart: close what an abrupt stop left.
 	if err := s.st.CloseStaleConsoles(ctx, "the server restarted"); err != nil {
 		return err
+	}
+	if err := s.ConvertClusters(ctx, time.Now()); err != nil {
+		return fmt.Errorf("converting the Proxmox settings: %w", err)
 	}
 	errc := make(chan error, len(servers))
 	for _, hs := range servers {

@@ -5,7 +5,6 @@ package httpd_test
 // pushed tunnel settings, and the audit filter and CSV export.
 
 import (
-	"context"
 	"crypto/tls"
 	"encoding/csv"
 	"html"
@@ -153,7 +152,7 @@ func (b *browser) logout() {
 
 func TestTOTPLogin(t *testing.T) {
 	ts := startServer(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	hash, _ := auth.HashPassword("correct horse battery")
 	if err := ts.st.CreateUser(ctx, "alice", hash); err != nil {
 		t.Fatal(err)
@@ -230,7 +229,7 @@ func TestTOTPLogin(t *testing.T) {
 
 func TestAdminResetClearsTOTP(t *testing.T) {
 	ts := startServer(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	hash, _ := auth.HashPassword("correct horse battery")
 	_ = ts.st.CreateUser(ctx, "alice", hash)
 	b := newBrowser(t, ts)
@@ -258,7 +257,7 @@ func TestAdminResetClearsTOTP(t *testing.T) {
 func TestAccountPage(t *testing.T) {
 	ts := startServer(t)
 	hash, _ := auth.HashPassword("correct horse battery")
-	_ = ts.st.CreateUser(context.Background(), "bob", hash)
+	_ = ts.st.CreateUser(serverCtx, "bob", hash)
 	b := newBrowser(t, ts)
 	b.loginFirst("bob", "correct horse battery")
 
@@ -297,10 +296,10 @@ func TestAccountPage(t *testing.T) {
 
 func TestSetupLinks(t *testing.T) {
 	ts := startServer(t)
-	ctx := context.Background()
+	ctx := serverCtx
 
 	// First admin: link made at first start (here, directly).
-	tok, err := ts.st.CreateSetupLink(ctx, "", store.SetupFirstAdmin, "system", time.Hour)
+	tok, err := ts.st.CreateSetupLink(ctx, "", store.SetupFirstAdmin, store.Role{Name: store.RoleAdmin}, "system", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +325,7 @@ func TestSetupLinks(t *testing.T) {
 		t.Fatalf("used link: %d", r.StatusCode)
 	}
 	// A second first-admin link made while an admin exists cannot create one.
-	tok2, _ := ts.st.CreateSetupLink(ctx, "", store.SetupFirstAdmin, "system", time.Hour)
+	tok2, _ := ts.st.CreateSetupLink(ctx, "", store.SetupFirstAdmin, store.Role{Name: store.RoleAdmin}, "system", time.Hour)
 	if r, _ := b.post("/setup/"+tok2, url.Values{"username": {"mallory"}, "password": {"correct horse battery"}, "password2": {"correct horse battery"}}); r.StatusCode != http.StatusNotFound {
 		t.Fatalf("first-admin link after an admin exists: %d", r.StatusCode)
 	}
@@ -337,7 +336,7 @@ func TestSetupLinks(t *testing.T) {
 	b.loginFirst("carol", "correct horse battery")
 
 	// Carol invites dave from the Users page.
-	r, body := b.post("/users/links", url.Values{"kind": {"new-user"}, "username": {"dave"}, "code": {b.code()}})
+	r, body := b.post("/users/links", url.Values{"kind": {"new-user"}, "username": {"dave"}, "role": {"technician"}, "code": {b.code()}})
 	link := html.UnescapeString(between(body, `<pre class="copy">`, `</pre>`))
 	if r.StatusCode != http.StatusOK || !strings.Contains(link, "/setup/mrs_") {
 		t.Fatalf("invite: %d %q", r.StatusCode, link)
@@ -385,7 +384,7 @@ func TestSetupLinks(t *testing.T) {
 
 func TestTunnelListenerAuth(t *testing.T) {
 	ts := startServer(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	tok, _, _ := ts.st.CreateEnrollToken(ctx, "t", 0, 1, time.Hour, "test")
 	c := newAgent(t, ts, ts.ca.RootFingerprint())
 	if _, err := c.Enroll(ctx, tok, testFacts("test")); err != nil {
@@ -439,7 +438,7 @@ func TestTunnelListenerAuth(t *testing.T) {
 func adminWithTunnel(t *testing.T, ts *testServer, clientID, secret string) *browser {
 	t.Helper()
 	hash, _ := auth.HashPassword("correct horse battery")
-	_ = ts.st.CreateUser(context.Background(), "admin", hash)
+	_ = ts.st.CreateUser(serverCtx, "admin", hash)
 	b := newBrowser(t, ts)
 	b.loginFirst("admin", "correct horse battery")
 	r, body := b.post("/settings/tunnel", url.Values{"enabled": {"on"}, "url": {ts.tunnelURL}, "client_id": {clientID}, "client_secret": {secret}, "code": {b.code()}})
@@ -452,7 +451,7 @@ func adminWithTunnel(t *testing.T, ts *testServer, clientID, secret string) *bro
 
 func TestTunnelTransport(t *testing.T) {
 	ts := startServer(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	b := adminWithTunnel(t, ts, "svc1.access", "secret-one")
 
 	// The secret is stored sealed.
@@ -587,7 +586,7 @@ func TestTunnelTransport(t *testing.T) {
 // A tunnel-only agent: no LAN address, enrolls and runs through the tunnel.
 func TestTunnelOnlyAgent(t *testing.T) {
 	ts := startServer(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	ts.cf.AllowToken("svc.access", "s3cret")
 	tok, _, _ := ts.st.CreateEnrollToken(ctx, "remote", 0, 1, time.Hour, "test")
 
@@ -615,8 +614,9 @@ func TestTunnelOnlyAgent(t *testing.T) {
 // --- audit ---
 
 func TestAuditFilterAndCSV(t *testing.T) {
+	needsServer(t, "logins in the audit log")
 	ts := startServer(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	hash, _ := auth.HashPassword("correct horse battery")
 	_ = ts.st.CreateUser(ctx, "admin", hash)
 	_ = ts.st.Audit(ctx, "agent:x", "agent.enroll", "x", "hostname==cmd|' /C calc'!A0", "10.0.0.9")

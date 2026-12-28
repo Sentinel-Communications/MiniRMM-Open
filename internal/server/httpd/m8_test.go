@@ -32,9 +32,13 @@ type nodeApt struct {
 	upgrades int
 	newKern  string
 	during   func() // what else happens meanwhile (under the cluster lock)
+	fail     error
 }
 
 func (n *nodeApt) DistUpgrade(_ context.Context, out io.Writer) error {
+	if n.fail != nil {
+		return n.fail
+	}
 	n.upgrades++
 	fmt.Fprintln(out, "Setting up proxmox-kernel-"+n.newKern+"-signed ...")
 	n.c.Do(func() {
@@ -66,6 +70,7 @@ type m8node struct {
 	ag      *agent.Agent
 	reboots int
 	hostJob bool
+	off     bool // its agent doesn't check in
 }
 
 type m8env struct {
@@ -102,7 +107,7 @@ func setupM8(t *testing.T, cl *pvesim.Cluster) *m8env {
 	t.Helper()
 	t.Cleanup(httpd.SetRollTiming(0, time.Hour))
 	oldBoot := journal.BootID
-	e := &m8env{m4env: setupM4(t), cl: cl, ctx: context.Background()}
+	e := &m8env{m4env: setupM4(t), cl: cl, ctx: serverCtx}
 	journal.BootID = func() string { return "boot-" + strconv.Itoa(e.boot) }
 	t.Cleanup(func() { journal.BootID = oldBoot })
 	e.ts.srv.SetServerMACs([]string{"bc:24:11:00:03:00"})
@@ -154,6 +159,9 @@ func (e *m8env) addNodes(t *testing.T, cl *pvesim.Cluster) {
 func (e *m8env) round(t *testing.T) {
 	t.Helper()
 	for _, n := range e.nodes {
+		if n.off {
+			continue
+		}
 		before := n.reboots
 		if err := n.ag.RunOnce(e.ctx); err != nil {
 			t.Fatalf("%s: %v", n.name, err)
@@ -191,6 +199,16 @@ func (e *m8env) startRolling(t *testing.T) string {
 		t.Fatalf("rolling run not started: %s %s", r.Request.URL, flashOf(r))
 	}
 	return strings.TrimPrefix(r.Request.URL.Path, "/runs/")
+}
+
+// clusterOf is the page of the cluster that a node agent is in.
+func (e *m8env) clusterOf(t *testing.T, nodeAgent string) string {
+	t.Helper()
+	id, err := e.ts.st.NodeCluster(e.ctx, nodeAgent)
+	if err != nil || id == 0 {
+		t.Fatalf("cluster %d, %v", id, err)
+	}
+	return fmt.Sprintf("/cluster/%d", id)
 }
 
 func (e *m8env) saveNodePolicy(t *testing.T, v url.Values) {
@@ -453,7 +471,8 @@ func TestRollingGuidedAndLocks(t *testing.T) {
 	// While the node run is active, a guest that is a Proxmox guest is
 	// not released by a guest run, and node agents get no agent update.
 	ag, _ := e.ts.st.GetAgent(e.ctx, e.id)
-	_ = e.ts.st.SetAgentGuest(e.ctx, ag.ID, 100, "pve1", "qemu", store.MapManual, "")
+	cluster, _ := e.ts.st.NodeCluster(e.ctx, e.nodes[0].id)
+	_ = e.ts.st.SetAgentGuest(e.ctx, ag.ID, &store.PVEGuest{Cluster: cluster, VMID: 100, Node: "pve1", Type: "qemu"}, store.MapManual, "")
 	gid := createGroup(t, e.b, "guests")
 	_ = e.ts.st.SetAgentGroup(e.ctx, ag.ID, gid)
 	savePolicy(t, e.b, gid, url.Values{"approval_mode": {"auto"}})
@@ -499,17 +518,15 @@ func TestSnapshotThroughNodeAgent(t *testing.T) {
 	}
 	cl.AddGuest(&pvesim.Guest{VMID: 120, Type: "qemu", Name: "app", Node: "pve2", MaxMem: 1 << 30,
 		Config: map[string]any{"net0": "virtio=" + strings.ToUpper(guest.MACs[0]) + ",bridge=vmbr0"}})
-	// Fresh facts with the new guest, then the agent method.
-	r, _ := e.b.post("/cluster/refresh", url.Values{})
+	// Fresh facts with the new guest; without an API token MiniRMM uses the
+	// node agents.
+	at := e.clusterOf(t, e.nodes[0].id)
+	r, _ := e.b.post(at+"/refresh", url.Values{})
 	if !strings.HasPrefix(flashOf(r), "Precheck queued on 2 nodes") {
 		t.Fatalf("refresh: %s", flashOf(r))
 	}
 	e.round(t)
-	r, body := e.b.post("/settings/proxmox", url.Values{"method": {"agent"}, "retention_days": {"7"}})
-	if !strings.HasPrefix(flashOf(r), "Saved.") {
-		t.Fatalf("agent method: %s %s", flashOf(r), between(body, `class="flash error">`, "<"))
-	}
-	r, _ = e.b.post("/settings/proxmox/test", url.Values{})
+	r, _ = e.b.post(at+"/test", url.Values{})
 	if !strings.HasPrefix(flashOf(r), "Node agents on 2 of 2 nodes (pve1, pve2)") {
 		t.Errorf("test: %s", flashOf(r))
 	}

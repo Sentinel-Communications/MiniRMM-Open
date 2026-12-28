@@ -16,7 +16,7 @@ import (
 
 func TestVulnerabilities(t *testing.T) {
 	ts, b := m9Setup(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	lists := map[string]string{
 		"debian.json.gz": `{"openssl": {
 			"CVE-2026-0001": {"description": "<script>alert(1)</script> openssl", "releases": {"trixie": {"status": "resolved", "fixed_version": "3.5.4-1", "urgency": "low"}}},

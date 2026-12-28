@@ -1,0 +1,48 @@
+{{define "title"}}{{.U.Username}} · Users · MiniRMM{{end}}
+{{define "content"}}
+<h1>{{.U.Username}}{{if .Self}} <span class="muted">(you)</span>{{end}}</h1>
+<div class="cards">
+<section class="card">
+  <h2>Role</h2>
+  {{if .Self}}
+  <p><strong>{{.RoleText}}</strong></p>
+  <p class="muted">You can't change your own role: another server admin has to.</p>
+  {{else}}
+  <form method="post" action="{{.Path}}/role">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    {{template "rolefields" .Role}}
+    <label>Your authenticator code <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required></label>
+    <button type="submit">Save role</button>
+  </form>
+  <p class="muted small">It counts at once, for logins that are open too.</p>
+  {{end}}
+</section>
+<section class="card">
+  <h2>Sign-in</h2>
+  <dl>
+    <dt>Authenticator</dt><dd>{{if .U.TOTPEnabled}}set up {{date .U.TOTPEnabledAt}}{{else}}<span class="warn">not yet</span>{{end}}</dd>
+    <dt>Last login</dt><dd>{{if isZero .U.LastLoginAt}}never{{else}}{{date .U.LastLoginAt}}{{end}}</dd>
+    <dt>Created</dt><dd>{{date .U.CreatedAt}}</dd>
+  </dl>
+  {{if .Self}}<p><a href="/account">Your account</a></p>{{else}}
+  <p>A reset link lets {{.U.Username}} choose a new password and set up the authenticator again. The role stays.</p>
+  <form method="post" action="/users/links" class="row">
+    <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="kind" value="reset"><input type="hidden" name="username" value="{{.U.Username}}">
+    <label>Your authenticator code <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required></label>
+    <button type="submit" class="ghost">Make reset link</button>
+  </form>
+  {{end}}
+</section>
+</div>
+{{if not .Self}}
+<section class="danger">
+  <h2>Delete</h2>
+  <p>Ends all logins of {{.U.Username}} and removes the account. The audit log keeps its entries.</p>
+  <form method="post" action="{{.Path}}/delete" class="row" data-confirm="Delete the user {{.U.Username}}?">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Your authenticator code <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required></label>
+    <button type="submit" class="danger">Delete user</button>
+  </form>
+</section>
+{{end}}
+{{end}}

@@ -4,106 +4,60 @@ import (
 	"cmp"
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"sort"
-	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sentinel-communications/minirmm-open/internal/server/pve"
 	"github.com/sentinel-communications/minirmm-open/internal/server/store"
 )
 
-// --- settings ---
-
 const (
-	pveSettingKey  = "proxmox"
-	pveSyncKey     = "proxmox.sync"
-	pveSecretAAD   = "setting:proxmox.token_secret"
 	pveSyncEvery   = 10 * time.Minute
 	snapTimeout    = 30 * time.Minute // a snapshot task that runs longer counts as failed
 	lockRetryAfter = 2 * time.Minute
+	pveAtOnce      = 4 // clusters asked at the same time
 )
 
-// pveSettings is the "proxmox" setting. The token secret is sealed.
-type pveSettings struct {
-	URL           string `json:"url"`
-	TokenID       string `json:"token_id"`
-	Secret        string `json:"secret_sealed,omitempty"`
-	Fingerprint   string `json:"fingerprint"`
-	RetentionDays int    `json:"retention_days"`
-	// RelupRetentionDays: release-upgrade snapshots (minirmm-relup-*) are
-	// kept this long after a successful upgrade; after a failed one, until
-	// an admin clears it.
-	RelupRetentionDays int `json:"relup_retention_days,omitempty"`
-	// Method: "" (the API token) or "agent" (node agents take snapshots
-	// with pve-snapshot jobs; no token).
-	Method string `json:"method,omitempty"`
-}
+// --- connections ---
 
-const pveMethodAgent = "agent"
+// clusterSecret is what a cluster's token secret is sealed for.
+func clusterSecret(id int64) string { return fmt.Sprintf("cluster:%d:token_secret", id) }
 
-func (c *pveSettings) agentMode() bool { return c.Method == pveMethodAgent }
-
-func (c *pveSettings) configured() bool { return c.URL != "" && c.TokenID != "" && c.Secret != "" }
-
-// pveSync is the result of the last sync.
-type pveSync struct {
-	At     time.Time `json:"at"`
-	Error  string    `json:"error"`
-	Guests int       `json:"guests"`
-	Mapped int       `json:"mapped"`
-}
-
-func (s *Server) pveSettings(ctx context.Context) (*pveSettings, error) {
-	c := &pveSettings{RetentionDays: 7, RelupRetentionDays: 7}
-	raw, err := s.st.GetSetting(ctx, pveSettingKey)
-	if errors.Is(err, store.ErrNotFound) {
-		return c, nil
-	} else if err != nil {
-		return nil, err
-	}
-	if err := json.Unmarshal([]byte(raw), c); err != nil {
-		return nil, fmt.Errorf("proxmox setting: %w", err)
-	}
-	if c.RetentionDays <= 0 {
-		c.RetentionDays = 7
-	}
-	if c.RelupRetentionDays <= 0 {
-		c.RelupRetentionDays = 7
-	}
-	return c, nil
-}
-
-func (s *Server) savePVESettings(ctx context.Context, c *pveSettings) error {
-	b, _ := json.Marshal(c)
-	return s.st.SetSetting(ctx, pveSettingKey, string(b))
-}
-
-func (s *Server) lastSync(ctx context.Context) pveSync {
-	var st pveSync
-	if raw, err := s.st.GetSetting(ctx, pveSyncKey); err == nil {
-		_ = json.Unmarshal([]byte(raw), &st)
-	}
-	return st
-}
-
-// pveClient returns a client, or nil when Proxmox is not set up.
-func (s *Server) pveClient(ctx context.Context) (*pve.Client, *pveSettings, error) {
-	c, err := s.pveSettings(ctx)
-	if err != nil || !c.configured() {
-		return nil, c, err
-	}
-	secret, err := s.box.Open(c.Secret, pveSecretAAD)
+// pveClient returns a client for a cluster with an API token.
+func (s *Server) pveClient(c *store.Cluster) (*pve.Client, error) {
+	secret, err := s.box.Open(c.Secret, clusterSecret(c.ID))
 	if err != nil {
-		return nil, c, fmt.Errorf("cannot decrypt the Proxmox token secret (was secret.key replaced?): %w", err)
+		return nil, fmt.Errorf("cannot decrypt the Proxmox token secret (was secret.key replaced?): %w", err)
 	}
-	cl, err := pve.New(pve.Config{URL: c.URL, TokenID: c.TokenID, Secret: secret, Fingerprint: c.Fingerprint, RootCAs: s.pveRoots})
-	return cl, c, err
+	return pve.New(pve.Config{URL: c.URL, TokenID: c.TokenID, Secret: secret, Fingerprint: c.Fingerprint, RootCAs: s.pveRoots})
+}
+
+// clusterOf is the cluster of the guest that a host is, or nil.
+func (s *Server) clusterOf(ctx context.Context, a *store.Agent) (*store.Cluster, error) {
+	if !a.Guest() {
+		return nil, nil
+	}
+	c, err := s.st.GetCluster(ctx, a.PVECluster)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	return c, err
+}
+
+// guestLink opens a host's guest in the Proxmox web interface; "" if the
+// address isn't known.
+func guestLink(c *store.Cluster, a *store.Agent) string {
+	if c == nil || c.URL == "" || !a.Guest() {
+		return ""
+	}
+	return pve.GuestURL(c.URL, pve.Guest{VMID: a.PVEVMID, Type: a.PVEType})
 }
 
 // serverFingerprint fetches the certificate a Proxmox URL presents, without
@@ -130,9 +84,9 @@ func serverFingerprint(ctx context.Context, rawURL string) (string, error) {
 	return pve.Fingerprint(cs.PeerCertificates[0]), nil
 }
 
-// --- sync and mapping ---
+// --- sync ---
 
-// pveWorker syncs guests and applies age-based retention.
+// pveWorker reads the clusters' guests and applies age-based retention.
 func (s *Server) pveWorker(ctx context.Context) {
 	t := time.NewTicker(pveSyncEvery)
 	defer t.Stop()
@@ -146,26 +100,15 @@ func (s *Server) pveWorker(ctx context.Context) {
 	}
 }
 
-// PVEOnce syncs guests and mappings, then deletes MiniRMM snapshots older
-// than the retention age (tests call it).
+// PVEOnce syncs all clusters, then deletes the snapshots that are older than
+// their cluster keeps them (tests call it).
 func (s *Server) PVEOnce(ctx context.Context, now time.Time) {
 	s.pveMu.Lock()
 	defer s.pveMu.Unlock()
-	if c, err := s.pveSettings(ctx); err == nil && c.agentMode() {
-		s.pveAgentOnce(ctx, c, now)
-		return
-	}
-	cl, cfg, err := s.pveClient(ctx)
+	vs, err := s.syncClusters(ctx, 0, now)
 	if err != nil {
-		s.log.Error("proxmox", "err", err)
-		return
-	}
-	if cl == nil {
-		return
-	}
-	if err := s.syncGuests(ctx, cl, now); err != nil {
 		if ctx.Err() == nil {
-			s.log.Warn("proxmox sync failed", "err", err)
+			s.log.Error("proxmox sync", "err", err)
 		}
 		return
 	}
@@ -173,195 +116,156 @@ func (s *Server) PVEOnce(ctx context.Context, now time.Time) {
 	if err != nil {
 		return
 	}
-	for _, a := range agents {
-		if a.Revoked() || !a.Guest() {
-			continue
-		}
-		s.pruneGuest(ctx, cl, a, 0, time.Duration(cfg.RetentionDays)*24*time.Hour, now)
-	}
+	eachCluster(vs, func(v *clusterView) { s.pruneOld(ctx, v, agents, now) })
 }
 
-// syncGuests reads every guest's config and maps agents to guests: VMs by
-// SMBIOS UUID, then any guest by MAC address. A host matching several
-// guests, or two hosts matching one guest, is left unmapped with a note
-// instead of guessed. Manual mappings and "not a guest" are kept.
-func (s *Server) syncGuests(ctx context.Context, cl *pve.Client, now time.Time) error {
+// eachCluster runs f for the clusters, a few at the same time: one that
+// doesn't answer must not hold up the others.
+func eachCluster(vs []*clusterView, f func(v *clusterView)) {
+	var wg sync.WaitGroup
+	room := make(chan struct{}, pveAtOnce)
+	for _, v := range vs {
+		room <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-room }()
+			f(v)
+		})
+	}
+	wg.Wait()
+}
+
+// syncClusters reads the guests of a cluster (0: of all), and matches all
+// hosts anew. s.pveMu is held. A cluster that can't be read keeps the guests
+// it had, and says why (Cluster.SyncError).
+func (s *Server) syncClusters(ctx context.Context, only int64, now time.Time) ([]*clusterView, error) {
+	if err := s.sortNodes(ctx); err != nil {
+		return nil, err
+	}
+	vs, err := s.clusterViews(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var known []*store.Cluster // as they were: several are asked at once
+	for _, v := range vs {
+		c := *v.C
+		known = append(known, &c)
+	}
+	eachCluster(vs, func(v *clusterView) {
+		if only != 0 && v.C.ID != only {
+			return
+		}
+		read := s.syncByAgents
+		if v.C.Token() {
+			read = func(ctx context.Context, v *clusterView) error { return s.syncByToken(ctx, v, known) }
+		}
+		problem := ""
+		if err := read(ctx, v); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			problem = err.Error()
+			if v.C.SyncError != problem {
+				s.log.Warn("proxmox sync failed", "cluster", v.C.Title(), "err", err)
+			}
+		}
+		v.C.SyncAt, v.C.SyncError = now, problem
+		if err := s.st.SetClusterSync(ctx, v.C.ID, now, problem); err != nil && ctx.Err() == nil {
+			s.log.Error("proxmox sync", "cluster", v.C.Title(), "err", err)
+		}
+	})
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return vs, s.matchGuests(ctx, now)
+}
+
+// syncByToken reads a cluster's guests with their configs through the API.
+func (s *Server) syncByToken(ctx context.Context, v *clusterView, known []*store.Cluster) error {
+	cl, err := s.pveClient(v.C)
+	if err != nil {
+		return err
+	}
+	if err := s.checkIdentity(ctx, cl, v, known); err != nil {
+		return err
+	}
 	gs, err := cl.Guests(ctx)
 	if err != nil {
-		s.saveSync(ctx, pveSync{At: now, Error: err.Error()})
 		return err
 	}
 	rows := make([]store.PVEGuest, 0, len(gs))
 	for i := range gs {
 		g := &gs[i]
 		if err := cl.LoadConfig(ctx, g); err != nil {
-			s.log.Warn("proxmox: cannot read guest config", "vmid", g.VMID, "err", err)
+			s.log.Warn("proxmox: cannot read guest config", "cluster", v.C.Title(), "vmid", g.VMID, "err", err)
 		}
-		rows = append(rows, store.PVEGuest{VMID: g.VMID, Node: g.Node, Type: g.Type, Name: g.Name, Status: g.Status, UUID: g.UUID, MACs: g.MACs, Lock: g.Lock})
+		rows = append(rows, apiGuest(v.C, g))
 	}
-	if err := s.st.ReplaceGuests(ctx, rows, now); err != nil {
-		return err
-	}
-	mapped, err := s.mapAgents(ctx, rows, nil)
+	return s.st.ReplaceGuests(ctx, v.C.ID, rows, time.Now())
+}
+
+// apiGuest is a guest from the API as it is stored.
+func apiGuest(c *store.Cluster, g *pve.Guest) store.PVEGuest {
+	return store.PVEGuest{Cluster: c.ID, VMID: g.VMID, Node: g.Node, Type: g.Type, Name: g.Name, Status: g.Status, UUID: g.UUID, MACs: g.MACs, Lock: g.Lock, SyncedAt: time.Now()}
+}
+
+// checkIdentity asks which cluster answers at the address. Another one's
+// guests have the same numbers, so nothing is taken from it.
+func (s *Server) checkIdentity(ctx context.Context, cl *pve.Client, v *clusterView, known []*store.Cluster) error {
+	id, err := cl.Identity(ctx)
 	if err != nil {
 		return err
 	}
-	s.saveSync(ctx, pveSync{At: now, Guests: len(rows), Mapped: mapped})
-	return nil
+	c := v.C
+	if why := otherThan(c, id, known); why != "" {
+		return errors.New(why + ". Nothing was read. If only the root certificate of the cluster is new, enter the API token again in its settings")
+	}
+	if len(v.Nodes) > 0 {
+		return nil // its node agents know more
+	}
+	was := *c
+	takeIdentity(c, id)
+	if c.Ident == was.Ident && c.Name == was.Name && c.Alone == was.Alone && slices.Equal(c.Members, was.Members) {
+		return nil
+	}
+	return s.st.SaveClusterIdent(ctx, c)
 }
 
-func (s *Server) saveSync(ctx context.Context, st pveSync) {
-	b, _ := json.Marshal(st)
-	_ = s.st.SetSetting(ctx, pveSyncKey, string(b))
+// otherThan says why what answers is not the cluster c, or "".
+func otherThan(c *store.Cluster, id *pve.Identity, known []*store.Cluster) string {
+	if c.Ident == "" {
+		for _, o := range known {
+			if o.ID != c.ID && sameIdentity(o, id) {
+				return "the " + o.Kind() + " " + o.Title() + " answers at " + c.URL + ", which MiniRMM knows already: enter the token there, and remove this entry"
+			}
+		}
+	}
+	renamed := c.Alone && id.Alone && id.ID != "" && c.Ident == id.ID
+	if c.Ident != "" && id.ID != "" && c.Ident != id.ID || !renamed && len(c.Members) > 0 && !share(c.Members, id.Nodes) {
+		return "another cluster answers at " + c.URL + " (" + identityText(id) + "): add that one by itself, in Settings → Proxmox"
+	}
+	return ""
 }
 
-type mapping struct {
-	vmid int
-	note string
+func takeIdentity(c *store.Cluster, id *pve.Identity) {
+	c.Ident, c.Name, c.Alone, c.Members = cmp.Or(id.ID, c.Ident), cmp.Or(id.Name, c.Name), id.Alone, id.Nodes
 }
 
-// mapAgents maps hosts to guests; left are guests MiniRMM knows of but does
-// not work with: a host that is one of those gets a note.
-func (s *Server) mapAgents(ctx context.Context, guests []store.PVEGuest, left []leftGuest) (int, error) {
-	agents, err := s.st.ListAgents(ctx)
-	if err != nil {
-		return 0, err
-	}
-	elsewhere := newLeftOut(left)
-	byID := map[int]store.PVEGuest{}
-	byUUID := map[string][]int{}
-	byMAC := map[string][]int{}
-	for _, g := range guests {
-		byID[g.VMID] = g
-		if g.UUID != "" {
-			byUUID[g.UUID] = append(byUUID[g.UUID], g.VMID)
-		}
-		for _, m := range g.MACs {
-			byMAC[m] = appendUnique(byMAC[m], g.VMID)
-		}
-	}
-	want := map[string]mapping{}
-	owners := map[int][]string{} // vmid -> agents that matched it automatically
-	for _, a := range agents {
-		if a.Revoked() || a.Role == "pve-node" || a.PVEMap == store.MapNone {
-			continue
-		}
-		if a.PVEMap == store.MapManual {
-			continue
-		}
-		var cands []int
-		how := ""
-		if u := strings.ToLower(a.SMBIOSUUID); u != "" && len(byUUID[u]) > 0 {
-			cands, how = byUUID[u], "SMBIOS UUID"
-		} else {
-			for _, m := range a.MACs {
-				for _, id := range byMAC[strings.ToLower(m)] {
-					cands = appendUnique(cands, id)
-				}
-			}
-			how = "MAC address"
-		}
-		switch len(cands) {
-		case 0:
-			want[a.ID] = mapping{note: cmp.Or(elsewhere.why(a, store.PVEGuest{}), "no Proxmox guest matches its SMBIOS UUID or MAC addresses")}
-		case 1:
-			if why := elsewhere.why(a, byID[cands[0]]); why != "" {
-				want[a.ID] = mapping{note: why}
-				continue
-			}
-			want[a.ID] = mapping{vmid: cands[0], note: "matched by " + how}
-			owners[cands[0]] = append(owners[cands[0]], a.ID)
-		default:
-			sort.Ints(cands)
-			ids := make([]string, len(cands))
-			for i, c := range cands {
-				ids[i] = strconv.Itoa(c)
-			}
-			want[a.ID] = mapping{note: "its " + how + " matches several guests (" + strings.Join(ids, ", ") + "); map it by hand"}
-		}
-	}
-	// Manual mappings also claim their guest.
-	names := map[string]string{}
-	for _, a := range agents {
-		names[a.ID] = hostLabel(a)
-		if a.PVEMap == store.MapManual && !a.Revoked() {
-			owners[a.PVEVMID] = append(owners[a.PVEVMID], a.ID)
-		}
-	}
-	for vmid, ids := range owners {
-		if len(ids) < 2 {
-			continue
-		}
-		var hs []string
-		for _, id := range ids {
-			hs = append(hs, names[id])
-		}
-		sort.Strings(hs)
-		for _, id := range ids {
-			if m, ok := want[id]; ok { // automatic ones only; manual stays
-				m.vmid, m.note = 0, fmt.Sprintf("guest %d also matches %s (a duplicate UUID or MAC, e.g. a clone); map it by hand", vmid, strings.Join(hs, ", "))
-				want[id] = m
-			}
-		}
-	}
-	mapped := 0
-	for _, a := range agents {
-		if a.Revoked() || a.Role == "pve-node" {
-			continue
-		}
-		switch a.PVEMap {
-		case store.MapNone:
-			continue
-		case store.MapManual:
-			// Keep it; follow the guest if it moved to another node.
-			g, ok := byID[a.PVEVMID]
-			if why := elsewhere.why(a, g); why != "" {
-				if a.PVENote != why {
-					if err := s.st.SetAgentGuest(ctx, a.ID, a.PVEVMID, a.PVENode, a.PVEType, store.MapManual, why); err != nil {
-						return 0, err
-					}
-				}
-			} else if ok {
-				mapped++
-				if g.Node != a.PVENode || g.Type != a.PVEType || a.PVENote != "" {
-					if err := s.st.SetAgentGuest(ctx, a.ID, g.VMID, g.Node, g.Type, store.MapManual, ""); err != nil {
-						return 0, err
-					}
-				}
-			} else if a.PVENote == "" {
-				if err := s.st.SetAgentGuest(ctx, a.ID, a.PVEVMID, a.PVENode, a.PVEType, store.MapManual, fmt.Sprintf("guest %d is no longer in the cluster", a.PVEVMID)); err != nil {
-					return 0, err
-				}
-			}
-			continue
-		}
-		m := want[a.ID]
-		if m.vmid == 0 {
-			if a.PVEVMID != 0 || a.PVEMap != "" || a.PVENote != m.note {
-				if err := s.st.SetAgentGuest(ctx, a.ID, 0, "", "", "", m.note); err != nil {
-					return 0, err
-				}
-			}
-			continue
-		}
-		mapped++
-		g := byID[m.vmid]
-		if a.PVEVMID != g.VMID || a.PVENode != g.Node || a.PVEType != g.Type || a.PVEMap != store.MapAuto || a.PVENote != m.note {
-			if err := s.st.SetAgentGuest(ctx, a.ID, g.VMID, g.Node, g.Type, store.MapAuto, m.note); err != nil {
-				return 0, err
-			}
-		}
-	}
-	return mapped, nil
+// sameIdentity reports whether an entry is the cluster that answered. A node
+// that was separated from its cluster keeps the root certificate, so the
+// nodes have to fit too.
+func sameIdentity(c *store.Cluster, id *pve.Identity) bool {
+	return id.ID != "" && c.Ident == id.ID && (len(c.Members) == 0 || share(c.Members, id.Nodes))
 }
 
-func appendUnique(l []int, v int) []int {
-	for _, x := range l {
-		if x == v {
-			return l
-		}
+func identityText(id *pve.Identity) string {
+	nodes := "node " + strings.Join(id.Nodes, ", ")
+	if len(id.Nodes) != 1 {
+		nodes = "nodes " + strings.Join(id.Nodes, ", ")
 	}
-	return append(l, v)
+	if id.Name == "" || id.Alone {
+		return nodes
+	}
+	return id.Name + ", " + nodes
 }
 
 // --- snapshots in a run ---
@@ -380,24 +284,23 @@ func (s *Server) beforePatch(ctx context.Context, r *store.Run, h *store.RunHost
 	if a.PVEMap == store.MapNone {
 		return snapProceed, "no snapshot: not a Proxmox guest", nil
 	}
-	if c, err := s.pveSettings(ctx); err != nil {
-		return 0, "", err
-	} else if c.agentMode() {
-		return s.beforePatchAgent(ctx, r, h, a, now)
-	}
-	cl, _, err := s.pveClient(ctx)
+	c, err := s.clusterOf(ctx, a)
 	if err != nil {
 		return 0, "", err
 	}
-	if cl == nil {
-		return s.snapFallback(ctx, r, h, a, nil, nil, "Proxmox is not set up (Settings → Proxmox)", false, now)
-	}
-	if !a.Guest() {
+	if c == nil {
 		why := "not mapped to a Proxmox guest"
 		if a.PVENote != "" {
 			why += ": " + a.PVENote
 		}
-		return s.snapFallback(ctx, r, h, a, cl, nil, why, false, now)
+		return s.snapFallback(ctx, r, h, a, nil, nil, why, false, now)
+	}
+	if !c.Token() {
+		return s.beforePatchAgent(ctx, r, h, a, c, now)
+	}
+	cl, err := s.pveClient(c)
+	if err != nil {
+		return s.snapFallback(ctx, r, h, a, nil, nil, err.Error(), true, now)
 	}
 	g, err := cl.Find(ctx, a.PVEVMID)
 	if err == nil {
@@ -405,6 +308,11 @@ func (s *Server) beforePatch(ctx context.Context, r *store.Run, h *store.RunHost
 	}
 	if err != nil {
 		return s.snapFallback(ctx, r, h, a, cl, nil, "cannot reach the guest in Proxmox: "+err.Error(), true, now)
+	}
+	if why, err := s.notIt(ctx, a, apiGuest(c, g), now); err != nil {
+		return 0, "", err
+	} else if why != "" {
+		return s.snapFallback(ctx, r, h, a, nil, nil, "not its Proxmox guest: "+why, false, now)
 	}
 	if g.Lock != "" {
 		return s.lockedWait(h, g.Lock, now), "", nil
@@ -429,7 +337,7 @@ func (s *Server) beforePatch(ctx context.Context, r *store.Run, h *store.RunHost
 	if err != nil {
 		return s.snapFallback(ctx, r, h, a, cl, g, "snapshot failed: "+err.Error(), true, now)
 	}
-	sn := &store.Snapshot{AgentID: a.ID, RunID: r.ID, Kind: "snapshot", VMID: g.VMID, Node: g.Node, Type: g.Type, Name: name, UPID: upid, State: store.SnapRunning, CreatedAt: now}
+	sn := &store.Snapshot{AgentID: a.ID, RunID: r.ID, Kind: "snapshot", Cluster: c.ID, VMID: g.VMID, Node: g.Node, Type: g.Type, Name: name, UPID: upid, State: store.SnapRunning, CreatedAt: now}
 	if err := s.st.AddSnapshot(ctx, sn); err != nil {
 		return 0, "", err
 	}
@@ -480,7 +388,7 @@ func (s *Server) snapFallback(ctx context.Context, r *store.Run, h *store.RunHos
 			h.State, h.Detail = store.HostSkipped, "skipped: "+why+"; vzdump failed: "+err.Error()
 			return snapFinal, "", nil
 		}
-		sn := &store.Snapshot{AgentID: a.ID, RunID: r.ID, Kind: "vzdump", VMID: g.VMID, Node: g.Node, Type: g.Type, Name: p.VzdumpStorage, UPID: upid, State: store.SnapRunning, CreatedAt: now}
+		sn := &store.Snapshot{AgentID: a.ID, RunID: r.ID, Kind: "vzdump", Cluster: a.PVECluster, VMID: g.VMID, Node: g.Node, Type: g.Type, Name: p.VzdumpStorage, UPID: upid, State: store.SnapRunning, CreatedAt: now}
 		if err := s.st.AddSnapshot(ctx, sn); err != nil {
 			return 0, "", err
 		}
@@ -515,9 +423,8 @@ func (s *Server) followSnapshot(ctx context.Context, r *store.Run, h *store.RunH
 	if strings.HasPrefix(sn.UPID, "job:") {
 		t, err = s.snapJobStatus(ctx, sn)
 	} else {
-		cl, _, err = s.pveClient(ctx)
-		if err != nil || cl == nil {
-			h.State, h.Detail = store.HostFailed, "Proxmox settings removed while a snapshot was running"
+		if cl, err = s.clientOf(ctx, sn); err != nil {
+			h.State, h.Detail = store.HostFailed, "the snapshot was running when "+err.Error()
 			return s.st.UpdateRunHost(ctx, h)
 		}
 		s.offLock(ctx, r, func() { t, err = cl.TaskStatus(ctx, sn.UPID) })
@@ -617,6 +524,86 @@ func joinDetail(a, b string) string {
 
 // --- retention ---
 
+// clientOf returns a client for the cluster where a snapshot was taken.
+func (s *Server) clientOf(ctx context.Context, sn *store.Snapshot) (*pve.Client, error) {
+	c, err := s.st.GetCluster(ctx, sn.Cluster)
+	if errors.Is(err, store.ErrNotFound) || err == nil && !c.Token() {
+		return nil, errors.New("the API token of its cluster was removed")
+	} else if err != nil {
+		return nil, err
+	}
+	return s.pveClient(c)
+}
+
+// pruneOld deletes the snapshots that are older than their cluster keeps
+// them. Through node agents, and where a host is no longer the guest it was,
+// it goes by the records: a snapshot that nobody deletes fills up the
+// storage.
+func (s *Server) pruneOld(ctx context.Context, v *clusterView, agents []*store.Agent, now time.Time) {
+	var cl *pve.Client
+	maxAge := time.Duration(v.C.KeepDays) * 24 * time.Hour
+	seen := map[int]bool{}
+	if v.C.Token() {
+		if v.C.SyncError != "" {
+			return // no answer, or not from this cluster
+		}
+		var err error
+		if cl, err = s.pveClient(v.C); err != nil {
+			return
+		}
+		for _, a := range agents {
+			if !a.Revoked() && a.Guest() && a.PVECluster == v.C.ID {
+				s.pruneGuest(ctx, cl, a, 0, maxAge, now)
+				seen[a.PVEVMID] = true
+			}
+		}
+	}
+	old, err := s.st.SnapshotsBefore(ctx, v.C.ID, now.Add(-maxAge))
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Warn("snapshot retention", "err", err)
+		}
+		return
+	}
+	for _, sn := range old {
+		if !pve.Ours(sn.Name) || seen[sn.VMID] {
+			continue
+		}
+		why := fmt.Sprintf("older than %d days", v.C.KeepDays)
+		if cl == nil {
+			s.dropSnapshot(ctx, v, sn, why)
+			continue
+		}
+		dctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+		if g, err := cl.Find(dctx, sn.VMID); err == nil {
+			s.dropByToken(dctx, cl, v.C.ID, g, sn.Name, sn.AgentID, why)
+		}
+		cancel()
+	}
+}
+
+// dropByToken deletes one snapshot through the API.
+func (s *Server) dropByToken(ctx context.Context, cl *pve.Client, cluster int64, g *pve.Guest, name, agentID, why string) {
+	upid, err := cl.DeleteSnapshot(ctx, g, name)
+	if err == nil {
+		var t pve.Task
+		t, err = cl.WaitTask(ctx, upid, 2*time.Second)
+		if err == nil && !t.OK() {
+			err = errors.New(t.ExitStatus)
+		}
+	}
+	if err != nil && strings.Contains(err.Error(), "does not exist") {
+		err = nil // somebody was faster
+	}
+	if err != nil {
+		s.log.Warn("snapshot retention: delete failed", "cluster", cluster, "vmid", g.VMID, "name", name, "err", err)
+		return
+	}
+	_ = s.st.MarkSnapshotDeleted(ctx, cluster, g.VMID, name)
+	_ = s.st.Audit(ctx, "system", "snapshot.delete", agentID, fmt.Sprintf("vmid=%d name=%s (%s)", g.VMID, name, why), "")
+	s.log.Info("snapshot deleted", "cluster", cluster, "vmid", g.VMID, "name", name, "why", why)
+}
+
 // pruneGuest deletes MiniRMM's snapshots of a guest beyond the newest keep
 // (keep 0: no count limit) and older than maxAge (0: no age limit).
 // Snapshots not named minirmm-* are never touched.
@@ -650,21 +637,7 @@ func (s *Server) pruneGuest(ctx context.Context, cl *pve.Client, a *store.Agent,
 		default:
 			continue
 		}
-		upid, err := cl.DeleteSnapshot(ctx, g, sn.Name)
-		if err == nil {
-			var t pve.Task
-			t, err = cl.WaitTask(ctx, upid, 2*time.Second)
-			if err == nil && !t.OK() {
-				err = errors.New(t.ExitStatus)
-			}
-		}
-		if err != nil {
-			s.log.Warn("snapshot retention: delete failed", "vmid", g.VMID, "name", sn.Name, "err", err)
-			continue
-		}
-		_ = s.st.MarkSnapshotDeleted(ctx, g.VMID, sn.Name)
-		_ = s.st.Audit(ctx, "system", "snapshot.delete", a.ID, fmt.Sprintf("vmid=%d name=%s (%s)", g.VMID, sn.Name, why), "")
-		s.log.Info("snapshot deleted", "vmid", g.VMID, "name", sn.Name, "why", why)
+		s.dropByToken(ctx, cl, a.PVECluster, g, sn.Name, a.ID, why)
 	}
 }
 
@@ -678,16 +651,16 @@ func (s *Server) afterPatch(ctx context.Context, r *store.Run, h *store.RunHost)
 		return
 	}
 	a, err := s.st.GetAgent(ctx, h.AgentID)
-	if err != nil || !a.Guest() {
+	if err != nil {
 		return
 	}
-	if c, err := s.pveSettings(ctx); err == nil && c.agentMode() {
+	c, err := s.clusterOf(ctx, a)
+	if err != nil || c == nil {
+		return
+	}
+	if !c.Token() {
 		s.pruneAgent(ctx, a, r.Policy.SnapshotKeep)
-		return
+	} else if cl, err := s.pveClient(c); err == nil {
+		s.pruneGuest(ctx, cl, a, r.Policy.SnapshotKeep, 0, time.Now())
 	}
-	cl, _, err := s.pveClient(ctx)
-	if err != nil || cl == nil {
-		return
-	}
-	s.pruneGuest(ctx, cl, a, r.Policy.SnapshotKeep, 0, time.Now())
 }

@@ -112,9 +112,9 @@ func (s *Server) newLayout(ctx context.Context, agents []*store.Agent) (*layout,
 	if l.maintenance, err = s.st.ListMaintenance(ctx); err != nil {
 		return nil, err
 	}
-	var cv *clusterView
+	var clusters []*clusterView
 	if slices.ContainsFunc(agents, (*store.Agent).Guest) {
-		if cv, err = s.clusterView(ctx); err != nil {
+		if clusters, err = s.clusterViews(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -123,8 +123,8 @@ func (s *Server) newLayout(ctx context.Context, agents []*store.Agent) (*layout,
 			continue
 		}
 		p := place{name: hostLabel(a), group: a.GroupID}
-		if cv != nil && a.Guest() {
-			if n := cv.on[a.PVEVMID]; n != nil && n.AgentID != a.ID {
+		if v := viewOf(clusters, a.PVECluster); v != nil && a.Guest() {
+			if n := v.on[a.PVEVMID]; n != nil && n.AgentID != a.ID {
 				p.node = thing{ID: n.AgentID}
 			}
 		}
@@ -269,7 +269,8 @@ type view struct {
 	agents map[string]*store.Agent // nil: looked up
 	open   []openMaintenance
 	states map[thing]*condition
-	busy   *string // see updating
+	busy   []string // see updating
+	asked  bool
 }
 
 // lookAt makes a view for the alert worker, which has the hosts at hand.
@@ -288,15 +289,18 @@ func (s *Server) lookAt(ctx context.Context, now time.Time, c *alertSettings, ag
 }
 
 // look makes a view for a device check or a page. When a switch goes down,
-// every device behind it asks within seconds, so they share the layout.
+// every device behind it asks within seconds, so they share the layout. A
+// login that may not see everything gets one of its own.
 func (s *Server) look(ctx context.Context, now time.Time) (*view, error) {
-	l := s.layout.Load()
-	if l == nil || time.Since(l.built) > layoutKept {
+	l, shared := s.layout.Load(), store.Everything(ctx)
+	if !shared || l == nil || time.Since(l.built) > layoutKept {
 		var err error
 		if l, err = s.newLayout(ctx, nil); err != nil {
 			return nil, err
 		}
-		s.layout.Store(l)
+		if shared {
+			s.layout.Store(l)
+		}
 	}
 	c, err := s.alertSettings(ctx)
 	if err != nil {
@@ -478,7 +482,7 @@ func (v *view) wait(ctx context.Context, t thing, gone silence, due time.Time, w
 		if err != nil {
 			return nil, err
 		}
-		if busy == p.node.ID {
+		if slices.Contains(busy, p.node.ID) {
 			name := v.l.places[p.node].name
 			return &held{Why: "its node " + name + " is being updated by a patch run", By: p.node, Name: name, Sure: true}, nil
 		}
@@ -526,17 +530,17 @@ func (v *view) wait(ctx context.Context, t thing, gone silence, due time.Time, w
 	return nil, nil
 }
 
-// updating returns the agent of the Proxmox node that a patch run works on
-// now, or "". Every guest behind a node asks.
-func (v *view) updating(ctx context.Context) (string, error) {
-	if v.busy == nil {
-		id, err := v.s.st.NodeInUpdate(ctx)
+// updating returns the agents of the Proxmox nodes that patch runs work on
+// now. Every guest behind a node asks.
+func (v *view) updating(ctx context.Context) ([]string, error) {
+	if !v.asked {
+		ids, err := v.s.st.NodesInUpdate(ctx)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
-		v.busy = &id
+		v.busy, v.asked = ids, true
 	}
-	return *v.busy, nil
+	return v.busy, nil
 }
 
 // text says what is going on, for the pages.

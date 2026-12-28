@@ -55,7 +55,7 @@
   <td>{{template "jobstatus" .Status}}{{if .ClosedByServer}} <span class="muted" title="closed by the server; a late result from the agent replaces it">*</span>{{end}}</td>
   <td>{{if isZero .StartedAt}}–{{else}}{{date .StartedAt}}{{end}}</td>
   <td class="num">{{durationShort .Duration}}</td>
-  <td><a href="/jobs/{{.ID}}">{{if .Open}}{{if eq .Status "running"}}live output{{else}}details{{end}}{{else}}output{{end}}</a></td>
+  <td>{{if or $.Scripts (ne .Type "script")}}<a href="/jobs/{{.ID}}">{{if .Open}}{{if eq .Status "running"}}live output{{else}}details{{end}}{{else}}output{{end}}</a>{{end}}</td>
 </tr>
 {{end}}
 </tbody>
@@ -69,11 +69,84 @@
 <thead><tr><th>Started</th><th>Group</th><th>Trigger</th><th>State</th><th>Summary</th><th></th></tr></thead>
 <tbody>
 {{range .}}
-<tr><td>{{date .StartedAt}}</td><td>{{.GroupName}}</td><td>{{.Trigger}}</td><td><span class="tag run-{{.State}}">{{.State}}</span></td><td>{{.Summary}}</td><td><a href="/runs/{{.ID}}">details</a></td></tr>
+<tr><td>{{date .StartedAt}}</td><td>{{.Title}}</td><td>{{.Trigger}}</td><td><span class="tag run-{{.State}}">{{.State}}</span></td><td>{{.Summary}}</td><td><a href="/runs/{{.ID}}">details</a></td></tr>
 {{end}}
 </tbody>
 </table>
 </div>
+{{end}}
+
+{{/* The Proxmox clusters (httpd.clusterRow), on two pages. */}}
+{{define "clusterrows"}}
+<div class="scroll">
+<table class="small">
+<thead><tr><th>Name</th><th>Kind</th><th>Nodes</th><th>PVE</th><th>Guests</th><th>Connection</th><th>Node updates</th></tr></thead>
+<tbody>
+{{range .Clusters}}
+<tr>
+  <td><a href="/cluster/{{.C.ID}}">{{.C.Title}}</a>{{if and .C.Label .C.Name (ne .C.Label .C.Name)}} <span class="muted">{{.C.Name}}</span>{{end}}</td>
+  <td>{{.C.Kind}}</td>
+  <td>{{.Nodes}}{{if lt .Agents .Nodes}} <span class="muted">({{if .Agents}}{{.Agents}} with an agent{{else}}no agents{{end}})</span>{{end}}</td>
+  <td>{{.Versions}}</td>
+  <td>{{.Guests}} <span class="muted">({{.Hosts}} here)</span></td>
+  <td>{{if .C.Token}}API token{{else}}node agents{{end}}{{if .C.SyncError}} · <span class="warn">{{.C.SyncError}}</span>{{else if not .C.SyncAt.IsZero}} <span class="muted">· read {{ago .C.SyncAt}}</span>{{end}}{{if $.Can "manage"}} · <a href="/cluster/{{.C.ID}}/settings">settings</a>{{end}}</td>
+  <td>{{if .Run}}<a href="/runs/{{.Run.ID}}">{{if .Waits}}waiting for its turn{{else}}running{{end}}</a>{{else if not .Agents}}<span class="muted">needs agents</span>{{else if .C.Updates}}on{{else}}off{{end}}</td>
+</tr>
+{{end}}
+</tbody>
+</table>
+</div>
+{{end}}
+
+{{/* Agents that say they are Proxmox nodes (httpd.claim). */}}
+{{define "nodeclaims"}}
+{{if .Waiting}}
+<section class="card">
+  <h2>Node agents waiting for confirmation</h2>
+  <p>These agents say they run on a Proxmox VE node. An agent reports its role itself, so a compromised guest could claim it too. Their cluster facts are not used, and they are left out of rolling updates, until you confirm each one. Check the host name and address first.</p>
+  <div class="scroll">
+  <table class="small">
+    <thead><tr><th>Host</th><th>Reports node</th><th>Address</th><th>Enrolled</th><th></th></tr></thead>
+    <tbody>
+    {{range .Waiting}}
+    <tr>
+      <td><a href="/hosts/{{.ID}}">{{.Hostname}}</a></td>
+      <td>{{.Node}}</td>
+      <td class="mono">{{.LastIP}}</td>
+      <td>{{date .EnrolledAt}}</td>
+      <td>{{if $.Can "manage"}}<form method="post" action="/hosts/{{.ID}}/node/confirm" class="inline" data-confirm="Confirm {{.Hostname}} ({{.LastIP}}) as a Proxmox node? Its facts then drive evacuation plans, guest mapping and snapshots.">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="small">Confirm as node</button>
+      </form>{{end}}</td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+</section>
+{{end}}
+{{end}}
+
+{{/* The connection to a cluster: .C is a store.Cluster. */}}
+{{define "tokenfields"}}
+<label>API URL (any of its nodes) <input name="url" value="{{.C.URL}}" placeholder="https://pve1.lan:8006"></label>
+<label>Token ID <input name="token_id" value="{{.C.TokenID}}" placeholder="minirmm@pve!rmm" autocomplete="off"></label>
+<label>Token secret <input name="secret" type="password" autocomplete="new-password" placeholder="{{if .C.Secret}}stored, leave empty to keep{{else}}the token's UUID{{end}}"></label>
+<label>Certificate SHA-256 fingerprint (for Proxmox's self-signed certificate; empty: trust the system's CAs)
+  <input name="fingerprint" value="{{.C.Fingerprint}}" placeholder="AB:CD:…" autocomplete="off"></label>
+{{end}}
+
+{{define "keepfields"}}
+<label>Delete MiniRMM snapshots after, days <input name="retention_days" type="number" min="1" max="365" value="{{.C.KeepDays}}"></label>
+<label>Keep release-upgrade snapshots after a successful upgrade, days <input name="relup_retention_days" type="number" min="1" max="365" value="{{.C.KeepRelupDays}}"></label>
+{{end}}
+
+{{define "tokenrights"}}
+<p>The token needs a Proxmox user with only these rights (see <code>docs/install.md</code>):</p>
+<ul>
+  <li>a role with <code>VM.Audit</code> (list guests, read their config) and <code>VM.Snapshot</code>, granted on path <code>/</code> with Propagate on;</li>
+  <li><b>privilege separation:</b> a token created in the web UI has it on by default, and then gets only rights granted to the token itself <em>and</em> to its user. Either untick it when creating the token, or add the role for the token too (Datacenter → Permissions → Add → API Token Permission). Without this, Proxmox shows the token no guests and reports no error;</li>
+  <li>only if a policy uses the vzdump fallback: <code>VM.Backup</code> on <code>/vms</code> and <code>Datastore.AllocateSpace</code> on the backup storage.</li>
+</ul>
 {{end}}
 
 {{/* One small line graph (httpd.chart), drawn by the server. */}}
@@ -116,6 +189,17 @@
 </div>
 {{end}}
 
+{{/* The choice of a role (httpd.roleForm). */}}
+{{define "rolefields"}}
+<fieldset class="roles"><legend>Role</legend>
+  {{range .Kinds}}<label class="check"><input type="radio" name="role" value="{{.ID}}" {{if eq .ID $.Now.Name}}checked{{end}} required> <span>{{.Name}} <span class="muted small">{{.About}}</span></span></label>
+  {{end}}
+  <p class="muted small">A manager or technician can also get these. Both give full control of every host, so tick them only for people you would give the root password.</p>
+  <label class="check"><input type="checkbox" name="console" value="1" {{if .Now.Console}}checked{{end}}> <span>Remote consoles <span class="muted small">and their recordings</span></span></label>
+  <label class="check"><input type="checkbox" name="scripts" value="1" {{if .Now.Scripts}}checked{{end}}> <span>Scripts <span class="muted small">write and run them, and see what they print</span></span></label>
+</fieldset>
+{{end}}
+
 {{/* The places in the patch order, as options; . is the chosen one. */}}
 {{define "places"}}{{$place := .}}{{range $i, $name := list "1 (first)" "2" "3" "4" "5 (normal)" "6" "7" "8" "9 (last)"}}<option value="{{inc $i}}" {{if eq (inc $i) $place}}selected{{end}}>{{$name}}</option>{{end}}{{end}}
 
@@ -134,7 +218,7 @@
 {{define "containergroups"}}{{range .Groups}}
 <section class="card">
   <div class="head"><h2>{{if .Project}}{{.Project}}{{else}}Not in a Compose project{{end}} {{if $.ShowHost}}<span class="muted small">on <a href="/hosts/{{.AgentID}}?tab=containers">{{.Hostname}}</a></span>{{end}}</h2>
-  {{if .Project}}{{if .CanUpdate}}<form method="post" action="/hosts/{{.AgentID}}/containers" class="inline nowrap" data-confirm="Update {{.Project}} on {{.Hostname}}? It pulls new images and restarts the containers that change. Changes made to its Compose files since its last start are applied too.">
+  {{if .Project}}{{if and .CanUpdate $.Update}}<form method="post" action="/hosts/{{.AgentID}}/containers" class="inline nowrap" data-confirm="Update {{.Project}} on {{.Hostname}}? It pulls new images and restarts the containers that change. Changes made to its Compose files since its last start are applied too.">
     <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="project" value="{{.Project}}">
     <input name="code" class="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" size="6" pattern="[0-9]{6}" placeholder="code" aria-label="Authenticator code" title="Your authenticator code" required>
     <button type="submit" class="small{{if not .Outdated}} ghost{{end}}">Update</button></form>{{end}}{{end}}</div>

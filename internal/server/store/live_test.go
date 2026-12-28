@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"errors"
 	"path/filepath"
 	"slices"
@@ -18,7 +17,7 @@ func liveFacts(host string, load float64, disk int64) api.Facts {
 
 func enrollTest(t *testing.T, st *Store, host string) string {
 	t.Helper()
-	id, _, err := st.EnrollAgent(context.Background(), Enrollment{TokenHash: HashSecret("t"), Facts: liveFacts(host, 0, 50)},
+	id, _, err := st.EnrollAgent(serverCtx, Enrollment{TokenHash: HashSecret("t"), Facts: liveFacts(host, 0, 50)},
 		func(string) (string, time.Time, error) { return "serial-" + host, time.Now().Add(time.Hour), nil })
 	if err != nil {
 		t.Fatal(err)
@@ -34,7 +33,7 @@ func TestListOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	ctx := context.Background()
+	ctx := serverCtx
 	ids := map[string]string{}
 	for _, name := range []string{"web2", "Alpha", "db", "WEB1", "beta", "Gone"} {
 		ids[name] = enrollTest(t, st, name)
@@ -63,7 +62,7 @@ func TestCheckinsWait(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := context.Background()
+	ctx := serverCtx
 	id := enrollTest(t, st, "one")
 	inDB := func(q string) (n int64) {
 		t.Helper()
@@ -189,14 +188,14 @@ func TestCheckinsWait(t *testing.T) {
 // doesn't keep the others' from being written.
 func TestCheckinsOfDeletedHosts(t *testing.T) {
 	st := openTest(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	gone, stays := enrollTest(t, st, "gone"), enrollTest(t, st, "stays")
 	for i := range 3 {
 		for _, id := range []string{gone, stays} {
 			if err := st.RecordCheckin(ctx, id, liveFacts("h", float64(i), 50), "192.0.2.1", "lan"); err != nil {
 				t.Fatal(err)
 			}
-			if err := st.SaveNodeFacts(ctx, id, &api.PVEFacts{Node: "pve1"}); err != nil {
+			if _, err := st.SaveNodeFacts(ctx, id, &api.PVEFacts{Node: "pve1"}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -230,7 +229,7 @@ func TestCheckinsOfDeletedHosts(t *testing.T) {
 // TestNodeFactsWait: Proxmox facts wait too, and readers get the newest.
 func TestNodeFactsWait(t *testing.T) {
 	st := openTest(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	id := enrollTest(t, st, "pve1")
 	f := liveFacts("pve1", 1, 50)
 	f.Role = api.RolePVENode
@@ -241,8 +240,9 @@ func TestNodeFactsWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, x := range []struct{ node, version string }{{"pve1", "1"}, {"pve1", "2"}, {"pve2", "3"}, {"pve2", "4"}} {
-		if err := st.SaveNodeFacts(ctx, id, &api.PVEFacts{Node: x.node, Version: x.version}); err != nil {
-			t.Fatal(err)
+		moved, err := st.SaveNodeFacts(ctx, id, &api.PVEFacts{Node: x.node, Version: x.version})
+		if err != nil || moved != (x.version == "1" || x.version == "3") {
+			t.Fatalf("saving %v: moved %t, %v", x, moved, err)
 		}
 		l, err := st.ListNodeFacts(ctx)
 		if err != nil || len(l) != 1 || l[0].Node != x.node || l[0].Facts.Version != x.version {

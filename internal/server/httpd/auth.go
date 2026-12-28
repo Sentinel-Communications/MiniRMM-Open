@@ -45,7 +45,7 @@ func (s *Server) loadSession(r *http.Request) (*store.Session, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	sess, err := s.st.GetSession(r.Context(), c.Value)
+	sess, err := s.st.GetSession(store.AsServer(r.Context()), c.Value)
 	if err != nil {
 		return nil, "", err
 	}
@@ -61,6 +61,7 @@ func (s *Server) notLoggedIn(w http.ResponseWriter, r *http.Request) {
 }
 
 // guard loads the session, checks CSRF on POST, and runs h if want(sess).
+// h runs for the server; require limits it.
 func (s *Server) guard(h http.HandlerFunc, want func(*store.Session) bool, otherwise func(http.ResponseWriter, *http.Request)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sess, cookie, err := s.loadSession(r)
@@ -79,31 +80,13 @@ func (s *Server) guard(h http.HandlerFunc, want func(*store.Session) bool, other
 			http.Error(w, "bad CSRF token; reload the page and try again", http.StatusForbidden)
 			return
 		}
-		ctx := context.WithValue(r.Context(), sessCtxKey{}, sessInfo{Session: sess, cookie: cookie})
+		ctx := store.AsServer(context.WithValue(r.Context(), sessCtxKey{}, sessInfo{Session: sess, cookie: cookie}))
 		if r.Method == http.MethodPost {
 			// A change runs to its end when the browser goes away: hanging
 			// up at the right moment must not lose its audit entry or alert.
 			ctx = context.WithoutCancel(ctx)
 		}
 		h(w, r.WithContext(ctx))
-	})
-}
-
-// requireSession admits fully logged-in sessions (password and TOTP).
-func (s *Server) requireSession(h http.HandlerFunc) http.Handler {
-	return s.guard(h, func(ss *store.Session) bool { return ss.MFAOK }, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet {
-			http.Redirect(w, r, "/login/totp", http.StatusSeeOther)
-			return
-		}
-		http.Error(w, "second login step not done", http.StatusUnauthorized)
-	})
-}
-
-// requirePending admits sessions between the password and TOTP steps.
-func (s *Server) requirePending(h http.HandlerFunc) http.Handler {
-	return s.guard(h, func(ss *store.Session) bool { return !ss.MFAOK }, func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/hosts", http.StatusSeeOther)
 	})
 }
 
@@ -519,6 +502,7 @@ type accountData struct {
 	CodesLeft     int
 	NewCodes      []string
 	MinPassLength int
+	Role          string
 }
 
 func (s *Server) accountPage(w http.ResponseWriter, r *http.Request, code int, flash, errMsg string, newCodes []string) {
@@ -531,7 +515,7 @@ func (s *Server) accountPage(w http.ResponseWriter, r *http.Request, code int, f
 	left, _ := s.st.UnusedRecoveryCodes(r.Context(), u.ID)
 	p := s.basePage(r, "account")
 	p.Flash, p.Error = flash, errMsg
-	s.ui.Render(w, code, "account", "", accountData{p, u, left, newCodes, minPasswordLen})
+	s.ui.Render(w, code, "account", "", accountData{p, u, left, newCodes, minPasswordLen, RoleText(si.Roles)})
 }
 
 func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
@@ -618,41 +602,16 @@ func (s *Server) handleNewRecoveryCodes(w http.ResponseWriter, r *http.Request) 
 
 // --- admin users ---
 
-type usersData struct {
-	page
-	Users    []*store.User
-	NewLink  string
-	LinkFor  string
-	LinkKind string
-}
-
-func (s *Server) usersPage(w http.ResponseWriter, r *http.Request, code int, d usersData) {
-	users, err := s.st.ListUsers(r.Context())
-	if err != nil {
-		s.pageError(w, r, err)
-		return
-	}
-	d.page = s.basePage(r, "users")
-	if d.Flash == "" {
-		d.Flash = r.URL.Query().Get("flash")
-	}
-	d.Users = users
-	s.ui.Render(w, code, "users", "", d)
-}
-
-func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
-	s.usersPage(w, r, http.StatusOK, usersData{})
-}
-
-// handleCreateSetupLink makes a link for a new admin, or a reset link for an
-// existing one. The admin never sees or sets another admin's password.
+// handleCreateSetupLink makes a link for a new account with a role, or a
+// reset link for an existing one. Nobody sees or sets another's password.
 func (s *Server) handleCreateSetupLink(w http.ResponseWriter, r *http.Request) {
 	si := sessionFrom(r)
 	ctx := r.Context()
 	username := strings.TrimSpace(r.PostFormValue("username"))
 	kind := r.PostFormValue("kind")
+	var role store.Role
 	fail := func(msg string) {
-		d := usersData{}
+		d := usersData{NewName: username, Role: roleForm{Now: role}}
 		d.Error = msg
 		s.usersPage(w, r, http.StatusBadRequest, d)
 	}
@@ -683,21 +642,30 @@ func (s *Server) handleCreateSetupLink(w http.ResponseWriter, r *http.Request) {
 		fail("Unknown link type.")
 		return
 	}
+	what := "a reset link for " + username
+	if kind == store.SetupNewUser {
+		var problem string
+		if role, problem = roleFromForm(r); problem != "" {
+			fail(problem)
+			return
+		}
+		what = "a setup link for the new account " + username + " (" + RoleText([]store.Role{role}) + ")"
+	}
 	if !s.needCode(w, r, "user.setup-link", "", "/users") {
 		return
 	}
-	tok, err := s.st.CreateSetupLink(ctx, username, kind, si.Username, setupLinkTTL)
+	tok, err := s.st.CreateSetupLink(ctx, username, kind, role, si.Username, setupLinkTTL)
 	if err != nil {
 		s.pageError(w, r, err)
 		return
 	}
-	_ = s.st.Audit(ctx, si.Username, "user.setup-link", "", "kind="+kind+" user="+username, remoteIP(r))
-	verb := "a setup link for a new admin, "
-	if kind == store.SetupReset {
-		verb = "a reset link for the admin "
+	detail := "kind=" + kind + " user=" + username
+	if kind == store.SetupNewUser {
+		detail += fmt.Sprintf(" role=%q", RoleText([]store.Role{role}))
 	}
-	s.adminChanged(r, "/users", si.Username+" made "+verb+username, si.Username+" made "+verb+username+", from "+remoteIP(r)+".")
-	what := "Send this link to " + username + " over a channel you trust. It works once, for 24 hours."
+	_ = s.st.Audit(ctx, si.Username, "user.setup-link", "", detail, remoteIP(r))
+	s.adminChanged(r, "/users", si.Username+" made "+what, si.Username+" made "+what+", from "+remoteIP(r)+".")
+	what = "Send this link to " + username + " over a channel you trust. It works once, for 24 hours."
 	if kind == store.SetupReset {
 		what += " Using it sets a new password and removes their authenticator and recovery codes; their current password keeps working until then."
 	}
@@ -723,17 +691,17 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrNotFound):
 		s.notFound(w, r)
 		return
-	case errors.Is(err, store.ErrLastUser):
+	case errors.Is(err, store.ErrLastAdmin):
 		d := usersData{}
-		d.Error = "That is the last admin account."
+		d.Error = "That is the last server admin."
 		s.usersPage(w, r, http.StatusBadRequest, d)
 		return
 	case err != nil:
 		s.pageError(w, r, err)
 		return
 	}
-	s.log.Info("admin user deleted", "user", name, "by", si.Username)
+	s.log.Info("user deleted", "user", name, "by", si.Username)
 	_ = s.st.Audit(r.Context(), si.Username, "user.delete", "", "user="+name, remoteIP(r))
-	s.adminChanged(r, "/users", "Admin "+name+" deleted by "+si.Username, si.Username+" deleted the admin "+name+", from "+remoteIP(r)+".")
+	s.adminChanged(r, "/users", "User "+name+" deleted by "+si.Username, si.Username+" deleted the user "+name+", from "+remoteIP(r)+".")
 	http.Redirect(w, r, "/users?flash="+url.QueryEscape("Deleted "+name+"."), http.StatusSeeOther)
 }

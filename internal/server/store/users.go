@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// User is a local admin account.
+// User is a local account.
 type User struct {
 	ID            int64
 	Username      string
@@ -17,6 +17,7 @@ type User struct {
 	TOTPEnabledAt time.Time
 	CreatedAt     time.Time
 	LastLoginAt   time.Time
+	Roles         []Role // only from ListUsers and GetUserRoles
 }
 
 // TOTPEnabled reports whether the user has finished TOTP setup.
@@ -25,18 +26,26 @@ func (u *User) TOTPEnabled() bool { return u.TOTPSealed != "" && !u.TOTPEnabledA
 // ErrUserExists is returned when creating a duplicate username.
 var ErrUserExists = errors.New("store: user already exists")
 
-// CreateUser adds an admin account with an already-hashed password.
+// CreateUser adds a server admin with an already-hashed password.
 func (s *Store) CreateUser(ctx context.Context, username, passwordHash string) error {
-	_, err := insertUser(ctx, s.db, username, passwordHash)
-	return err
+	tx, err := s.db.BeginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := insertUserTx(ctx, tx, username, passwordHash, Role{Name: RoleAdmin}); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
-// insertUser adds a user. Names that differ only in upper and lower case
-// count as the same: Admin next to admin would only fool people.
-func insertUser(ctx context.Context, db interface {
-	ExecContext(ctx context.Context, q string, args ...any) (sql.Result, error)
-}, username, passwordHash string) (int64, error) {
-	res, err := db.ExecContext(ctx, `INSERT INTO users (username, password_hash, created_at) SELECT ?1, ?2, ?3
+// insertUserTx adds a user with a role. Names that differ only in upper and
+// lower case count as the same: Admin next to admin would only fool people.
+func insertUserTx(ctx context.Context, tx *dbTx, username, passwordHash string, role Role) (int64, error) {
+	if err := role.check(); err != nil {
+		return 0, err
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO users (username, password_hash, created_at) SELECT ?1, ?2, ?3
 		WHERE NOT EXISTS (SELECT 1 FROM users WHERE username = ?1 COLLATE NOCASE)`, username, passwordHash, time.Now().Unix())
 	if err != nil {
 		return 0, err
@@ -44,7 +53,58 @@ func insertUser(ctx context.Context, db interface {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return 0, ErrUserExists
 	}
-	return res.LastInsertId()
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	return id, addRoleTx(ctx, tx, id, role)
+}
+
+func addRoleTx(ctx context.Context, tx *dbTx, userID int64, r Role) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO roles (user_id, tenant_id, role, console, scripts) VALUES (?, nullif(?, 0), ?, ?, ?)`, userID, r.Tenant, r.Name, r.Console, r.Scripts)
+	return err
+}
+
+// otherAdminsTx counts the server admins besides one user.
+func otherAdminsTx(ctx context.Context, tx *dbTx, userID int64) (n int, err error) {
+	err = tx.QueryRowContext(ctx, `SELECT count(DISTINCT user_id) FROM roles WHERE role = ? AND tenant_id IS NULL AND user_id != ?`, RoleAdmin, userID).Scan(&n)
+	return n, err
+}
+
+// SetRole gives a user this role instead of the ones they have. It counts
+// from their next request. The last server admin stays one. The unused setup
+// links of somebody who isn't an admin any more end: they could have made one
+// for themselves.
+func (s *Store) SetRole(ctx context.Context, username string, r Role) error {
+	if err := r.check(); err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	id, err := s.userID(ctx, tx, username)
+	if err != nil {
+		return err
+	}
+	if r.Name != RoleAdmin {
+		if n, err := otherAdminsTx(ctx, tx, id); err != nil {
+			return err
+		} else if n == 0 {
+			return ErrLastAdmin
+		}
+		if err := dropLinksByTx(ctx, tx, username); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM roles WHERE user_id = ?`, id); err != nil {
+		return err
+	}
+	if err := addRoleTx(ctx, tx, id, r); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // UserLike returns the user whose name differs from username at most in
@@ -153,8 +213,42 @@ func (s *Store) GetUserByID(ctx context.Context, id int64) (*User, error) {
 	return u, err
 }
 
-// ListUsers returns all admin accounts by name.
+// GetUserRoles loads a user by name, with their roles.
+func (s *Store) GetUserRoles(ctx context.Context, username string) (*User, error) {
+	u, err := s.GetUser(ctx, username)
+	if err != nil {
+		return nil, err
+	}
+	byUser, err := s.roles(ctx, u.ID)
+	u.Roles = byUser[u.ID]
+	return u, err
+}
+
+// roles are the roles of one user, or of all of them (0).
+func (s *Store) roles(ctx context.Context, userID int64) (map[int64][]Role, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT user_id, coalesce(tenant_id, 0), role, console, scripts FROM roles WHERE ?1 = 0 OR user_id = ?1 ORDER BY 1, 2`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64][]Role{}
+	for rows.Next() {
+		var id int64
+		var r Role
+		if err := rows.Scan(&id, &r.Tenant, &r.Name, &r.Console, &r.Scripts); err != nil {
+			return nil, err
+		}
+		out[id] = append(out[id], r)
+	}
+	return out, rows.Err()
+}
+
+// ListUsers returns all accounts by name, with their roles.
 func (s *Store) ListUsers(ctx context.Context) ([]*User, error) {
+	byUser, err := s.roles(ctx, 0)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.db.QueryContext(ctx, userSelect+` ORDER BY username COLLATE NOCASE`)
 	if err != nil {
 		return nil, err
@@ -166,12 +260,13 @@ func (s *Store) ListUsers(ctx context.Context) ([]*User, error) {
 		if err != nil {
 			return nil, err
 		}
+		u.Roles = byUser[u.ID]
 		out = append(out, u)
 	}
 	return out, rows.Err()
 }
 
-// CountUsers returns the number of admin accounts.
+// CountUsers returns the number of accounts.
 func (s *Store) CountUsers(ctx context.Context) (int, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM users`).Scan(&n)
@@ -185,8 +280,8 @@ func dropLinksByTx(ctx context.Context, tx *dbTx, username string) error {
 	return err
 }
 
-// ErrLastUser stops deleting the only remaining admin.
-var ErrLastUser = errors.New("store: cannot delete the last admin account")
+// ErrLastAdmin keeps the only remaining server admin.
+var ErrLastAdmin = errors.New("store: this is the last server admin")
 
 // DeleteUser removes an account (sessions and recovery codes cascade).
 func (s *Store) DeleteUser(ctx context.Context, username string) error {
@@ -195,19 +290,17 @@ func (s *Store) DeleteUser(ctx context.Context, username string) error {
 		return err
 	}
 	defer tx.Rollback()
-	var n int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM users`).Scan(&n); err != nil {
-		return err
-	}
-	if n <= 1 {
-		return ErrLastUser
-	}
-	res, err := tx.ExecContext(ctx, `DELETE FROM users WHERE username = ?`, username)
+	id, err := s.userID(ctx, tx, username)
 	if err != nil {
 		return err
 	}
-	if k, _ := res.RowsAffected(); k == 0 {
-		return ErrNotFound
+	if n, err := otherAdminsTx(ctx, tx, id); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrLastAdmin
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, id); err != nil {
+		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM setup_links WHERE username = ? AND used_at IS NULL`, username); err != nil {
 		return err
@@ -297,7 +390,7 @@ func (s *Store) UnusedRecoveryCodes(ctx context.Context, userID int64) (int, err
 
 // --- sessions ---
 
-// Session is an admin session. MFAOK is false between the password step and
+// Session is a login. MFAOK is false between the password step and
 // the TOTP step; such a session can only reach the TOTP pages.
 type Session struct {
 	UserID      int64
@@ -306,6 +399,47 @@ type Session struct {
 	MFAOK       bool
 	TOTPEnabled bool
 	ExpiresAt   time.Time
+	Roles       []Role
+}
+
+// Role is what a user may do for a tenant.
+type Role struct {
+	Tenant  int64 // 0: every tenant, those added later too; server admins only
+	Name    string
+	Console bool // may open consoles: root on the hosts
+	Scripts bool // may write and run scripts: root on the hosts
+}
+
+// The roles. What each may do is in httpd/routes.go.
+const (
+	RoleAdmin      = "admin" // a server admin, who may do everything
+	RoleManager    = "manager"
+	RoleTechnician = "technician"
+	RoleViewer     = "viewer"
+)
+
+// DefaultTenant is the tenant everything belonged to when tenants came.
+const DefaultTenant int64 = 1
+
+// ErrRole refuses a role that doesn't exist, or not like that.
+var ErrRole = errors.New("store: no such role")
+
+func (r Role) check() error {
+	switch r.Name {
+	case RoleAdmin: // of the whole server, and needs no extras
+		if r.Tenant == 0 && !r.Console && !r.Scripts {
+			return nil
+		}
+	case RoleManager, RoleTechnician:
+		if r.Tenant != 0 {
+			return nil
+		}
+	case RoleViewer: // only looks
+		if r.Tenant != 0 && !r.Console && !r.Scripts {
+			return nil
+		}
+	}
+	return ErrRole
 }
 
 // CreateSession stores a session and returns its secret ID (for the cookie).
@@ -346,6 +480,11 @@ func (s *Store) GetSession(ctx context.Context, id string) (*Session, error) {
 		return nil, err
 	}
 	sess.ExpiresAt, sess.MFAOK, sess.TOTPEnabled = time.Unix(exp, 0), mfa == 1, totp.Valid
+	byUser, err := s.roles(ctx, sess.UserID)
+	if err != nil {
+		return nil, err
+	}
+	sess.Roles = byUser[sess.UserID]
 	return &sess, nil
 }
 
@@ -384,13 +523,20 @@ const (
 type SetupLink struct {
 	Username  string
 	Purpose   string
+	Role      Role // of the new account
 	CreatedBy string
 	ExpiresAt time.Time
 }
 
 // CreateSetupLink returns a new one-time token. Older unused links for the
-// same username and purpose are invalidated.
-func (s *Store) CreateSetupLink(ctx context.Context, username, purpose, createdBy string, ttl time.Duration) (string, error) {
+// same username and purpose are invalidated. The role is a new account's; a
+// reset doesn't change the one there is.
+func (s *Store) CreateSetupLink(ctx context.Context, username, purpose string, role Role, createdBy string, ttl time.Duration) (string, error) {
+	if purpose == SetupReset {
+		role = Role{}
+	} else if err := role.check(); err != nil {
+		return "", err
+	}
 	tok := NewSecret("mrs_")
 	now := time.Now()
 	tx, err := s.db.BeginTx(ctx)
@@ -402,8 +548,9 @@ func (s *Store) CreateSetupLink(ctx context.Context, username, purpose, createdB
 		now.Unix()-1, username, purpose, now.Unix()); err != nil {
 		return "", err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO setup_links (token_hash, username, purpose, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		HashSecret(tok), username, purpose, createdBy, now.Unix(), now.Add(ttl).Unix()); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO setup_links (token_hash, username, purpose, created_by, created_at, expires_at, role, tenant_id, console, scripts)
+		VALUES (?, ?, ?, ?, ?, ?, ?, nullif(?, 0), ?, ?)`,
+		HashSecret(tok), username, purpose, createdBy, now.Unix(), now.Add(ttl).Unix(), role.Name, role.Tenant, role.Console, role.Scripts); err != nil {
 		return "", err
 	}
 	return tok, tx.Commit()
@@ -416,8 +563,9 @@ var ErrSetupLinkInvalid = errors.New("store: setup link invalid, used or expired
 func (s *Store) GetSetupLink(ctx context.Context, tok string) (*SetupLink, error) {
 	var l SetupLink
 	var exp int64
-	err := s.db.QueryRowContext(ctx, `SELECT username, purpose, created_by, expires_at FROM setup_links
-		WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?`, HashSecret(tok), time.Now().Unix()).Scan(&l.Username, &l.Purpose, &l.CreatedBy, &exp)
+	err := s.db.QueryRowContext(ctx, `SELECT username, purpose, created_by, expires_at, role, coalesce(tenant_id, 0), console, scripts FROM setup_links
+		WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?`, HashSecret(tok), time.Now().Unix()).Scan(&l.Username, &l.Purpose, &l.CreatedBy, &exp,
+		&l.Role.Name, &l.Role.Tenant, &l.Role.Console, &l.Role.Scripts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrSetupLinkInvalid
 	}
@@ -430,7 +578,7 @@ func (s *Store) GetSetupLink(ctx context.Context, tok string) (*SetupLink, error
 
 // CompleteSetupLink consumes a link and applies it in one transaction:
 //   - first-admin: creates user `username` (any name) if no users exist yet;
-//   - new-user: creates the named user;
+//   - new-user: creates the named user, with the link's role;
 //   - reset: sets the password and clears TOTP, codes and sessions.
 //
 // It returns the user's ID. TOTP is set up afterwards, on the user's first
@@ -444,7 +592,8 @@ func (s *Store) CompleteSetupLink(ctx context.Context, tok, username, passwordHa
 	now := time.Now().Unix()
 	var l SetupLink
 	err = tx.QueryRowContext(ctx, `UPDATE setup_links SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?
-		RETURNING username, purpose`, now, HashSecret(tok), now).Scan(&l.Username, &l.Purpose)
+		RETURNING username, purpose, role, coalesce(tenant_id, 0), console, scripts`, now, HashSecret(tok), now).Scan(&l.Username, &l.Purpose,
+		&l.Role.Name, &l.Role.Tenant, &l.Role.Console, &l.Role.Scripts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrSetupLinkInvalid
 	}
@@ -483,7 +632,7 @@ func (s *Store) CompleteSetupLink(ctx context.Context, tok, username, passwordHa
 			return 0, err
 		}
 	} else {
-		if id, err = insertUser(ctx, tx, username, passwordHash); err != nil {
+		if id, err = insertUserTx(ctx, tx, username, passwordHash, l.Role); err != nil {
 			return 0, err
 		}
 	}

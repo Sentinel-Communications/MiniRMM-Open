@@ -46,7 +46,7 @@ func alertsOf(t *testing.T, ts *testServer, typ string) []string {
 // server allow it, and a run takes an authenticator code.
 func TestSavedScripts(t *testing.T) {
 	ts, b := m9Setup(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	tok, _, _ := ts.st.CreateEnrollToken(ctx, "x", 0, 1, time.Hour, "test")
 	c := newAgent(t, ts, ts.ca.RootFingerprint())
 	if _, err := c.Enroll(ctx, tok, testFacts("0.16.0")); err != nil {
@@ -207,7 +207,7 @@ func TestSavedScripts(t *testing.T) {
 func TestHostHealth(t *testing.T) {
 	t.Cleanup(httpd.SetServiceAfter(0))
 	ts, b := m9Setup(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	a := newFakeAgent(t, ts, "busy", "0.16.0", api.RoleGuest, "02:00:00:00:16:01")
 	old := newFakeAgent(t, ts, "oldie", "0.12.2", api.RoleGuest, "02:00:00:00:16:02")
 	a.f.Container, a.f.OSID, a.f.CPUs, a.f.Load5, a.f.ScriptsMode = false, "debian", 2, 9, api.ScriptsAuto
@@ -282,7 +282,7 @@ func TestHostHealth(t *testing.T) {
 
 func TestInventory(t *testing.T) {
 	ts, b := m9Setup(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	a := newFakeAgent(t, ts, "invhost", "0.16.0", api.RoleGuest, "02:00:00:00:20:01")
 	a.f.ScriptsMode = api.ScriptsAuto
 	a.checkin()

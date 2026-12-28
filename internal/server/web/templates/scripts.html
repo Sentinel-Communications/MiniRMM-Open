@@ -2,10 +2,10 @@
 {{define "content"}}
 <div class="pagehead">
   <div><h1>Scripts</h1><span class="sub">Shell and PowerShell scripts to run on many hosts at once</span></div>
-  <div class="pageactions"><a class="button small ghost" href="/settings/scripts">Script settings</a> <a class="button small" href="/scripts/new">New script</a></div>
+  <div class="pageactions">{{if .May "/settings/scripts"}}<a class="button small ghost" href="/settings/scripts">Script settings</a> {{end}}<a class="button small" href="/scripts/new">New script</a></div>
 </div>
 {{if .Picked}}<p class="notice">Choose a script to run on the {{.Picked}} host{{if ne .Picked 1}}s{{end}} you selected.</p>{{end}}
-{{if not .C.Enabled}}<p class="notice">Scripts are turned off on the server: you can write them, but not run them. <a href="/settings/scripts">Script settings</a></p>{{end}}
+{{if not .C.Enabled}}<p class="notice">Scripts are turned off on the server: you can write them, but not run them.{{if .May "/settings/scripts"}} <a href="/settings/scripts">Script settings</a>{{end}}</p>{{end}}
 <section class="card">
   {{if .Scripts}}
   <div class="scroll">

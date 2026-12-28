@@ -42,7 +42,7 @@ func bodyLimit(r *http.Request) int64 {
 
 // AgentHandler serves /api/agent/* and nothing else, with mutual TLS.
 func (s *Server) AgentHandler() http.Handler {
-	return s.agentMux(s.requireAgent)
+	return forServer(s.agentMux(s.requireAgent))
 }
 
 // TunnelHandler serves /api/agent/* for cloudflared, plain HTTP on loopback.
@@ -50,7 +50,15 @@ func (s *Server) AgentHandler() http.Handler {
 // is turned off); agent calls then authenticate with the agent token alone,
 // since no client certificate survives Cloudflare.
 func (s *Server) TunnelHandler() http.Handler {
-	return s.requireAccess(s.agentMux(s.requireAgentToken))
+	return forServer(s.requireAccess(s.agentMux(s.requireAgentToken)))
+}
+
+// forServer: what agents send is the server's work. Which host an agent is,
+// its certificate or token says (requireAgent).
+func forServer(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(w, r.WithContext(store.AsServer(r.Context())))
+	})
 }
 
 func (s *Server) agentMux(guard func(http.HandlerFunc) http.Handler) http.Handler {
@@ -253,7 +261,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Facts.Hostname = printable(req.Facts.Hostname, maxHostname)
 	ctx := r.Context()
-	groupID, err := s.st.ConsumeEnrollToken(ctx, req.Token)
+	tenant, groupID, err := s.st.ConsumeEnrollToken(ctx, req.Token)
 	if errors.Is(err, store.ErrTokenInvalid) {
 		g.wrong = true
 		s.log.Warn("enrollment refused: bad token", "ip", ip, "hostname", req.Facts.Hostname)
@@ -273,6 +281,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	agentID, reenrolled, err := s.st.EnrollAgent(ctx, store.Enrollment{
 		RequestedID: req.AgentID,
 		OldToken:    req.AgentToken,
+		Tenant:      tenant,
 		GroupID:     groupID,
 		TokenHash:   store.HashSecret(agentToken),
 		Facts:       req.Facts,
@@ -325,7 +334,7 @@ func (s *Server) handleCheckin(w http.ResponseWriter, r *http.Request) {
 	}
 	// Proxmox node facts: only from agents that report the node role.
 	if req.PVE != nil && req.Facts.Role == api.RolePVENode && req.PVE.Node != "" {
-		if err := s.st.SaveNodeFacts(ctx, a.ID, req.PVE); err != nil {
+		if err := s.saveNodeFacts(ctx, a.ID, req.PVE); err != nil {
 			s.log.Error("saving node facts", "agent", a.ID, "err", err)
 		}
 	}
@@ -424,7 +433,9 @@ func (s *Server) handleJobResult(w http.ResponseWriter, r *http.Request) {
 	// A snapshot deleted by a node agent (retention, agent method).
 	if before != nil && before.Type == "pve-snapshot" && before.Params[api.ParamAction] == "delete" && res.Status == api.JobDone {
 		if vmid, err := strconv.Atoi(before.Params[api.ParamVMID]); err == nil {
-			_ = s.st.MarkSnapshotDeleted(r.Context(), vmid, before.Params[api.ParamName])
+			if cluster, err := s.st.NodeCluster(r.Context(), a.ID); err == nil {
+				_ = s.st.MarkSnapshotDeleted(r.Context(), cluster, vmid, before.Params[api.ParamName])
+			}
 		}
 	}
 	// A precheck brings fresh node facts, but not a health check: it leaves
@@ -432,7 +443,7 @@ func (s *Server) handleJobResult(w http.ResponseWriter, r *http.Request) {
 	if before != nil && before.Type == "pve-precheck" && before.Params[api.ParamScope] != "health" && res.Status == api.JobDone {
 		if ag, err := s.st.GetAgent(r.Context(), a.ID); err == nil && ag.Role == api.RolePVENode {
 			if f := factsFromOutput(res.Output); f != nil && f.Node != "" {
-				if err := s.st.SaveNodeFacts(r.Context(), a.ID, f); err != nil {
+				if err := s.saveNodeFacts(r.Context(), a.ID, f); err != nil {
 					s.log.Error("saving node facts", "agent", a.ID, "err", err)
 				}
 			}

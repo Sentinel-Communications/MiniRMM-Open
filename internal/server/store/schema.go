@@ -777,4 +777,278 @@ ALTER TABLE policies ADD COLUMN extras TEXT NOT NULL DEFAULT '';   -- Policy.Ext
 ALTER TABLE policies ADD COLUMN program_skip TEXT NOT NULL         -- Policy.ProgramSkip, with commas; the default: LeftAlone
 	DEFAULT 'Brave.Brave*,Google.Chrome*,Microsoft.Edge*,Microsoft.Office*,Microsoft.OneDrive*,Microsoft.Teams*,Mozilla.Firefox*,Opera.Opera*,MariaDB.Server,Microsoft.SQLServer.20*,MongoDB.Server,Oracle.MySQL';
 `,
+	// 23: milestone 22 (tenants), step 1. Every Proxmox cluster is an entry
+	// of its own, and so is every standalone machine: guest numbers repeat
+	// from one to the next. The server sorts the node agents into them when
+	// it starts (httpd/clusterconvert.go), as SQL can't tell clusters apart.
+	`
+CREATE TABLE clusters (
+	id          INTEGER PRIMARY KEY AUTOINCREMENT, -- never used twice: hosts and links point to it
+	ident       TEXT NOT NULL DEFAULT '',    -- SHA-256 of its root certificate; '' = not known
+	name        TEXT NOT NULL DEFAULT '',    -- Proxmox's own; of a standalone machine its node's
+	alone       INTEGER NOT NULL DEFAULT 0,  -- a standalone machine
+	members     TEXT NOT NULL DEFAULT '[]',  -- JSON: names of its nodes
+	label       TEXT NOT NULL DEFAULT '',    -- what the admin calls it
+	updates     INTEGER NOT NULL DEFAULT 1,  -- the node policy's runs include it
+	method      TEXT NOT NULL DEFAULT '',    -- '' = through its node agents, 'token' = API token
+	url         TEXT NOT NULL DEFAULT '',
+	token_id    TEXT NOT NULL DEFAULT '',
+	secret      TEXT NOT NULL DEFAULT '',    -- sealed for this entry
+	fingerprint TEXT NOT NULL DEFAULT '',
+	keep_days       INTEGER NOT NULL DEFAULT 7, -- snapshots before patching
+	keep_relup_days INTEGER NOT NULL DEFAULT 7, -- snapshots before release upgrades
+	sync_at     INTEGER NOT NULL DEFAULT 0,
+	sync_error  TEXT NOT NULL DEFAULT '',
+	created_at  INTEGER NOT NULL
+);
+-- The old setting with an API token. The node agent method has no entry
+-- before the server has looked at the node agents.
+INSERT INTO clusters (method, url, token_id, secret, fingerprint, keep_days, keep_relup_days, created_at)
+SELECT 'token', json_extract(value, '$.url'), json_extract(value, '$.token_id'), json_extract(value, '$.secret_sealed'),
+	coalesce(json_extract(value, '$.fingerprint'), ''), coalesce(nullif(json_extract(value, '$.retention_days'), 0), 7),
+	coalesce(nullif(json_extract(value, '$.relup_retention_days'), 0), 7), unixepoch()
+FROM settings WHERE key = 'proxmox' AND coalesce(json_extract(value, '$.method'), '') = '' AND coalesce(json_extract(value, '$.url'), '') != ''
+	AND coalesce(json_extract(value, '$.token_id'), '') != '' AND coalesce(json_extract(value, '$.secret_sealed'), '') != '';
+
+ALTER TABLE pve_guests RENAME TO old_guests;
+CREATE TABLE pve_guests (
+	cluster_id INTEGER NOT NULL REFERENCES clusters(id) ON DELETE CASCADE,
+	vmid      INTEGER NOT NULL,
+	node      TEXT NOT NULL,
+	type      TEXT NOT NULL,     -- qemu, lxc
+	name      TEXT NOT NULL DEFAULT '',
+	status    TEXT NOT NULL DEFAULT '',
+	uuid      TEXT NOT NULL DEFAULT '',
+	macs      TEXT NOT NULL DEFAULT '[]',
+	lock      TEXT NOT NULL DEFAULT '',
+	synced_at INTEGER NOT NULL,  -- when the cluster said so
+	PRIMARY KEY (cluster_id, vmid)
+) WITHOUT ROWID;
+INSERT INTO pve_guests SELECT c.id, g.vmid, g.node, g.type, g.name, g.status, g.uuid, g.macs, g.lock, g.synced_at FROM old_guests g, clusters c;
+DROP TABLE old_guests;
+
+ALTER TABLE agents ADD COLUMN pve_cluster INTEGER REFERENCES clusters(id) ON DELETE SET NULL; -- of the guest it is
+UPDATE agents SET pve_cluster = (SELECT id FROM clusters) WHERE pve_vmid IS NOT NULL;
+ALTER TABLE pve_nodes ADD COLUMN cluster_id INTEGER REFERENCES clusters(id) ON DELETE SET NULL; -- NULL: not sorted yet
+ALTER TABLE pve_nodes ADD COLUMN tells TEXT NOT NULL DEFAULT ''; -- a hash of what tells its cluster
+ALTER TABLE snapshots ADD COLUMN cluster_id INTEGER REFERENCES clusters(id) ON DELETE SET NULL;
+UPDATE snapshots SET cluster_id = (SELECT id FROM clusters);
+ALTER TABLE rolling ADD COLUMN cluster_id INTEGER REFERENCES clusters(id) ON DELETE SET NULL; -- NULL: a run from before
+ALTER TABLE rolling ADD COLUMN batch TEXT NOT NULL DEFAULT '';     -- the first of the runs that take turns
+ALTER TABLE rolling ADD COLUMN begun INTEGER NOT NULL DEFAULT 1;   -- 0: not its turn yet
+ALTER TABLE runs ADD COLUMN about TEXT NOT NULL DEFAULT '';        -- of a node update: the cluster, if there are several
+-- The server's part is still to do.
+INSERT INTO settings (key, value) VALUES ('clusters.convert', '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+`,
+	// 24: milestone 22 (tenants), step 2. Everything gets the tenant it
+	// belongs to, for now the only one (tenancy.go). The default tenant 0
+	// doesn't exist: a statement that forgets to say whose a new row is
+	// fails. NULL: the server's own. Foreign keys are off in this one, as
+	// tables that others point to are built anew.
+	`
+CREATE TABLE tenants (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT, -- never used twice
+	name       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+	created_at INTEGER NOT NULL
+);
+INSERT INTO tenants (id, name, created_at) VALUES (1, 'Default', unixepoch());
+-- What a user may do: one row per tenant, or one for all of them.
+CREATE TABLE roles (
+	user_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	tenant_id INTEGER REFERENCES tenants(id) ON DELETE CASCADE, -- NULL: all, later ones too
+	role      TEXT NOT NULL
+);
+CREATE UNIQUE INDEX roles_user ON roles(user_id, coalesce(tenant_id, 0));
+INSERT INTO roles (user_id, tenant_id, role) SELECT id, NULL, 'admin' FROM users;
+
+CREATE TABLE new_groups (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT, -- never used twice: rules, maintenance times and devices may still name a deleted one
+	tenant_id  INTEGER NOT NULL REFERENCES tenants(id),
+	name       TEXT NOT NULL,
+	builtin    TEXT,             -- 'default', 'pve-nodes' or NULL
+	created_at INTEGER NOT NULL,
+	UNIQUE (tenant_id, name),
+	UNIQUE (id, tenant_id)       -- hosts and tokens point to both
+);
+INSERT INTO new_groups (id, tenant_id, name, builtin, created_at) SELECT id, 1, name, builtin, created_at FROM groups;
+UPDATE sqlite_sequence SET seq = max(seq, coalesce((SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'groups.last_id'), 0)) WHERE name = 'new_groups';
+DELETE FROM settings WHERE key = 'groups.last_id';
+DROP TABLE groups;
+ALTER TABLE new_groups RENAME TO groups;
+CREATE UNIQUE INDEX groups_builtin ON groups(tenant_id, builtin) WHERE builtin IS NOT NULL;
+
+CREATE TABLE new_agents (
+	id                 TEXT PRIMARY KEY,
+	tenant_id          INTEGER NOT NULL,
+	hostname           TEXT NOT NULL DEFAULT '',
+	group_id           INTEGER NOT NULL,
+	role               TEXT NOT NULL DEFAULT 'guest',
+	os_id              TEXT NOT NULL DEFAULT '',
+	os_version         TEXT NOT NULL DEFAULT '',
+	os_pretty          TEXT NOT NULL DEFAULT '',
+	kernel             TEXT NOT NULL DEFAULT '',
+	arch               TEXT NOT NULL DEFAULT '',
+	virt               TEXT NOT NULL DEFAULT '',
+	container          INTEGER NOT NULL DEFAULT 0,
+	machine_id         TEXT NOT NULL DEFAULT '',
+	smbios_uuid        TEXT NOT NULL DEFAULT '',
+	ips                TEXT NOT NULL DEFAULT '[]',
+	macs               TEXT NOT NULL DEFAULT '[]',
+	pve_cluster        INTEGER REFERENCES clusters(id) ON DELETE SET NULL, -- of the guest it is
+	pve_vmid           INTEGER,
+	pve_node           TEXT,
+	pve_type           TEXT NOT NULL DEFAULT '',
+	pve_map            TEXT NOT NULL DEFAULT '', -- '' (not mapped), auto, manual, none (not a guest)
+	pve_note           TEXT NOT NULL DEFAULT '', -- why it isn't mapped
+	pve_confirmed_at   INTEGER, -- an admin confirmed it as a Proxmox node
+	transport          TEXT NOT NULL DEFAULT 'auto', -- not used any more
+	transport_override TEXT NOT NULL DEFAULT '', -- '' = the agent's own config
+	last_transport     TEXT NOT NULL DEFAULT '', -- path the last check-in used
+	last_seen          INTEGER,
+	last_ip            TEXT NOT NULL DEFAULT '',
+	clock_offset_ms    INTEGER NOT NULL DEFAULT 0, -- server clock minus agent clock
+	agent_version      TEXT NOT NULL DEFAULT '',
+	protocol           INTEGER NOT NULL DEFAULT 1,
+	console            TEXT NOT NULL DEFAULT '', -- account consoles run as; '' = refused
+	console_mode       TEXT NOT NULL DEFAULT '',
+	scripts_mode       TEXT NOT NULL DEFAULT '',
+	health_ignore      TEXT NOT NULL DEFAULT '[]',
+	patch_order        INTEGER NOT NULL DEFAULT 5,
+	token_hash         BLOB, -- NULL once revoked
+	cert_serial        TEXT NOT NULL DEFAULT '',
+	cert_not_after     INTEGER,
+	prev_cert_serial   TEXT NOT NULL DEFAULT '', -- accepted until the agent uses the new one
+	revoked_at         INTEGER,
+	enrolled_at        INTEGER NOT NULL,
+	created_at         INTEGER NOT NULL,
+	FOREIGN KEY (group_id, tenant_id) REFERENCES groups(id, tenant_id)
+);
+INSERT INTO new_agents (rowid, tenant_id, id, hostname, group_id, role, os_id, os_version, os_pretty, kernel, arch, virt, container, machine_id, smbios_uuid, ips, macs, pve_cluster, pve_vmid,
+	pve_node, pve_type, pve_map, pve_note, pve_confirmed_at, transport, transport_override, last_transport, last_seen, last_ip, clock_offset_ms,
+	agent_version, protocol, console, console_mode, scripts_mode, health_ignore, patch_order, token_hash, cert_serial, cert_not_after, prev_cert_serial,
+	revoked_at, enrolled_at, created_at)
+SELECT rowid, 1, id, hostname, group_id, role, os_id, os_version, os_pretty, kernel, arch, virt, container, machine_id, smbios_uuid, ips, macs, pve_cluster, pve_vmid,
+	pve_node, pve_type, pve_map, pve_note, pve_confirmed_at, transport, transport_override, last_transport, last_seen, last_ip, clock_offset_ms,
+	agent_version, protocol, console, console_mode, scripts_mode, health_ignore, patch_order, token_hash, cert_serial, cert_not_after, prev_cert_serial,
+	revoked_at, enrolled_at, created_at
+	FROM agents ORDER BY rowid;
+DROP TABLE agents;
+ALTER TABLE new_agents RENAME TO agents;
+CREATE INDEX agents_group ON agents(group_id);
+CREATE INDEX agents_tenant ON agents(tenant_id);
+
+CREATE TABLE new_tokens (
+	id           INTEGER PRIMARY KEY,
+	tenant_id    INTEGER NOT NULL REFERENCES tenants(id),
+	token_hash   BLOB NOT NULL UNIQUE,
+	label        TEXT NOT NULL DEFAULT '',
+	group_id     INTEGER,        -- NULL: the tenant's default group
+	uses_left    INTEGER,        -- NULL: unlimited until expiry
+	expires_at   INTEGER NOT NULL,
+	created_by   TEXT NOT NULL,
+	created_at   INTEGER NOT NULL,
+	last_used_at INTEGER,
+	use_count    INTEGER NOT NULL DEFAULT 0,
+	FOREIGN KEY (group_id, tenant_id) REFERENCES groups(id, tenant_id)
+);
+INSERT INTO new_tokens (id, tenant_id, token_hash, label, group_id, uses_left, expires_at, created_by, created_at, last_used_at, use_count)
+SELECT id, 1, token_hash, label, group_id, uses_left, expires_at, created_by, created_at, last_used_at, use_count FROM enroll_tokens;
+DROP TABLE enroll_tokens;
+ALTER TABLE new_tokens RENAME TO enroll_tokens;
+
+CREATE TABLE new_scripts (
+	id          INTEGER PRIMARY KEY,
+	tenant_id   INTEGER NOT NULL REFERENCES tenants(id),
+	name        TEXT NOT NULL COLLATE NOCASE,
+	description TEXT NOT NULL DEFAULT '',
+	lang        TEXT NOT NULL,
+	body        TEXT NOT NULL,
+	timeout_sec INTEGER NOT NULL,
+	created_by  TEXT NOT NULL,
+	created_at  INTEGER NOT NULL,
+	updated_by  TEXT NOT NULL,
+	updated_at  INTEGER NOT NULL,
+	UNIQUE (tenant_id, name)
+);
+INSERT INTO new_scripts (id, tenant_id, name, description, lang, body, timeout_sec, created_by, created_at, updated_by, updated_at)
+SELECT id, 1, name, description, lang, body, timeout_sec, created_by, created_at, updated_by, updated_at FROM scripts;
+DROP TABLE scripts;
+ALTER TABLE new_scripts RENAME TO scripts;
+
+ALTER TABLE clusters ADD COLUMN tenant_id INTEGER NOT NULL DEFAULT 0 REFERENCES tenants(id);
+ALTER TABLE console_sessions ADD COLUMN tenant_id INTEGER NOT NULL DEFAULT 0 REFERENCES tenants(id);
+ALTER TABLE devices ADD COLUMN tenant_id INTEGER NOT NULL DEFAULT 0 REFERENCES tenants(id);
+ALTER TABLE maintenance ADD COLUMN tenant_id INTEGER NOT NULL DEFAULT 0 REFERENCES tenants(id);
+ALTER TABLE script_runs ADD COLUMN tenant_id INTEGER NOT NULL DEFAULT 0 REFERENCES tenants(id);
+UPDATE clusters SET tenant_id = 1;
+UPDATE console_sessions SET tenant_id = 1;
+UPDATE devices SET tenant_id = 1;
+UPDATE maintenance SET tenant_id = 1;
+UPDATE script_runs SET tenant_id = 1;
+ALTER TABLE runs ADD COLUMN tenant_id INTEGER DEFAULT 0 REFERENCES tenants(id);        -- NULL: an agent rollout
+ALTER TABLE alerts ADD COLUMN tenant_id INTEGER DEFAULT 0 REFERENCES tenants(id);      -- NULL: about the server itself
+ALTER TABLE alert_state ADD COLUMN tenant_id INTEGER DEFAULT 0 REFERENCES tenants(id); -- NULL: about the server itself
+ALTER TABLE audit ADD COLUMN tenant_id INTEGER DEFAULT 0 REFERENCES tenants(id);       -- NULL: the server and its users
+UPDATE runs SET tenant_id = CASE WHEN kind != 'rollout' THEN 1 END;
+UPDATE alerts SET tenant_id = CASE WHEN type NOT IN ('backup-failed', 'backup-ok', 'admin-change', 'console-settings', 'script-settings', 'test')
+	AND key NOT LIKE 'server:%' AND key NOT LIKE 'rollout:%' AND key NOT LIKE '%:canary' THEN 1 END;
+UPDATE alert_state SET tenant_id = CASE WHEN key != 'backup' THEN 1 END;
+-- The list in audit.go (serverActions), as it was at this version.
+UPDATE audit SET tenant_id = CASE WHEN action NOT IN ('login', 'login.fail', 'login.totp-locked', 'logout', 'backup', 'backup.failed', 'cluster.convert',
+		'release.import', 'release.delete', 'release.withdraw', 'containers.check', 'containers.settings', 'script.settings', 'console.settings', 'agent.enroll-refused')
+	AND action NOT LIKE 'user.%' AND action NOT LIKE 'session.%' AND action NOT LIKE 'server%' AND action NOT LIKE 'ca.%' AND action NOT LIKE 'rollout.%'
+	AND action NOT LIKE 'updates.%' AND action NOT LIKE 'settings.%' AND action NOT LIKE 'vulns.%' THEN 1 END;
+
+-- How many hosts have a CVE, per tenant.
+CREATE TABLE vuln_counts (
+	tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+	cve       TEXT NOT NULL,
+	sources   TEXT NOT NULL,     -- comma-separated
+	hosts     INTEGER NOT NULL,
+	todo      INTEGER NOT NULL,
+	fix       INTEGER NOT NULL,
+	restart   INTEGER NOT NULL,
+	pro       INTEGER NOT NULL,
+	none      INTEGER NOT NULL,
+	PRIMARY KEY (tenant_id, cve)
+) WITHOUT ROWID;
+INSERT INTO vuln_counts SELECT 1, cve, sources, hosts, todo, fix, restart, pro, none FROM vulns WHERE hosts > 0;
+CREATE TABLE new_vulns (
+	cve          TEXT PRIMARY KEY,
+	severity     TEXT NOT NULL,
+	cvss         TEXT NOT NULL,
+	summary      TEXT NOT NULL,
+	exploited    INTEGER NOT NULL,
+	exploit_name TEXT NOT NULL,
+	exploit_from TEXT NOT NULL
+) WITHOUT ROWID;
+INSERT INTO new_vulns SELECT cve, severity, cvss, summary, exploited, exploit_name, exploit_from FROM vulns;
+DROP TABLE vulns;
+ALTER TABLE new_vulns RENAME TO vulns;
+CREATE TABLE new_told (
+	tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+	cve       TEXT NOT NULL,
+	at        INTEGER NOT NULL,
+	PRIMARY KEY (tenant_id, cve)
+) WITHOUT ROWID;
+INSERT INTO new_told SELECT 1, cve, at FROM vulns_told;
+DROP TABLE vulns_told;
+ALTER TABLE new_told RENAME TO vulns_told;
+`,
+	// 25: roles other than server admin (docs/plan.md, "Step 3 in detail").
+	// Consoles and scripts are root on the hosts, so they are extra. A link
+	// for a new account carries the role it is for; one without makes none.
+	`
+ALTER TABLE roles ADD COLUMN console INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE roles ADD COLUMN scripts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE setup_links ADD COLUMN role TEXT NOT NULL DEFAULT '';
+ALTER TABLE setup_links ADD COLUMN tenant_id INTEGER REFERENCES tenants(id) ON DELETE CASCADE;
+ALTER TABLE setup_links ADD COLUMN console INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE setup_links ADD COLUMN scripts INTEGER NOT NULL DEFAULT 0;
+UPDATE setup_links SET role = 'admin' WHERE purpose IN ('first-admin', 'new-user');
+`,
 }
+
+// rebuilds are the migrations that run with foreign keys off, as they drop
+// tables others point to. The keys are checked before they are committed.
+var rebuilds = map[int]bool{24: true}

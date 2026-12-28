@@ -6,7 +6,7 @@
 <section class="card">
   <div class="head">
     <h2>{{.G.Name}} <span class="muted small">{{.Mode}} · {{if .Review}}{{.Review}} to review{{else}}nothing to review{{end}} · {{if isZero .Next}}no run scheduled{{else}}next run {{date .Next}}{{end}}</span></h2>
-    {{if .Review}}
+    {{if and .Review ($.Can "patch")}}
     <form method="post" action="/approvals/group/{{.G.ID}}/security" class="inline" data-confirm="Approve the pending security updates on every host in {{.G.Name}} that needs a decision?">
       <input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="small ghost">Approve all security</button>
     </form>
@@ -28,13 +28,13 @@
     <td>{{ago .Scan.ScannedAt}}</td>
     <td><div class="rowactions">
       {{$row := .}}
-      {{range .Choices}}
+      {{if $.Can "patch"}}{{range .Choices}}
       <form method="post" action="/approvals/{{$row.A.ID}}">
         <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="hash" value="{{$row.Hash}}">
         <input type="hidden" name="kind" value="{{.Kind}}"><input type="hidden" name="back" value="/approvals">
         <button type="submit" class="small {{.Class}}">{{.Label}}</button>
       </form>
-      {{end}}
+      {{end}}{{end}}
     </div></td>
   </tr>
   <tr class="detail"><td colspan="8"><details><summary>{{len .Packages}} package{{if ne (len .Packages) 1}}s{{end}}</summary>

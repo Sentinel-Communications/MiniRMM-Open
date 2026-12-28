@@ -21,7 +21,7 @@
 {{if not .New}}
 <section class="card">
   <h2>Run</h2>
-  {{if not .C.Enabled}}<p class="notice">Scripts are turned off on the server. <a href="/settings/scripts">Script settings</a></p>{{else}}
+  {{if not .C.Enabled}}<p class="notice">Scripts are turned off on the server.{{if .May "/settings/scripts"}} <a href="/settings/scripts">Script settings</a>{{end}}</p>{{else}}
   <form method="post" action="/scripts/{{.S.ID}}/run" data-confirm="Run {{.S.Name}} on the selected hosts, as {{if eq .S.Lang "powershell"}}SYSTEM{{else}}root{{end}}?">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <label class="check"><input type="checkbox" data-check-all="id"> All hosts it can run on</label>

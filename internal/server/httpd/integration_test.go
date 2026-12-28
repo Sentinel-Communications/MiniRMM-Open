@@ -57,6 +57,9 @@ type testServer struct {
 	onAgent atomic.Pointer[func(http.ResponseWriter, *http.Request) bool]
 }
 
+// serverCtx is for what a test does as the server.
+var serverCtx = store.AsServer(context.Background())
+
 func startServer(t *testing.T) *testServer {
 	t.Helper()
 	dir := t.TempDir()
@@ -94,6 +97,9 @@ func startServer(t *testing.T) *testServer {
 		t.Fatal(err)
 	}
 	srv.SetAgentLimits(100000, 100000) // tests do many rounds in a moment
+	if limitedRun() {                  // make test-tenant
+		srv.LimitAdmins(1)
+	}
 	cf := tunneltest.New()
 	t.Cleanup(cf.Close)
 	srv.SetAccessVerifier(cf.Verifier())
@@ -156,7 +162,7 @@ func newAgent(t *testing.T, ts *testServer, fp string) *client.Client {
 
 func TestAgentLifecycle(t *testing.T) {
 	ts := startServer(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	fp := ts.ca.RootFingerprint()
 
 	tok, _, err := ts.st.CreateEnrollToken(ctx, "test", 0, 1, time.Hour, "test")
@@ -351,7 +357,7 @@ func TestAgentEndpointsNeedClientCert(t *testing.T) {
 
 func TestAdminLogin(t *testing.T) {
 	ts := startServer(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	hash, _ := auth.HashPassword("correct horse battery")
 	if err := ts.st.CreateUser(ctx, "admin", hash); err != nil {
 		t.Fatal(err)
@@ -488,17 +494,17 @@ func TestAdminLogin(t *testing.T) {
 
 func TestBulkTokenUses(t *testing.T) {
 	ts := startServer(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	tok, _, err := ts.st.CreateEnrollToken(ctx, "bulk", 0, 3, time.Hour, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 3; i++ {
-		if _, err := ts.st.ConsumeEnrollToken(ctx, tok); err != nil {
+		if _, _, err := ts.st.ConsumeEnrollToken(ctx, tok); err != nil {
 			t.Fatalf("use %d: %v", i+1, err)
 		}
 	}
-	if _, err := ts.st.ConsumeEnrollToken(ctx, tok); err != store.ErrTokenInvalid {
+	if _, _, err := ts.st.ConsumeEnrollToken(ctx, tok); err != store.ErrTokenInvalid {
 		t.Fatalf("fourth use: %v", err)
 	}
 }
@@ -521,7 +527,7 @@ func between(s, a, b string) string {
 // identity and CA copy used to stop the client from loading ("refusing to
 // run"); now they are set aside and the agent enrolls fresh.
 func TestEnrollWithReplacedServer(t *testing.T) {
-	ctx := context.Background()
+	ctx := serverCtx
 	oldSrv, newSrv := startServer(t), startServer(t)
 	stateDir := t.TempDir()
 	cfgFor := func(ts *testServer) *agentcfg.Config {

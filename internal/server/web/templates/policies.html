@@ -21,7 +21,7 @@
   <td>{{if isZero .Next}}–{{else}}{{date .Next}} <span class="muted">({{until .Next}})</span>{{end}}</td>
   <td>{{with .Active}}<a href="/runs/{{.ID}}">running</a>{{end}}</td>
   {{end}}
-  <td class="num">{{if not .G.Builtin}}
+  <td class="num">{{if and (not .G.Builtin) ($.Can "manage")}}
     <form method="post" action="/groups/{{.G.ID}}/delete" class="inline" data-confirm="Delete group {{.G.Name}}? Its {{.G.Hosts}} hosts move to the default group.">
       <input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="small bad">Delete group</button>
     </form>{{end}}</td>
@@ -30,7 +30,7 @@
 </tbody>
 </table>
 </div>
-<section class="card spaced">
+{{if .Can "manage"}}<section class="card spaced">
   <h2>New group</h2>
   <form method="post" action="/groups" class="row">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -38,5 +38,5 @@
     <button type="submit">Create</button>
   </form>
   <p class="muted small">Move hosts into it from Hosts (select, then "Move to group") or from a host's page.</p>
-</section>
+</section>{{end}}
 {{end}}

@@ -67,20 +67,33 @@ func (s *Store) GetGroup(ctx context.Context, id int64) (*Group, error) {
 	return &g, err
 }
 
-// lastGroupKey is the setting with the highest number of a deleted group.
-const lastGroupKey = "groups.last_id"
+// tenantOfGroup is the group's tenant; of group 0, that of something new.
+func (s *Store) tenantOfGroup(ctx context.Context, id int64) (tenant int64, err error) {
+	if id == 0 {
+		return s.newFor(ctx)
+	}
+	err = s.db.QueryRowContext(ctx, `SELECT tenant_id FROM groups WHERE id = ?`, id).Scan(&tenant)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	return tenant, err
+}
 
-// CreateGroup adds a group. It never gets the number of a deleted one.
+// CreateGroup adds a group. Alert rules, maintenance times and devices may
+// still name a deleted one, so no number is used twice.
 func (s *Store) CreateGroup(ctx context.Context, name string) (int64, error) {
+	tenant, err := s.newFor(ctx)
+	if err != nil {
+		return 0, err
+	}
 	var n int
-	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM groups WHERE lower(name) = lower(?)`, name).Scan(&n); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM groups WHERE tenant_id = ? AND lower(name) = lower(?)`, tenant, name).Scan(&n); err != nil {
 		return 0, err
 	}
 	if n > 0 {
 		return 0, ErrExists
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT INTO groups (id, name, created_at) SELECT 1 + max((SELECT max(id) FROM groups),
-		coalesce((SELECT CAST(value AS INTEGER) FROM settings WHERE key = ?), 0)), ?, ?`, lastGroupKey, name, time.Now().Unix())
+	res, err := s.db.ExecContext(ctx, `INSERT INTO groups (tenant_id, name, created_at) VALUES (?, ?, ?)`, tenant, name, time.Now().Unix())
 	if err != nil {
 		return 0, err
 	}
@@ -103,7 +116,7 @@ func (s *Store) DeleteGroup(ctx context.Context, id int64) error {
 	}
 	defer tx.Rollback()
 	var def int64
-	if err := tx.QueryRowContext(ctx, `SELECT id FROM groups WHERE builtin = 'default'`).Scan(&def); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT d.id FROM groups g JOIN groups d ON d.tenant_id = g.tenant_id AND d.builtin = 'default' WHERE g.id = ?`, id).Scan(&def); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE agents SET group_id = ? WHERE group_id = ?`, def, id); err != nil {
@@ -113,12 +126,6 @@ func (s *Store) DeleteGroup(ctx context.Context, id int64) error {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM groups WHERE id = ?`, id); err != nil {
-		return err
-	}
-	// Its number stays its own: alert rules, maintenance times and devices
-	// may still name it.
-	if _, err := tx.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?1, ?2)
-		ON CONFLICT(key) DO UPDATE SET value = max(CAST(value AS INTEGER), ?2)`, lastGroupKey, id); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -569,6 +576,7 @@ type Run struct {
 	EndedAt   time.Time
 	Summary   string
 	StoppedBy string         // the admin who pressed Stop, else ""
+	About     string         // of a node update: the cluster, if there are several
 	Counts    map[string]int // host states, filled by ListRuns and GetRun
 }
 
@@ -636,11 +644,18 @@ func (s *Store) HostRuns(ctx context.Context, agentID string, limit int) ([]Host
 	return out, rows.Err()
 }
 
-// CreateRun stores a new run and its hosts.
+// CreateRun stores a new run and its hosts. It belongs to its group's
+// tenant; an agent rollout, which has hosts of every tenant, to nobody.
 func (s *Store) CreateRun(ctx context.Context, r *Run, hosts []RunHost) error {
 	pol, err := json.Marshal(r.Policy)
 	if err != nil {
 		return err
+	}
+	var of int64
+	if r.Kind != RunKindRollout {
+		if of, err = s.tenantOfGroup(ctx, r.GroupID); err != nil {
+			return err
+		}
 	}
 	tx, err := s.db.BeginTx(ctx)
 	if err != nil {
@@ -654,8 +669,12 @@ func (s *Store) CreateRun(ctx context.Context, r *Run, hosts []RunHost) error {
 	if r.GroupID > 0 {
 		gid = r.GroupID
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO runs (id, kind, group_id, group_name, policy, state, trigger, created_by, started_at, window_end, summary)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, r.ID, kindOr(r.Kind), gid, r.GroupName, string(pol), RunRunning, r.Trigger, r.CreatedBy,
+	var tenant any
+	if r.Kind != RunKindRollout {
+		tenant = of
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO runs (id, tenant_id, kind, group_id, group_name, about, policy, state, trigger, created_by, started_at, window_end, summary)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, r.ID, tenant, kindOr(r.Kind), gid, r.GroupName, clip(r.About), string(pol), RunRunning, r.Trigger, r.CreatedBy,
 		r.StartedAt.Unix(), r.WindowEnd.Unix(), r.Summary); err != nil {
 		return err
 	}
@@ -669,14 +688,14 @@ func (s *Store) CreateRun(ctx context.Context, r *Run, hosts []RunHost) error {
 	return tx.Commit()
 }
 
-const runColumns = `id, kind, coalesce(group_id, 0), group_name, policy, state, trigger, created_by, started_at, window_end, ended_at, summary, stopped_by`
+const runColumns = `id, kind, coalesce(group_id, 0), group_name, policy, state, trigger, created_by, started_at, window_end, ended_at, summary, stopped_by, about`
 
 func scanRun(sc interface{ Scan(...any) error }) (*Run, error) {
 	var r Run
 	var pol string
 	var started, wend int64
 	var ended sql.NullInt64
-	if err := sc.Scan(&r.ID, &r.Kind, &r.GroupID, &r.GroupName, &pol, &r.State, &r.Trigger, &r.CreatedBy, &started, &wend, &ended, &r.Summary, &r.StoppedBy); err != nil {
+	if err := sc.Scan(&r.ID, &r.Kind, &r.GroupID, &r.GroupName, &pol, &r.State, &r.Trigger, &r.CreatedBy, &started, &wend, &ended, &r.Summary, &r.StoppedBy, &r.About); err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal([]byte(pol), &r.Policy)
@@ -715,16 +734,24 @@ func (s *Store) GetRun(ctx context.Context, id string) (*Run, error) {
 	return r, s.runCounts(ctx, r)
 }
 
-// NodeInUpdate returns the agent of the Proxmox node that a rolling update
-// works on now, or "".
-func (s *Store) NodeInUpdate(ctx context.Context) (string, error) {
-	var id string
-	err := s.db.QueryRowContext(ctx, `SELECT h.agent_id FROM runs r JOIN run_hosts h ON h.run_id = r.id
-		WHERE r.state = ? AND r.kind = ? AND h.state IN (?, ?) LIMIT 1`, RunRunning, RunKindRolling, HostPatching, HostRebooting).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		err = nil
+// NodesInUpdate returns the agents of the Proxmox nodes that rolling updates
+// work on now.
+func (s *Store) NodesInUpdate(ctx context.Context) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT h.agent_id FROM runs r JOIN run_hosts h ON h.run_id = r.id
+		WHERE r.state = ? AND r.kind = ? AND h.state IN (?, ?)`, RunRunning, RunKindRolling, HostPatching, HostRebooting)
+	if err != nil {
+		return nil, err
 	}
-	return id, err
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 // ListRuns lists runs newest first; state "" means any.
@@ -848,9 +875,11 @@ func (s *Store) SetRunSummary(ctx context.Context, id, summary string) error {
 	return err
 }
 
-// ActiveRunForGroup returns the group's running run, or nil.
+// ActiveRunForGroup returns the group's running run, or nil. Of several node
+// updates it is one that has begun.
 func (s *Store) ActiveRunForGroup(ctx context.Context, groupID int64) (*Run, error) {
-	r, err := scanRun(s.db.QueryRowContext(ctx, `SELECT `+runColumns+` FROM runs WHERE group_id = ? AND state = ? LIMIT 1`, groupID, RunRunning))
+	r, err := scanRun(s.db.QueryRowContext(ctx, `SELECT `+runColumns+` FROM runs LEFT JOIN rolling ON run_id = id WHERE group_id = ? AND state = ?
+		ORDER BY coalesce(begun, 1) DESC, runs.rowid LIMIT 1`, groupID, RunRunning))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -864,6 +893,14 @@ func (s *Store) InActiveRun(ctx context.Context, agentID string) (bool, error) {
 	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM run_hosts h JOIN runs r ON r.id = h.run_id
 		WHERE h.agent_id = ? AND r.state = ? AND r.kind != 'rollout' AND h.state IN (?, ?, ?, ?)`, agentID, RunRunning, HostPending, HostSnapshotting, HostPatching, HostRebooting).Scan(&n)
 	return n > 0, err
+}
+
+// Title is the group, and what else tells the run from others.
+func (r *Run) Title() string {
+	if r.About == "" {
+		return r.GroupName
+	}
+	return r.GroupName + ": " + r.About
 }
 
 // RunLabel is a short description of a run for lists.

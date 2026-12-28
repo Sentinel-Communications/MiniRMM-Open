@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -33,7 +32,7 @@ func (h *clockHost) checkin(now time.Time) {
 	f.AgentTime = now.Add(h.ahead)
 	f.SMART.At = f.AgentTime.Add(-time.Minute)
 	f.Protection = &api.Protection{At: f.AgentTime.Add(-2 * time.Minute)}
-	if err := h.st.recordCheckin(context.Background(), h.id, newReport(f, "192.0.2.1", "lan", now)); err != nil {
+	if err := h.st.recordCheckin(serverCtx, h.id, newReport(f, "192.0.2.1", "lan", now)); err != nil {
 		h.Fatal(err)
 	}
 }
@@ -45,12 +44,12 @@ func (h *clockHost) scan(made, now time.Time, n int) error {
 	for i := range n {
 		r.Packages = append(r.Packages, api.PackageUpdate{Name: string(rune('a' + i)), Action: api.ActionUpgrade})
 	}
-	return h.st.SaveScan(context.Background(), h.id, r, now)
+	return h.st.SaveScan(serverCtx, h.id, r, now)
 }
 
 func (h *clockHost) stored(pending int, at time.Time) {
 	h.Helper()
-	sc, err := h.st.GetScan(context.Background(), h.id)
+	sc, err := h.st.GetScan(serverCtx, h.id)
 	if err != nil || sc.Pending != pending || !sc.ScannedAt.Equal(at) || !sc.AttemptedAt.Equal(at) {
 		h.Fatalf("stored: %+v (%v), want %d pending at %v", sc, err, pending, at)
 	}
@@ -116,7 +115,7 @@ func TestReadingTimes(t *testing.T) {
 	h.ahead = 3 * time.Hour
 	now := time.Now().Truncate(time.Second)
 	h.checkin(now)
-	got, err := h.st.GetHealth(context.Background(), h.id)
+	got, err := h.st.GetHealth(serverCtx, h.id)
 	if err != nil || !got.SMART.At.Equal(now.Add(-time.Minute)) || !got.Protection.At.Equal(now.Add(-2*time.Minute)) {
 		t.Errorf("%v, %v (%v), now %v", got.SMART.At, got.Protection.At, err, now)
 	}

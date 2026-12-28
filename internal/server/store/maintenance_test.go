@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"errors"
 	"reflect"
 	"strings"
@@ -11,7 +10,7 @@ import (
 
 func TestMaintenanceStore(t *testing.T) {
 	st := openTest(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	now := time.Unix(1_800_000_000, 0)
 	once := &Maintenance{Name: "Switch", Scope: Scope{Groups: []int64{1}, Hosts: []string{"h"}, Devices: []string{"d"}},
 		Start: now, End: now.Add(time.Hour), CreatedBy: "admin", CreatedAt: now}
@@ -56,7 +55,7 @@ func TestMaintenanceStore(t *testing.T) {
 // maintenance times and devices may still name it.
 func TestGroupNumbers(t *testing.T) {
 	st := openTest(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	add := func(name string) int64 {
 		id, err := st.CreateGroup(ctx, name)
 		if err != nil {
@@ -81,12 +80,12 @@ func TestGroupNumbers(t *testing.T) {
 
 func TestLastBackups(t *testing.T) {
 	st := openTest(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	if b, err := st.LastBackups(ctx); err != nil || b != (Backups{}) {
 		t.Fatalf("none: %+v %v", b, err)
 	}
 	add := func(at int64, action, detail string) {
-		if _, err := st.DB().Exec(`INSERT INTO audit (at, actor, action, target, detail, ip) VALUES (?, 'cli', ?, '', ?, '')`, at, action, detail); err != nil {
+		if _, err := st.DB().Exec(`INSERT INTO audit (tenant_id, at, actor, action, target, detail, ip) VALUES (NULL, ?, 'cli', ?, '', ?, '')`, at, action, detail); err != nil {
 			t.Fatal(err)
 		}
 	}

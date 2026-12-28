@@ -58,10 +58,10 @@ func setupM14(t *testing.T, kind string) *m14env {
 func (e *m14env) check(t *testing.T) {
 	t.Helper()
 	e.now = e.now.Add(time.Minute)
-	if err := e.ts.srv.CheckDevice(context.Background(), e.id, e.now); err != nil {
+	if err := e.ts.srv.CheckDevice(serverCtx, e.id, e.now); err != nil {
 		t.Fatal(err)
 	}
-	e.ts.srv.AlertsOnce(context.Background(), e.now)
+	e.ts.srv.AlertsOnce(serverCtx, e.now)
 }
 
 func (e *m14env) sent(title string) int { return len(ntfyWith(e.ntfy, title)) }
@@ -167,7 +167,7 @@ func TestDeviceProblems(t *testing.T) {
 	}
 	e.b.post("/devices/"+e.id+"/ports", url.Values{})
 	e.check(t)
-	if d, _ := e.ts.st.GetDevice(context.Background(), e.id); strings.Contains(d.State, "port:Gi1") || e.sent("port Gi1") != 3 {
+	if d, _ := e.ts.st.GetDevice(serverCtx, e.id); strings.Contains(d.State, "port:Gi1") || e.sent("port Gi1") != 3 {
 		t.Errorf("unwatched: %+v", e.ntfy.Messages())
 	}
 	// A restart.
@@ -219,7 +219,7 @@ func TestDevicePages(t *testing.T) {
 	// A minute later could be the next slot, which draws a short extra
 	// line on every graph.
 	e.now = time.Now().Add(-time.Minute)
-	ctx := context.Background()
+	ctx := serverCtx
 	// The community is sealed and never shown.
 	d, err := e.ts.st.GetDevice(ctx, e.id)
 	if err != nil || d.Config.Community == "" || d.Config.Community == "test" {

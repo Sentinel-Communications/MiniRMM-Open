@@ -12,6 +12,10 @@ import (
 	"github.com/sentinel-communications/minirmm-open/internal/server/vulns"
 )
 
+var serverCtx = AsServer(context.Background())
+
+func init() { OnNobody = func() { panic("a database call that doesn't say for whom it is") } }
+
 func openTest(t testing.TB) *Store {
 	t.Helper()
 	st, err := Open(filepath.Join(t.TempDir(), "t.db"))
@@ -24,32 +28,43 @@ func openTest(t testing.TB) *Store {
 
 func addHost(t testing.TB, st *Store, id string) {
 	t.Helper()
-	if _, err := st.DB().Exec(`INSERT INTO agents (id, hostname, group_id, token_hash, last_seen, enrolled_at, created_at, os_id, os_version)
-		VALUES (?1, ?1, (SELECT id FROM groups LIMIT 1), ?1, 0, 0, 0, 'debian', '13')`, id); err != nil {
+	addHostOf(t, st, 1, id)
+}
+
+func addHostOf(t testing.TB, st *Store, tenant int64, id string) {
+	t.Helper()
+	if _, err := st.DB().Exec(`INSERT INTO agents (tenant_id, id, hostname, group_id, token_hash, last_seen, enrolled_at, created_at, os_id, os_version)
+		VALUES (?2, ?1, ?1, (SELECT id FROM groups WHERE tenant_id = ?2 LIMIT 1), ?1, 0, 0, 0, 'debian', '13')`, id, tenant); err != nil {
 		t.Fatal(err)
 	}
 }
 
 // TestVulnNumbers (P4, P7): the numbers kept with the CVEs and the hosts
-// stay right through checks, updates on hosts and deleted hosts.
+// stay right through checks, updates on hosts and deleted hosts, for each
+// tenant and for all of them.
 func TestVulnNumbers(t *testing.T) {
 	st := openTest(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	rnd := rand.New(rand.NewPCG(1, 2))
 	exploited := func(cve string) bool { return cve == "CVE-2026-3" || cve == "CVE-2026-7" }
+	other, err := st.AddTenant(ctx, "Other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	of := map[string]int64{"a": 1, "b": 1, "c": other, "d": other}
 	found := map[string][]vulns.Match{}
 	states := []string{vulns.StateFix, vulns.StateRestart, vulns.StatePro, vulns.StateNone}
 	check := func(when string) {
 		t.Helper()
 		var bad int
-		if err := st.DB().QueryRow(`SELECT count(*) FROM vulns v JOIN (SELECT cve, count(DISTINCT agent_id) AS hosts,
+		if err := st.DB().QueryRow(`SELECT count(*) FROM vuln_counts v JOIN (SELECT tenant_id, cve, count(DISTINCT agent_id) AS hosts,
 				count(DISTINCT CASE WHEN state != 'none' THEN agent_id END) AS todo, count(DISTINCT CASE WHEN state = 'fix' THEN agent_id END) AS fix,
 				count(DISTINCT CASE WHEN state = 'restart' THEN agent_id END) AS restart, count(DISTINCT CASE WHEN state = 'pro' THEN agent_id END) AS pro,
-				count(DISTINCT CASE WHEN state = 'none' THEN agent_id END) AS none FROM host_vulns GROUP BY cve) h ON h.cve = v.cve
+				count(DISTINCT CASE WHEN state = 'none' THEN agent_id END) AS none FROM host_vulns JOIN agents ON agents.id = agent_id GROUP BY tenant_id, cve) h ON h.cve = v.cve AND h.tenant_id = v.tenant_id
 			WHERE (v.hosts, v.todo, v.fix, v.restart, v.pro, v.none) != (h.hosts, h.todo, h.fix, h.restart, h.pro, h.none)`).Scan(&bad); err != nil || bad != 0 {
 			t.Errorf("%s: %d CVEs with wrong numbers, %v", when, bad, err)
 		}
-		if err := st.DB().QueryRow(`SELECT count(*) FROM vulns WHERE hosts > 0 AND cve NOT IN (SELECT cve FROM host_vulns)`).Scan(&bad); err != nil || bad != 0 {
+		if err := st.DB().QueryRow(`SELECT count(*) FROM vuln_counts c WHERE hosts > 0 AND NOT EXISTS (SELECT 1 FROM host_vulns v JOIN agents a ON a.id = v.agent_id WHERE v.cve = c.cve AND a.tenant_id = c.tenant_id)`).Scan(&bad); err != nil || bad != 0 {
 			t.Errorf("%s: %d CVEs say they are on hosts, but aren't, %v", when, bad, err)
 		}
 		var rows, want int
@@ -67,42 +82,65 @@ func TestVulnNumbers(t *testing.T) {
 		if rows != want {
 			t.Errorf("%s: %d rows, not %d", when, rows, want)
 		}
-		all := map[string]vulns.States{}
-		for _, l := range found {
-			for _, m := range l {
-				all[m.CVE] |= vulns.StateOf(m.State)
+		for who, ctx := range map[int64]context.Context{0: ctx, 1: AsTenants(ctx, 1), other: AsTenants(ctx, other)} {
+			all, hosts := map[string]vulns.States{}, map[string]map[string]bool{}
+			for id, l := range found {
+				for _, m := range l {
+					if who == 0 || who == of[id] {
+						all[m.CVE] |= vulns.StateOf(m.State)
+						if hosts[m.CVE] == nil {
+							hosts[m.CVE] = map[string]bool{}
+						}
+						hosts[m.CVE][id] = true
+					}
+				}
 			}
-		}
-		var sp vulns.Spread
-		x := 0
-		for cve, s := range all {
-			sp.Count(s, 1)
-			if exploited(cve) {
-				x++
+			var sp vulns.Spread
+			x := 0
+			for cve, s := range all {
+				sp.Count(s, 1)
+				if exploited(cve) {
+					x++
+				}
 			}
-		}
-		if c, err := st.CountVulns(ctx); err != nil || c != (VulnCounts{sp.Fix, sp.Restart, sp.Pro, sp.None, x}) {
-			t.Errorf("%s: in all %+v, not %+v and %d, %v", when, c, sp, x, err)
+			if c, err := st.CountVulns(ctx); err != nil || c != (VulnCounts{sp.Fix, sp.Restart, sp.Pro, sp.None, x}) {
+				t.Errorf("%s: tenant %d: %+v, not %+v and %d, %v", when, who, c, sp, x, err)
+			}
+			l, err := st.ListVulns(ctx, VulnFilter{Limit: 10000})
+			if err != nil || len(l) != len(all) {
+				t.Errorf("%s: tenant %d: %d CVEs listed, not %d, %v", when, who, len(l), len(all), err)
+			}
+			for _, v := range l {
+				if v.Hosts != len(hosts[v.CVE]) || v.Sources != "x" {
+					t.Errorf("%s: tenant %d: %s on %d hosts in %s, not on %d", when, who, v.CVE, v.Hosts, v.Sources, len(hosts[v.CVE]))
+					break
+				}
+			}
 		}
 	}
 	save := func() {
 		t.Helper()
 		var list []*Vuln
-		by := map[string]map[string]vulns.States{}
+		type at struct {
+			cve    string
+			tenant int64
+		}
+		by := map[at]map[string]vulns.States{}
 		for id, l := range found {
 			for _, m := range l {
-				if by[m.CVE] == nil {
-					by[m.CVE] = map[string]vulns.States{}
+				k := at{m.CVE, of[id]}
+				if by[k] == nil {
+					by[k] = map[string]vulns.States{}
 				}
-				by[m.CVE][id] |= vulns.StateOf(m.State)
+				by[k][id] |= vulns.StateOf(m.State)
 			}
 		}
-		for cve, hosts := range by {
+		for k, hosts := range by {
 			var sp vulns.Spread
 			for _, s := range hosts {
 				sp.Count(s, 1)
 			}
-			list = append(list, &Vuln{CVE: cve, Info: vulns.Info{Severity: "high", Exploited: exploited(cve)}, Sources: "x",
+			list = append(list, &Vuln{CVE: k.cve, Tenant: k.tenant, Info: vulns.Info{Severity: "high", Exploited: exploited(k.cve)}, Sources: "x",
 				Hosts: sp.Hosts, Todo: sp.Todo, Fix: sp.Fix, Restart: sp.Restart, Pro: sp.Pro, None: sp.None})
 		}
 		if err := st.SaveVulns(ctx, list); err != nil {
@@ -131,7 +169,7 @@ func TestVulnNumbers(t *testing.T) {
 		found[id] = l
 	}
 	for _, id := range []string{"a", "b", "c", "d"} {
-		addHost(t, st, id)
+		addHostOf(t, st, of[id], id)
 		draw(id)
 	}
 	save()
@@ -186,7 +224,7 @@ func TestVulnNumbers(t *testing.T) {
 // the programs did.
 func TestSoftwareChanges(t *testing.T) {
 	st := openTest(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	addHost(t, st, "a")
 	list := func(hash string, soft ...api.Software) string {
 		t.Helper()

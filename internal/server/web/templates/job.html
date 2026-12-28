@@ -6,7 +6,7 @@
     <h1>{{.J.What}} {{template "jobstatus" .J.Status}}</h1>
     <span class="sub">on <a href="/hosts/{{.J.AgentID}}">{{if .J.Hostname}}{{.J.Hostname}}{{else}}{{.J.AgentID}}{{end}}</a> · queued {{ago .J.CreatedAt}} by {{if .J.ByLink}}<a href="{{.J.ByLink}}">{{.J.By}}</a>{{else}}{{.J.By}}{{end}}</span>
   </div>
-  {{if or (eq .J.Status "queued") (eq .J.Status "sent")}}
+  {{if .Cancel}}
   <div class="pageactions">
   <form method="post" action="/jobs/{{.J.ID}}/cancel" data-confirm="Cancel this job?">
     <input type="hidden" name="csrf" value="{{.CSRF}}">

@@ -1,70 +1,27 @@
-{{define "title"}}Cluster · MiniRMM{{end}}
+{{define "title"}}{{.C.Title}} · Proxmox · MiniRMM{{end}}
 {{define "content"}}
 <div class="pagehead">
-  <div><h1>Proxmox cluster{{with .F}}{{if .Cluster}}: {{.Cluster}}{{end}}{{end}}</h1></div>
+  <div><h1>Proxmox {{if .C.Alone}}machine{{else}}cluster{{end}}: {{.C.Title}}</h1>
+  <span class="sub">{{if .Several}}<a href="/cluster">all clusters</a> · {{end}}{{if .C.Token}}connected with an API token{{else}}connected through its node agents{{end}}{{if .F}} · node updates {{if .C.Updates}}on{{else}}<span class="warn">off</span>{{end}}{{end}}{{if .Can "manage"}} · <a href="/cluster/{{.C.ID}}/settings">settings</a>{{end}}</span></div>
   <div class="pageactions">
-  {{if .NodeAgents}}
-  <form method="post" action="/cluster/refresh">
+  {{if .F}}
+  {{if .Can "patch"}}<form method="post" action="/cluster/{{.C.ID}}/refresh">
     <input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="small ghost">Precheck all nodes</button>
-  </form>
-  {{with .Group}}
-  {{if $.Active}}<a class="button small" href="/runs/{{$.Active.ID}}">Rolling update running</a>{{else}}
-  <form method="post" action="/policies/{{.ID}}/run" data-confirm="Start a rolling update of the Proxmox nodes now? Each node is prechecked and patched with dist-upgrade, one at a time; the node policy's reboot setting decides whether nodes are emptied and rebooted (never: patched in place, guests keep running).">
-    <input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="small">Start rolling update</button>
   </form>{{end}}
-  {{end}}
+  {{if .Run}}<a class="button small" href="/runs/{{.Run.ID}}">Rolling update {{if .Waits}}waiting for its turn{{else}}running{{end}}</a>{{else if and .Group (.Can "upgrade")}}
+  <form method="post" action="/cluster/{{.C.ID}}/update" data-confirm="Start a rolling update of {{if .C.Alone}}this machine{{else}}these nodes{{end}} now? Each node is prechecked and patched with dist-upgrade, one at a time; the node policy's reboot setting decides whether nodes are emptied and rebooted (never: patched in place, guests keep running).">
+    <input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="small">Start rolling update</button>
+  </form>{{end}}
   {{end}}
   </div>
 </div>
-{{if .Unconfirmed}}
-<section class="card">
-  <h2>Node agents waiting for confirmation</h2>
-  <p>These agents say they run on a Proxmox VE node. An agent reports its role itself, so a compromised guest could claim it too. Their cluster facts are not used, and they are left out of rolling updates, until you confirm each one. Check the host name and address first.</p>
-  <div class="scroll">
-  <table class="small">
-    <thead><tr><th>Host</th><th>Reports node</th><th>Address</th><th>Enrolled</th><th></th></tr></thead>
-    <tbody>
-    {{range .Unconfirmed}}
-    <tr>
-      <td><a href="/hosts/{{.ID}}">{{.Hostname}}</a></td>
-      <td>{{index $.Reported .ID}}</td>
-      <td class="mono">{{.LastIP}}</td>
-      <td>{{date .EnrolledAt}}</td>
-      <td><form method="post" action="/cluster/{{.ID}}/confirm" class="inline" data-confirm="Confirm {{.Hostname}} ({{.LastIP}}) as a Proxmox node? Its facts then drive evacuation plans, guest mapping and snapshots.">
-        <input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="small">Confirm as node</button>
-      </form></td>
-    </tr>
-    {{end}}
-    </tbody>
-  </table>
-  </div>
-</section>
-{{end}}
-{{if .Others}}
-<section class="card">
-  <h2>Other clusters</h2>
-  <p>MiniRMM works with one Proxmox cluster, {{.F.Cluster}}: the first whose node agent was confirmed, as long as it reports. These nodes are only watched. MiniRMM does not update them and takes no snapshots of their guests. To work with their cluster instead, revoke the node agents of {{.F.Cluster}}.</p>
-  <div class="scroll">
-  <table class="small">
-  <thead><tr><th>Cluster</th><th>Node</th><th>PVE</th><th>Last report</th></tr></thead>
-  <tbody>
-  {{range $c := .Others}}{{range .Nodes}}
-  <tr><td>{{$c.Name}}</td><td><a href="/hosts/{{.AgentID}}">{{.Node}}</a></td><td>{{.Facts.Version}}</td><td>{{ago .UpdatedAt}}</td></tr>
-  {{end}}{{end}}
-  </tbody>
-  </table>
-  </div>
-</section>
-{{end}}
-{{if not .F}}
-<section class="card">
-<p>No Proxmox node agent has reported yet. Install the agent on each node with the same install one-liner as for guests: it detects Proxmox VE by itself, joins the <b>Proxmox nodes</b> group and reports the cluster here every 5 minutes.</p>
-<p>Node jobs (maintenance, moving guests, patching the node) run only on nodes where you add <code>pve_host_jobs: true</code> to <code>/etc/minirmm/agent.yaml</code> and restart the agent. The server cannot turn that on.</p>
-</section>
-{{else}}
+{{template "nodeclaims" .}}
+{{if .C.SyncError}}<p class="warn">Its guests couldn't be read {{ago .C.SyncAt}}: {{.C.SyncError}}. The list from before is still used.</p>{{end}}
+{{range .Replaced}}<p class="muted small"><a href="/hosts/{{.AgentID}}">An older agent</a> on {{.Node}} is not used any more: a newer one reports for this node. Revoke it.</p>{{end}}
+{{if .F}}
 <p class="muted">{{.Topology}}{{if .Guided}} · runs are <b>guided</b> (a click after each step){{end}}{{if .F.Cluster}} · quorum {{.F.Quorum.TotalVotes}}/{{.F.Quorum.ExpectedVotes}} votes, {{.F.Quorum.Quorum}} needed{{if .F.Quorum.QDevice}}, QDevice{{end}}{{if not .F.Quorum.Quorate}} · <span class="warn">not quorate</span>{{end}} · {{len .F.HAResources}} HA resource{{if ne (len .F.HAResources) 1}}s{{end}}{{end}}
 {{with .F.Ceph}} · Ceph {{.Health}}{{if .Checks}} ({{join .Checks ", "}}){{end}}, {{.PGClean}}/{{.PGs}} PGs active+clean{{if .NoOut}}, <span class="warn">noout set</span>{{end}}{{end}}
-· facts {{ago .F.CollectedAt}} · <a href="/policies/{{with .Group}}{{.ID}}{{end}}">node policy</a></p>
+· facts {{ago .F.CollectedAt}}{{with .Group}} · <a href="/policies/{{.ID}}">node policy</a>{{end}}</p>
 
 <section class="card">
   <h2>Nodes</h2>
@@ -83,8 +40,8 @@
     <td>{{if .Facts.ZFS}}{{range .Facts.ZFS}}<span class="warn">{{.}}</span><br>{{end}}{{else}}ok{{end}}</td>
     {{else}}<td colspan="4" class="muted">–</td>{{end}}
     <td>{{if not .F}}–{{else if .Problems}}<span class="warn">stop:</span> {{join .Problems "; "}}{{else}}pass{{end}}{{range .Warnings}}<br><span class="muted">{{.}}</span>{{end}}</td>
-    <td>{{if .Agent}}
-      <form method="post" action="/cluster/{{.Agent.ID}}/maintenance" class="inline" data-confirm="{{if .N.Maintenance}}Take {{.Name}} out of HA maintenance?{{else}}Put {{.Name}} into HA maintenance? The HA manager moves its HA guests away.{{end}}">
+    <td>{{if and .Agent ($.Can "upgrade")}}
+      <form method="post" action="/hosts/{{.Agent.ID}}/node/maintenance" class="inline" data-confirm="{{if .N.Maintenance}}Take {{.Name}} out of HA maintenance?{{else}}Put {{.Name}} into HA maintenance? The HA manager moves its HA guests away.{{end}}">
         <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="action" value="{{if .N.Maintenance}}disable{{else}}enable{{end}}">
         <button type="submit" class="small ghost">{{if .N.Maintenance}}Exit maintenance{{else}}Enter maintenance{{end}}</button>
       </form>{{end}}</td>
@@ -95,22 +52,30 @@
   </div>
 </section>
 
+{{else}}
+<p class="muted">{{if .C.Token}}No MiniRMM agent reports from its nodes, so this shows what the API token may see, and MiniRMM doesn't update the nodes. With an agent on each node it does.{{else}}No node agent reports from here any more, and there is no API token. In its settings you can enter one, or remove this entry.{{end}}{{if .C.Members}} Nodes: {{join .C.Members ", "}}.{{end}}</p>
+{{end}}
+
+{{if .Guests}}
 <section class="card">
   <h2>Guests</h2>
-  <p class="muted small">Memory is the configured maximum, which is what the precheck counts. Blockers stop a live migration; the node policy decides whether such guests are shut down for the reboot or stop the run.</p>
+  {{if .F}}<p class="muted small">Memory is the configured maximum, which is what the precheck counts. Blockers stop a live migration; the node policy decides whether such guests are shut down for the reboot or stop the run.</p>{{end}}
   <div class="scroll">
   <table class="small">
-  <thead><tr><th>ID</th><th>Name</th><th>Node</th><th>Status</th><th>HA</th><th>Memory</th><th>Local disks</th><th>Blockers</th><th>Host</th></tr></thead>
+  <thead><tr><th>ID</th><th>Name</th><th>Node</th><th>Status</th>{{if .F}}<th>HA</th><th>Memory</th><th>Local disks</th><th>Blockers</th>{{end}}<th>Host</th></tr></thead>
   <tbody>
   {{range .Guests}}
   <tr>
     <td>{{.G.VMID}} <span class="muted">{{.G.Type}}</span></td>
     <td>{{.G.Name}}{{if .Server}} <span class="tag">MiniRMM</span>{{end}}{{if .G.Lock}} <span class="warn">locked ({{.G.Lock}})</span>{{end}}</td>
-    <td>{{.G.Node}}</td><td>{{.G.Status}}</td><td>{{if .G.HA}}yes{{end}}</td>
+    <td>{{.G.Node}}</td><td>{{.G.Status}}</td>
+    {{if $.F}}
+    <td>{{if .G.HA}}yes{{end}}</td>
     <td>{{bytes .G.MaxMem}}</td>
     <td>{{if .Local}}{{bytes .Local}}{{if .G.Replicated}} <span class="muted">(replicated to {{join .G.Replicated ", "}})</span>{{end}}{{end}}</td>
     <td>{{if .Blockers}}<span class="warn">{{join .Blockers "; "}}</span>{{end}}</td>
-    <td>{{with .Host}}<a href="/hosts/{{.ID}}">{{.Hostname}}</a>{{end}}{{with .UsedBy}}<span class="muted">not used: {{.}} has a guest with this number, too</span>{{end}}</td>
+    {{end}}
+    <td>{{with .Host}}<a href="/hosts/{{.ID}}">{{.Hostname}}</a>{{end}}</td>
   </tr>
   {{end}}
   </tbody>

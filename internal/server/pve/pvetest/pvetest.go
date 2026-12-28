@@ -6,12 +6,15 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -60,6 +63,11 @@ type PVE struct {
 	// /access/permissions and the guest list, which shows nothing without
 	// VM.Audit, like Proxmox). Nil: every privilege.
 	Privs []string
+	// Name of the cluster; "": a standalone machine. CA is its root
+	// certificate's SHA-256 in hex; "": the nodes don't say.
+	Name, CA string
+	// Nodes, by name; false: offline. New makes pve1.
+	Nodes map[string]bool
 	// Calls records "METHOD path" of every request.
 	Calls []string
 	// OnCall, when set, sees "METHOD path" before a request is answered, and
@@ -70,10 +78,13 @@ type PVE struct {
 	now    func() time.Time
 }
 
-// New starts a fake with no guests.
+var made atomic.Int64
+
+// New starts a fake with no guests: a standalone machine, pve1.
 func New(t testing.TB) *PVE {
 	p := &PVE{TokenID: "minirmm@pve!rmm", Secret: "11111111-2222-3333-4444-555555555555",
-		Guests: map[int]*Guest{}, tasks: map[string]*task{}, now: time.Now}
+		Nodes: map[string]bool{"pve1": true}, Guests: map[int]*Guest{}, tasks: map[string]*task{}, now: time.Now}
+	p.CA = fmt.Sprintf("%064x", made.Add(1))
 	srv := httptest.NewTLSServer(http.HandlerFunc(p.serve))
 	t.Cleanup(srv.Close)
 	p.URL, p.Cert = srv.URL, srv.Certificate()
@@ -151,6 +162,15 @@ func fail(w http.ResponseWriter, code int, msg string) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"data": nil, "message": msg})
 }
 
+// colons writes a fingerprint like Proxmox: AB:CD:...
+func colons(hex string) string {
+	var parts []string
+	for i := 0; i+2 <= len(hex); i += 2 {
+		parts = append(parts, strings.ToUpper(hex[i:i+2]))
+	}
+	return strings.Join(parts, ":")
+}
+
 func (p *PVE) newTask(node, typ, id string, finish func(), exit string) string {
 	p.seq++
 	upid := fmt.Sprintf("UPID:%s:%08X:00000000:%08X:%s:%s:%s:", node, p.seq, p.now().Unix(), typ, id, p.TokenID)
@@ -195,6 +215,35 @@ func (p *PVE) serve(w http.ResponseWriter, r *http.Request) {
 			privs[pr] = 1
 		}
 		reply(w, map[string]any{r.Form.Get("path"): privs})
+	case path == "/nodes":
+		var out []map[string]any
+		for _, n := range slices.Sorted(maps.Keys(p.Nodes)) {
+			out = append(out, map[string]any{"node": n, "status": map[bool]string{true: "online", false: "offline"}[p.Nodes[n]], "type": "node"})
+		}
+		reply(w, out)
+	case path == "/cluster/status":
+		if !contains(p.allPrivs(), "Sys.Audit") {
+			fail(w, http.StatusForbidden, "Permission check failed (/, Sys.Audit)")
+			return
+		}
+		var out []map[string]any
+		if p.Name != "" {
+			out = append(out, map[string]any{"type": "cluster", "name": p.Name, "quorate": 1})
+		}
+		for _, n := range slices.Sorted(maps.Keys(p.Nodes)) {
+			out = append(out, map[string]any{"type": "node", "name": n, "online": map[bool]int{true: 1}[p.Nodes[n]]})
+		}
+		reply(w, out)
+	case len(parts) == 4 && parts[0] == "nodes" && parts[2] == "certificates" && parts[3] == "info":
+		if !p.Nodes[parts[1]] {
+			fail(w, 595, "No route to host")
+			return
+		}
+		out := []map[string]any{{"filename": "pve-ssl.pem", "fingerprint": colons(strings.Repeat("ab", 32))}}
+		if p.CA != "" {
+			out = append(out, map[string]any{"filename": "pve-root-ca.pem", "fingerprint": colons(p.CA)})
+		}
+		reply(w, out)
 	case path == "/cluster/resources":
 		var out []map[string]any
 		if p.Privs != nil && !contains(p.Privs, "VM.Audit") {

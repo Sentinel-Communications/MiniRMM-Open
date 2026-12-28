@@ -71,8 +71,12 @@ func isUnique(err error) bool {
 // SaveScript creates (ID 0) or updates a script.
 func (s *Store) SaveScript(ctx context.Context, x *Script, by string, now time.Time) error {
 	if x.ID == 0 {
-		res, err := s.db.ExecContext(ctx, `INSERT INTO scripts (name, description, lang, body, timeout_sec, created_by, created_at, updated_by, updated_at)
-			VALUES (?,?,?,?,?,?,?,?,?)`, x.Name, x.Description, x.Lang, x.Body, x.TimeoutSec, by, now.Unix(), by, now.Unix())
+		tenant, err := s.newFor(ctx)
+		if err != nil {
+			return err
+		}
+		res, err := s.db.ExecContext(ctx, `INSERT INTO scripts (tenant_id, name, description, lang, body, timeout_sec, created_by, created_at, updated_by, updated_at)
+			VALUES (?,?,?,?,?,?,?,?,?,?)`, tenant, x.Name, x.Description, x.Lang, x.Body, x.TimeoutSec, by, now.Unix(), by, now.Unix())
 		if isUnique(err) {
 			return ErrDuplicate
 		}
@@ -116,7 +120,8 @@ type ScriptRun struct {
 
 // AddScriptRun records a run.
 func (s *Store) AddScriptRun(ctx context.Context, r *ScriptRun) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO script_runs (id, script_id, name, lang, body, created_by, created_at, hosts) VALUES (?,?,?,?,?,?,?,?)`,
+	_, err := s.db.ExecContext(ctx, `INSERT INTO script_runs (id, script_id, name, lang, body, created_by, created_at, hosts, tenant_id)
+		VALUES (?1,?2,?3,?4,?5,?6,?7,?8, (SELECT tenant_id FROM scripts WHERE id = ?2))`,
 		r.ID, r.ScriptID, r.Name, r.Lang, r.Body, r.CreatedBy, r.CreatedAt.Unix(), r.Hosts)
 	return err
 }

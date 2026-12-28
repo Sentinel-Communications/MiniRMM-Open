@@ -54,7 +54,7 @@ func (h *m5host) restart(t *testing.T) {
 
 func addHost(t *testing.T, ts *testServer) *m5host {
 	t.Helper()
-	ctx := context.Background()
+	ctx := serverCtx
 	tok, _, _ := ts.st.CreateEnrollToken(ctx, "m5", 0, 1, time.Hour, "test")
 	c := newAgent(t, ts, ts.ca.RootFingerprint())
 	if _, err := c.Enroll(ctx, tok, testFacts("test")); err != nil {
@@ -75,12 +75,12 @@ func setupM5(t *testing.T) (*m4env, *m5host) {
 	// policy is Sundays 03:00 server time).
 	p := store.DefaultPolicy(1)
 	p.Days = 0
-	if err := e.ts.st.SavePolicy(context.Background(), p, "test"); err != nil {
+	if err := e.ts.st.SavePolicy(serverCtx, p, "test"); err != nil {
 		t.Fatal(err)
 	}
 	h := &m5host{c: e.c, id: e.id, fake: e.fake}
 	h.restart(t) // reboots recorded in h.boot
-	if err := h.ag.RunOnce(context.Background()); err != nil {
+	if err := h.ag.RunOnce(serverCtx); err != nil {
 		t.Fatal(err)
 	}
 	return e, h
@@ -128,7 +128,7 @@ func runNow(t *testing.T, b *browser, gid int64) string {
 
 func runHost(t *testing.T, ts *testServer, runID, agentID string) *store.RunHost {
 	t.Helper()
-	hs, err := ts.st.RunHosts(context.Background(), runID)
+	hs, err := ts.st.RunHosts(serverCtx, runID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestPolicyApprovalRun(t *testing.T) {
 	t.Cleanup(func() { journal.BootID = oldBoot })
 
 	e, h := setupM5(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	ts, b := e.ts, e.b
 	engine := func() { ts.srv.RunEngineOnce(ctx, time.Now()) }
 
@@ -298,7 +298,7 @@ func TestPolicyApprovalRun(t *testing.T) {
 
 func TestPolicyBatchesAndThreshold(t *testing.T) {
 	e, h1 := setupM5(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	ts, b := e.ts, e.b
 	h2, h3 := addHost(t, ts), addHost(t, ts)
 	hosts := []*m5host{h1, h2, h3}
@@ -381,7 +381,7 @@ func TestPolicyBatchesAndThreshold(t *testing.T) {
 
 func TestScheduler(t *testing.T) {
 	e, h := setupM5(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	ts := e.ts
 	gid := createGroup(t, e.b, "nightly")
 	e.b.post("/hosts/"+h.id+"/group", url.Values{"group_id": {strconv.FormatInt(gid, 10)}})

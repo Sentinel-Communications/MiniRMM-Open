@@ -116,24 +116,22 @@ func (s *Server) schedule(ctx context.Context, now time.Time) error {
 		if err != nil || !won {
 			return err
 		}
+		if g.Builtin == "pve-nodes" {
+			if runs, refusal, err := s.startRolling(ctx, g, p, "schedule", "system", slot, 0); err != nil {
+				return err
+			} else if refusal != "" && len(runs) == 0 {
+				s.log.Warn("scheduled rolling node run not started", "reason", refusal)
+				_ = s.st.Audit(ctx, "system", "run.skip", "", fmt.Sprintf("group=%q window=%s reason=%s", g.Name, slot.Format(time.RFC3339), refusal), "")
+				s.raise(ctx, alertIn{Type: alertNodeRunStopped, Key: "start:" + slot.Format(time.RFC3339), Path: "/cluster",
+					Title: "Scheduled rolling node update not started", Body: upperFirst(refusal) + "."})
+			}
+			continue
+		}
 		if active, err := s.st.ActiveRunForGroup(ctx, g.ID); err != nil {
 			return err
 		} else if active != nil {
 			s.log.Warn("scheduled run skipped: the previous run is still going", "group", g.Name, "run", active.ID)
 			_ = s.st.Audit(ctx, "system", "run.skip", "", fmt.Sprintf("group=%q window=%s reason=previous run %s still running", g.Name, slot.Format(time.RFC3339), active.ID), "")
-			continue
-		}
-		if g.Builtin == "pve-nodes" {
-			if r, refusal, err := s.startRolling(ctx, g, p, "schedule", "system", slot); err != nil {
-				return err
-			} else if refusal != "" {
-				s.log.Warn("scheduled rolling node run not started", "reason", refusal)
-				_ = s.st.Audit(ctx, "system", "run.skip", "", fmt.Sprintf("group=%q window=%s reason=%s", g.Name, slot.Format(time.RFC3339), refusal), "")
-				if r == nil {
-					s.raise(ctx, alertIn{Type: alertNodeRunStopped, Key: "start:" + slot.Format(time.RFC3339), Path: "/cluster",
-						Title: "Scheduled rolling node update not started", Body: refusal})
-				}
-			}
 			continue
 		}
 		if _, err := s.startRun(ctx, g, p, "schedule", "system", slot); err != nil {

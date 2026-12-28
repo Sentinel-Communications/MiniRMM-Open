@@ -132,11 +132,11 @@ func (e *m4env) action(t *testing.T, key string) string {
 
 func (e *m4env) lastJob(t *testing.T, typ string) *store.JobRow {
 	t.Helper()
-	js, err := e.ts.st.ListAllJobs(context.Background(), store.JobFilter{AgentID: e.id, Type: typ}, 1)
+	js, err := e.ts.st.ListAllJobs(serverCtx, store.JobFilter{AgentID: e.id, Type: typ}, 1)
 	if err != nil || len(js) == 0 {
 		t.Fatalf("no %s job: %v", typ, err)
 	}
-	j, err := e.ts.st.GetJob(context.Background(), js[0].ID) // lists have no output
+	j, err := e.ts.st.GetJob(serverCtx, js[0].ID) // lists have no output
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func (e *m4env) lastJob(t *testing.T, typ string) *store.JobRow {
 
 func setupM4(t *testing.T) *m4env {
 	ts := startServer(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	hash, _ := auth.HashPassword("correct horse battery")
 	_ = ts.st.CreateUser(ctx, "admin", hash)
 	b := newBrowser(t, ts)
@@ -174,7 +174,7 @@ func TestPatchAndRebootJobs(t *testing.T) {
 	t.Cleanup(func() { journal.BootID = oldBoot })
 
 	e := setupM4(t)
-	ctx := context.Background()
+	ctx := serverCtx
 
 	// First round: check-in and the startup scan.
 	if err := e.ag.RunOnce(ctx); err != nil {
@@ -296,7 +296,7 @@ func TestPatchAndRebootJobs(t *testing.T) {
 
 func TestBulkCancelTimeout(t *testing.T) {
 	e := setupM4(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	ts := e.ts
 
 	// Two more hosts: a Proxmox node and a revoked guest.

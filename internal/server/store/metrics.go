@@ -3,6 +3,7 @@ package store
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"time"
 )
@@ -23,11 +24,11 @@ const (
 )
 
 // history is one of the two tables.
-type history struct{ table, owner string }
+type history struct{ table, owner, owners string }
 
 var (
-	hostHistory   = history{"agent_metrics", "agent_id"}
-	deviceHistory = history{"device_metrics", "device_id"}
+	hostHistory   = history{"agent_metrics", "agent_id", "agents"}
+	deviceHistory = history{"device_metrics", "device_id", "devices"}
 )
 
 // MetricPoint is one point of a graph.
@@ -74,6 +75,12 @@ func (h history) points(ctx context.Context, s *Store, id string, since time.Tim
 			sums[m][at] = &sum{}
 		}
 		sums[m][at].add(n, total, peak)
+	}
+	// What is still in memory knows nothing of tenants.
+	if err := s.mine(ctx, h.owners, id); errors.Is(err, ErrNotFound) {
+		return map[string][]MetricPoint{}, nil
+	} else if err != nil {
+		return nil, err
 	}
 	for _, x := range s.live.owned(h, id) {
 		if x.at >= since.Unix() {

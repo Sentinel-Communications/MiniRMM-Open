@@ -113,8 +113,12 @@ func (s *Store) SaveMaintenance(ctx context.Context, m *Maintenance) error {
 	if m.CreatedAt.IsZero() {
 		m.CreatedAt = time.Now()
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT INTO maintenance (name, scope, start_at, end_at, days, start_time, minutes, time_zone, skip_until, created_by, created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?)`, m.Name, string(scope), unix(m.Start), unix(m.End), m.Days, m.StartTime, m.Minutes, m.TimeZone, unix(m.SkipUntil),
+	tenant, err := s.newFor(ctx)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `INSERT INTO maintenance (tenant_id, name, scope, start_at, end_at, days, start_time, minutes, time_zone, skip_until, created_by, created_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, tenant, m.Name, string(scope), unix(m.Start), unix(m.End), m.Days, m.StartTime, m.Minutes, m.TimeZone, unix(m.SkipUntil),
 		m.CreatedBy, m.CreatedAt.Unix())
 	if err != nil {
 		return err

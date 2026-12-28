@@ -7,10 +7,10 @@
   </div>
   <div class="pageactions">
   {{if eq .G.Builtin "pve-nodes"}}
-  <form method="post" action="/policies/{{.G.ID}}/run" data-confirm="{{if eq .P.Reboot "never"}}Patch the Proxmox nodes in place now? Each node is prechecked and patched with dist-upgrade, one at a time; guests keep running and nothing reboots.{{else}}Start a rolling update of the Proxmox nodes now? Each node is prechecked, emptied, patched with dist-upgrade and rebooted if required, one at a time.{{end}}">
+  {{if .Can "upgrade"}}<form method="post" action="/policies/{{.G.ID}}/run" data-confirm="{{if eq .P.Reboot "never"}}Patch the Proxmox nodes in place now? Each node is prechecked and patched with dist-upgrade, one at a time; guests keep running and nothing reboots.{{else}}Start a rolling update of the Proxmox nodes now? Each node is prechecked, emptied, patched with dist-upgrade and rebooted if required, one at a time.{{end}}">
     <input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="small">Start rolling update</button>
-  </form>
-  {{else}}
+  </form>{{end}}
+  {{else if .Can "patch"}}
   <form method="post" action="/policies/{{.G.ID}}/run" data-confirm="Start a patch run for {{.G.Name}} now ({{.G.Hosts}} hosts, {{.P.ApprovalMode}}, {{.P.Scope}}, reboot {{.P.Reboot}})?">
     <input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="small">Run now</button>
   </form>
@@ -18,8 +18,9 @@
   </div>
 </div>
 <section class="card">
-<form method="post" action="/policies/{{.G.ID}}" class="policy wide">
-  <input type="hidden" name="csrf" value="{{.CSRF}}">
+{{$edit := .Can "manage"}}<form {{if $edit}}method="post" action="/policies/{{.G.ID}}" {{end}}class="policy wide">
+  {{if $edit}}<input type="hidden" name="csrf" value="{{.CSRF}}">{{end}}
+  <fieldset class="all" {{if not $edit}}disabled{{end}}>
   <label class="check"><input type="checkbox" name="enabled" value="1" {{if .P.Enabled}}checked{{end}}> Scheduled runs on (unticked: paused; Run now still works)</label>
   <div class="formgrid">
   <fieldset><legend>Schedule</legend>
@@ -53,6 +54,8 @@
     <label class="check"><input type="checkbox" name="node_guided" value="1" {{if .P.NodeGuided}}checked{{end}}> Guided: wait for a click on Continue after every step</label>
     <label class="check"><input type="checkbox" name="node_two_node_auto" value="1" {{if .P.NodeTwoNodeAuto}}checked{{end}}> 2 nodes without a QDevice: run automatically (otherwise guided; automatic runs are still refused while HA resources exist)</label>
     <label class="check"><input type="checkbox" name="node_standalone" value="1" {{if .P.NodeStandalone}}checked{{end}}> Standalone node: I accept that every guest on it stops while it reboots (and MiniRMM too, if it runs there)</label>
+    {{if .Clusters}}<p class="small">A run updates {{range $i, $c := .Clusters}}{{if $i}}, {{end}}<a href="/cluster/{{.ID}}">{{.Title}}</a>{{end}}{{if gt (len .Clusters) 1}}, one after the other; the one with the MiniRMM server goes last, and if an update fails, the ones after it don't start{{end}}.</p>{{end}}
+    {{if .LeftOut}}<p class="small">Left out, because node updates are off in their settings: {{range $i, $c := .LeftOut}}{{if $i}}, {{end}}<a href="/cluster/{{.ID}}{{if $edit}}/settings{{end}}">{{.Title}}</a>{{end}}.</p>{{end}}
     {{template "patchorder" .}}
   </fieldset>
   {{else}}
@@ -104,11 +107,12 @@
       </select></label>
     <label>Backup storage for vzdump <input name="vzdump_storage" value="{{.P.VzdumpStorage}}" placeholder="local or pbs"></label>
     <label>Keep the newest N MiniRMM snapshots per guest (after a successful patch) <input name="snapshot_keep" type="number" min="1" max="20" value="{{.P.SnapshotKeep}}"></label>
-    <p class="muted small">A guest locked by a backup or migration is tried again later in the window. Hosts marked "not a Proxmox guest" are patched without a snapshot. Snapshots older than the age set in <a href="/settings/proxmox">Proxmox settings</a> are deleted.</p>
+    <p class="muted small">A guest locked by a backup or migration is tried again later in the window. Hosts marked "not a Proxmox guest" are patched without a snapshot. Snapshots older than the age set for their {{if $edit}}<a href="/settings/proxmox">Proxmox cluster</a>{{else}}Proxmox cluster{{end}} are deleted.</p>
   </fieldset>
   {{end}}
   </div>
-  <div><button type="submit">Save policy</button></div>
+  </fieldset>
+  {{if $edit}}<div><button type="submit">Save policy</button></div>{{end}}
 </form>
 </section>
 {{if .Runs}}

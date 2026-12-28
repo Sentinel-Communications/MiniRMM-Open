@@ -1,7 +1,6 @@
 package httpd_test
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -70,6 +69,15 @@ func setupM6(t *testing.T) *m6env {
 	return env
 }
 
+// noReport turns the weekly report off, for tests that count messages: on
+// Mondays there would be one more.
+func (e *m6env) noReport(t *testing.T) {
+	t.Helper()
+	v := e.alertForm()
+	v.Del("weekly_enabled")
+	e.save(t, v)
+}
+
 // ntfyWith returns the ntfy messages whose title contains s.
 func ntfyWith(n *notifytest.Ntfy, s string) []notifytest.NtfyMessage {
 	var out []notifytest.NtfyMessage
@@ -92,8 +100,9 @@ func mailsWith(s *notifytest.SMTP, sub string) []notifytest.Mail {
 }
 
 func TestAlertSettings(t *testing.T) {
+	needsServer(t, "the alert settings' audit entries")
 	e := setupM6(t)
-	ctx := context.Background()
+	ctx := serverCtx
 
 	// Secrets are sealed, never stored or shown in clear.
 	raw, err := e.ts.st.GetSetting(ctx, "alerts")
@@ -207,7 +216,7 @@ func TestAlertSettings(t *testing.T) {
 
 func TestAlertPatchFailedGroupingAndRetry(t *testing.T) {
 	e := setupM6(t)
-	ctx := context.Background()
+	ctx := serverCtx
 
 	// A failed patch job: urgent, through both channels, with a link to the job.
 	e.fake.failWith = errors.New("dpkg: error processing package openssl")
@@ -306,14 +315,14 @@ func TestAlertPatchFailedGroupingAndRetry(t *testing.T) {
 
 func postResult(t *testing.T, e *m6env, r api.JobResult) {
 	t.Helper()
-	if err := e.c.SendResult(context.Background(), r); err != nil {
+	if err := e.c.SendResult(serverCtx, r); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func latestAlert(t *testing.T, ts *testServer, typ string) *store.Alert {
 	t.Helper()
-	l, err := ts.st.ListAlerts(context.Background(), store.AlertFilter{Type: typ}, 1)
+	l, err := ts.st.ListAlerts(serverCtx, store.AlertFilter{Type: typ}, 1)
 	if err != nil || len(l) == 0 {
 		t.Fatalf("no %s alert: %v", typ, err)
 	}
@@ -322,7 +331,7 @@ func latestAlert(t *testing.T, ts *testServer, typ string) *store.Alert {
 
 func TestAlertConditions(t *testing.T) {
 	e := setupM6(t)
-	ctx := context.Background()
+	ctx := serverCtx
 
 	// New security updates from a scan.
 	e.fake.mu.Lock()
@@ -474,7 +483,7 @@ func TestAlertConditions(t *testing.T) {
 
 func TestAlertRuns(t *testing.T) {
 	e := setupM6(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	ts, b := e.ts, e.b
 	h2 := addHost(t, ts)
 	gid := createGroup(t, b, "alerting")

@@ -11,7 +11,6 @@ import (
 
 	"github.com/sentinel-communications/minirmm-open/internal/api"
 	"github.com/sentinel-communications/minirmm-open/internal/release"
-	"github.com/sentinel-communications/minirmm-open/internal/server/pve"
 	"github.com/sentinel-communications/minirmm-open/internal/server/store"
 )
 
@@ -81,15 +80,9 @@ func (s *Server) handleRelupPage(w http.ResponseWriter, r *http.Request) {
 		row.CanClear = x.State == store.RelupFailed && x.RecoveredAt.IsZero()
 		rows = append(rows, row)
 	}
-	pveLink := ""
-	if a.Guest() {
-		if pc, err := s.pveSettings(ctx); err == nil && pc.URL != "" {
-			pveLink = pve.GuestURL(pc.URL, pve.Guest{VMID: a.PVEVMID, Type: a.PVEType})
-		}
-	}
-	retention := 7
-	if pc, err := s.pveSettings(ctx); err == nil {
-		retention = pc.RelupRetentionDays
+	pveLink, retention := "", 7
+	if c, err := s.clusterOf(ctx, a); err == nil && c != nil {
+		pveLink, retention = guestLink(c, a), c.KeepRelupDays
 	}
 	var pjv *jobView
 	if pj != nil {
@@ -292,8 +285,10 @@ func (s *Server) handleRelupClear(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.st.Audit(ctx, si.Username, "release.clear", id, fmt.Sprintf("upgrade=%d", rel.ID), remoteIP(r))
 	days := 7
-	if pc, err := s.pveSettings(ctx); err == nil {
-		days = pc.RelupRetentionDays
+	if sn, err := s.st.GetSnapshot(ctx, rel.SnapID); err == nil {
+		if c, err := s.st.GetCluster(ctx, sn.Cluster); err == nil {
+			days = c.KeepRelupDays
+		}
 	}
 	redirectFlash(w, r, back, fmt.Sprintf("Cleared. Its snapshot is deleted after %d days.", days))
 }

@@ -1,7 +1,6 @@
 package httpd_test
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -14,7 +13,7 @@ import (
 // is kept short, so a misbehaving agent can't fill the database.
 func TestAgentReportsClipped(t *testing.T) {
 	ts, _ := m9Setup(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	a := newFakeAgent(t, ts, "noisy", "0.17.0", api.RoleGuest, "02:00:00:00:17:01")
 	long := strings.Repeat("é", 5000) // 10,000 bytes, two per character
 	a.f.Container, a.f.CPUs, a.f.MemTotalKB, a.f.MemAvailKB = false, 2, 1000, 500

@@ -27,6 +27,7 @@ const (
 // Alert is one message, or one group of repeats.
 type Alert struct {
 	ID       int64
+	Tenant   int64 // of a new one, if nothing else says it
 	Type     string
 	Key      string
 	AgentID  string
@@ -70,7 +71,8 @@ func scanAlert(row interface{ Scan(...any) error }) (*Alert, error) {
 	return &a, nil
 }
 
-// InsertAlert stores a new alert and sets its ID.
+// InsertAlert stores a new alert and sets its ID. It belongs to the tenant
+// of its host, group or device, which starts its key.
 func (s *Store) InsertAlert(ctx context.Context, a *Alert) error {
 	var agent any
 	if a.AgentID != "" {
@@ -87,9 +89,11 @@ func (s *Store) InsertAlert(ctx context.Context, a *Alert) error {
 	if err != nil {
 		return err
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT INTO alerts (type, key, agent_id, title, body, html, priority, url, state, count, group_id, deliveries,
-		attempts, last_error, created_at, updated_at, due_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,'',?,?,?)`,
-		a.Type, a.Key, agent, a.Title, a.Body, a.HTML, a.Priority, a.URL, a.State, a.Count, group, dl,
+	res, err := s.db.ExecContext(ctx, `INSERT INTO alerts (tenant_id, type, key, agent_id, title, body, html, priority, url, state, count, group_id, deliveries,
+		attempts, last_error, created_at, updated_at, due_at) VALUES (coalesce(nullif(?1, 0), (SELECT tenant_id FROM agents WHERE id = ?4), (SELECT tenant_id FROM groups WHERE id = ?12),
+			(SELECT tenant_id FROM devices WHERE id = CASE instr(?3, ':') WHEN 0 THEN ?3 ELSE substr(?3, 1, instr(?3, ':') - 1) END)),
+		?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,0,'',?14,?15,?16)`,
+		a.Tenant, a.Type, a.Key, agent, a.Title, a.Body, a.HTML, a.Priority, a.URL, a.State, a.Count, group, dl,
 		a.CreatedAt.Unix(), a.CreatedAt.Unix(), a.DueAt.Unix())
 	if err != nil {
 		return err
@@ -255,9 +259,11 @@ func (s *Store) alertStates(ctx context.Context, q string, args ...any) (map[str
 	return out, rows.Err()
 }
 
-// SetAlertState remembers a condition.
+// SetAlertState remembers a condition. key: "kind:ID" of a host or a run,
+// whose tenant it gets, or something of the server's own.
 func (s *Store) SetAlertState(ctx context.Context, key, value string, since time.Time) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO alert_state (key, value, since) VALUES (?, ?, ?)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO alert_state (key, value, since, tenant_id) VALUES (?1, ?2, ?3,
+			coalesce((SELECT tenant_id FROM agents WHERE id = substr(?1, 1 + instr(?1, ':'))), (SELECT tenant_id FROM runs WHERE id = substr(?1, 1 + instr(?1, ':')))))
 		ON CONFLICT(key) DO UPDATE SET value = excluded.value, since = excluded.since`, key, value, since.Unix())
 	return err
 }

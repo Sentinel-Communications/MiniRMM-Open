@@ -54,12 +54,14 @@ type Agent struct {
 	MemAvailKB     int64
 	DiskTotalKB    int64
 	DiskAvailKB    int64
-	// Proxmox guest mapping (milestone 7).
-	PVEVMID int
-	PVENode string
-	PVEType string // qemu, lxc
-	PVEMap  string // '', auto, manual, none
-	PVENote string
+	// The Proxmox guest it is (milestone 7): a cluster (Cluster.ID) and a
+	// number there.
+	PVECluster int64
+	PVEVMID    int
+	PVENode    string
+	PVEType    string // qemu, lxc
+	PVEMap     string // '', auto, manual, none
+	PVENote    string
 	// Protocol is the agent protocol it last spoke (milestone 9).
 	Protocol int
 	// PVEConfirmedAt is when an admin confirmed this agent as a Proxmox node
@@ -93,7 +95,9 @@ const (
 )
 
 // Guest reports whether the agent is mapped to a Proxmox guest.
-func (a *Agent) Guest() bool { return a.PVEVMID > 0 && (a.PVEMap == MapAuto || a.PVEMap == MapManual) }
+func (a *Agent) Guest() bool {
+	return a.PVECluster > 0 && a.PVEVMID > 0 && (a.PVEMap == MapAuto || a.PVEMap == MapManual)
+}
 
 // Revoked reports whether the agent has been revoked.
 func (a *Agent) Revoked() bool { return !a.RevokedAt.IsZero() }
@@ -105,6 +109,7 @@ type Enrollment struct {
 	// kept only when it matches: an enrollment token alone must not let
 	// anyone take over another host's identity.
 	OldToken  string
+	Tenant    int64 // the enrollment token's; 0: the only one
 	GroupID   int64 // 0: default group (or Proxmox nodes for pve-node agents)
 	TokenHash []byte
 	Facts     api.Facts
@@ -114,13 +119,18 @@ type Enrollment struct {
 
 // EnrollAgent creates an agent, or re-enrolls an existing one when the agent
 // asks to keep its ID, proves it with that agent's current token, and that
-// agent exists and is not revoked. Otherwise (a revoked agent, or no proof)
-// the caller is enrolled under a new ID.
+// agent exists and is not revoked. Otherwise (a revoked agent, no proof, or
+// another tenant's enrollment token) the caller is enrolled under a new ID.
 // newID is called to pick the ID; it lets the caller sign the certificate in
 // the same step. finish runs inside the transaction with the chosen ID and
 // returns the certificate serial and expiry to store; if it fails nothing is
 // recorded.
 func (s *Store) EnrollAgent(ctx context.Context, e Enrollment, finish func(agentID string) (serial string, notAfter time.Time, err error)) (agentID string, reenrolled bool, err error) {
+	if e.Tenant == 0 {
+		if e.Tenant, err = s.newFor(ctx); err != nil {
+			return "", false, err
+		}
+	}
 	tx, err := s.db.BeginTx(ctx)
 	if err != nil {
 		return "", false, err
@@ -131,9 +141,10 @@ func (s *Store) EnrollAgent(ctx context.Context, e Enrollment, finish func(agent
 	if e.RequestedID != "" {
 		var revoked sql.NullInt64
 		var hash []byte
-		err := tx.QueryRowContext(ctx, `SELECT revoked_at, token_hash FROM agents WHERE id = ?`, e.RequestedID).Scan(&revoked, &hash)
+		var tenant int64
+		err := tx.QueryRowContext(ctx, `SELECT revoked_at, token_hash, tenant_id FROM agents WHERE id = ?`, e.RequestedID).Scan(&revoked, &hash, &tenant)
 		proven := e.OldToken != "" && (&AgentAuth{TokenHash: hash}).TokenMatches(e.OldToken)
-		if err == nil && !revoked.Valid && proven {
+		if err == nil && !revoked.Valid && proven && tenant == e.Tenant {
 			agentID, reenrolled = e.RequestedID, true
 		} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return "", false, err
@@ -159,12 +170,12 @@ func (s *Store) EnrollAgent(ctx context.Context, e Enrollment, finish func(agent
 			if e.Facts.Role == api.RolePVENode {
 				builtin = "pve-nodes"
 			}
-			if err := tx.QueryRowContext(ctx, `SELECT id FROM groups WHERE builtin = ?`, builtin).Scan(&groupID); err != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT id FROM groups WHERE tenant_id = ? AND builtin = ?`, e.Tenant, builtin).Scan(&groupID); err != nil {
 				return "", false, err
 			}
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO agents (id, group_id, token_hash, cert_serial, cert_not_after, enrolled_at, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?)`, agentID, groupID, e.TokenHash, serial, notAfter.Unix(), now, now)
+		_, err = tx.ExecContext(ctx, `INSERT INTO agents (id, tenant_id, group_id, token_hash, cert_serial, cert_not_after, enrolled_at, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, agentID, e.Tenant, groupID, e.TokenHash, serial, notAfter.Unix(), now, now)
 	}
 	if err != nil {
 		return "", false, err
@@ -247,6 +258,9 @@ var ErrInRun = errors.New("store: agent is part of a running run")
 // certificates stay revoked and its history stays on record. It returns the
 // hostname for the audit entry.
 func (s *Store) DeleteAgent(ctx context.Context, agentID string) (string, error) {
+	if err := s.mine(ctx, "agents", agentID); err != nil {
+		return "", err
+	}
 	tx, err := s.db.BeginTx(ctx)
 	if err != nil {
 		return "", err
@@ -286,6 +300,9 @@ func (s *Store) DeleteAgent(ctx context.Context, agentID string) (string, error)
 }
 
 func (s *Store) RevokeAgent(ctx context.Context, agentID string) error {
+	if err := s.mine(ctx, "agents", agentID); err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx)
 	if err != nil {
 		return err
@@ -322,7 +339,7 @@ const agentSelect = `SELECT a.id, a.hostname, a.group_id, g.name, a.role, a.os_i
 	a.clock_offset_ms, a.agent_version, a.cert_serial, a.cert_not_after, a.revoked_at, a.enrolled_at, a.created_at,
 	f.updated_at, coalesce(f.uptime_sec,0), coalesce(f.load1,0), coalesce(f.load5,0), coalesce(f.load15,0),
 	coalesce(f.mem_total_kb,0), coalesce(f.mem_avail_kb,0), coalesce(f.disk_total_kb,0), coalesce(f.disk_avail_kb,0),
-	coalesce(a.pve_vmid, 0), coalesce(a.pve_node, ''), a.pve_type, a.pve_map, a.pve_note, a.protocol, a.pve_confirmed_at, a.console, a.console_mode,
+	coalesce(a.pve_cluster, 0), coalesce(a.pve_vmid, 0), coalesce(a.pve_node, ''), a.pve_type, a.pve_map, a.pve_note, a.protocol, a.pve_confirmed_at, a.console, a.console_mode,
 	a.scripts_mode, a.health_ignore, a.patch_order
 	FROM agents a JOIN groups g ON g.id = a.group_id LEFT JOIN facts f ON f.agent_id = a.id`
 
@@ -337,7 +354,7 @@ func scanAgent(sc interface{ Scan(...any) error }) (*Agent, error) {
 		&a.Virt, &container, &a.MachineID, &a.SMBIOSUUID, &ips, &macs, &a.Transport, &a.TransportWant, &a.LastTransport, &lastSeen, &a.LastIP,
 		&offsetMS, &a.AgentVersion, &a.CertSerial, &certNotAfter, &revokedAt, &enrolledAt, &createdAt,
 		&factsAt, &a.UptimeSec, &a.Load1, &a.Load5, &a.Load15, &a.MemTotalKB, &a.MemAvailKB, &a.DiskTotalKB, &a.DiskAvailKB,
-		&a.PVEVMID, &a.PVENode, &a.PVEType, &a.PVEMap, &a.PVENote, &a.Protocol, &confirmedAt, &a.Console, &a.ConsoleMode,
+		&a.PVECluster, &a.PVEVMID, &a.PVENode, &a.PVEType, &a.PVEMap, &a.PVENote, &a.Protocol, &confirmedAt, &a.Console, &a.ConsoleMode,
 		&a.ScriptsMode, &ignore, &a.PatchOrder)
 	if err != nil {
 		return nil, err

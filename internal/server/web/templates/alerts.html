@@ -9,7 +9,7 @@
       {{range .Types}}<option value="{{.ID}}" {{if eq $.Type .ID}}selected{{end}}>{{.Name}}</option>{{end}}
     </select>
     <button type="submit" class="small noscript">Show</button>
-    <a class="button small ghost" href="/settings/alerts">Alert settings</a>
+    {{if .May "/settings/alerts"}}<a class="button small ghost" href="/settings/alerts">Alert settings</a>{{end}}
   </form>
 </div>
 <p class="intro">Every alert MiniRMM raised, newest first, with what happened to it on each channel. Repeats within the grouping window go out as one message with a count.</p>
@@ -21,7 +21,7 @@
 {{range .Alerts}}
 <tr class="{{if or (eq .State "logged") (eq .State "cleared")}}muted{{end}}">
   <td title="{{.CreatedAt}}">{{date .CreatedAt}}</td>
-  <td><details><summary>{{.Title}}{{if gt .Count 1}} <span class="tag">{{.Count}} times</span>{{end}}</summary><pre class="output">{{.Body}}</pre>{{if .URL}}<a href="{{.URL}}">open</a>{{end}}</details></td>
+  <td><details><summary>{{.Title}}{{if gt .Count 1}} <span class="tag">{{.Count}} times</span>{{end}}</summary><pre class="output">{{.Body}}</pre>{{if .Opens}}<a href="{{.URL}}">open</a>{{end}}</details></td>
   <td>{{.TypeName}} <span class="muted">({{.Priority}})</span></td>
   <td>
     {{if eq .State "sent"}}sent {{date .SentAt}}

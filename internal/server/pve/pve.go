@@ -215,6 +215,82 @@ func (c *Client) Privileges(ctx context.Context, path string) (map[string]bool, 
 	return out, nil
 }
 
+// Identity says which cluster answers.
+type Identity struct {
+	// ID is the SHA-256 of the root certificate that all its nodes share, in
+	// hex: what node agents report as api.PVEFacts.ClusterID. "" if no node
+	// says it.
+	ID    string
+	Nodes []string
+	// Name is the cluster's, or the node's of a standalone machine; "" if
+	// the token may not ask (Sys.Audit on /).
+	Name  string
+	Alone bool // a standalone machine; without that right: it has one node
+}
+
+// Identity asks which cluster this is. The nodes and their certificates are
+// open to every valid token.
+func (c *Client) Identity(ctx context.Context) (*Identity, error) {
+	var nodes []struct {
+		Node   string `json:"node"`
+		Status string `json:"status"`
+	}
+	if err := c.call(ctx, http.MethodGet, "/nodes", nil, &nodes); err != nil {
+		return nil, err
+	}
+	id := &Identity{}
+	for _, n := range nodes {
+		id.Nodes = append(id.Nodes, n.Node)
+	}
+	sort.Strings(id.Nodes)
+	tries := 0
+	for _, n := range nodes { // a node says it itself, so it has to be online
+		if n.Status != "online" || tries == 3 {
+			continue
+		}
+		tries++
+		var certs []struct {
+			Filename    string `json:"filename"`
+			Fingerprint string `json:"fingerprint"`
+		}
+		if err := c.call(ctx, http.MethodGet, "/nodes/"+url.PathEscape(n.Node)+"/certificates/info", nil, &certs); err != nil {
+			if ctx.Err() != nil {
+				return nil, err
+			}
+			continue
+		}
+		for _, cert := range certs {
+			if strings.HasSuffix(cert.Filename, "pve-root-ca.pem") {
+				if fp, err := normFingerprint(cert.Fingerprint); err == nil {
+					id.ID = fp
+				}
+			}
+		}
+		if id.ID != "" {
+			break
+		}
+	}
+	var status []struct {
+		Type string `json:"type"`
+		Name string `json:"name"`
+	}
+	id.Alone = len(id.Nodes) == 1
+	if err := c.call(ctx, http.MethodGet, "/cluster/status", nil, &status); err == nil {
+		id.Alone = true
+		for _, st := range status {
+			if st.Type == "cluster" {
+				id.Name, id.Alone = st.Name, false
+			}
+		}
+	} else if ctx.Err() != nil {
+		return nil, err
+	}
+	if id.Alone && len(id.Nodes) == 1 {
+		id.Name = id.Nodes[0]
+	}
+	return id, nil
+}
+
 // Guest is a VM or container.
 type Guest struct {
 	VMID     int

@@ -25,6 +25,7 @@ type alertRow struct {
 	TypeName string
 	Held     bool // pending, due later (quiet hours, grouping window or retry)
 	Sends    []alertSend
+	Opens    bool // the login may open its link
 }
 
 type alertSend struct{ Name, State string }
@@ -66,7 +67,8 @@ func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
 	c, _ := s.alertSettings(ctx)
 	for _, a := range list {
 		t, _ := alertTypeOf(a.Type)
-		row := alertRow{Alert: a, TypeName: t.Name, Held: a.State == store.AlertPending && a.DueAt.After(now)}
+		u, _ := url.Parse(a.URL)
+		row := alertRow{Alert: a, Opens: a.URL != "" && (can(d.roles, rightServer) || u != nil && d.May(u.Path)), TypeName: t.Name, Held: a.State == store.AlertPending && a.DueAt.After(now)}
 		ids := make([]string, 0, len(a.Deliveries))
 		for id := range a.Deliveries {
 			ids = append(ids, id)
@@ -305,7 +307,7 @@ func (s *Server) tellBefore(ctx context.Context, old *alertSettings, user, ip st
 	if len(a.Deliveries) == 0 {
 		a.State = store.AlertLogged
 	}
-	if err := s.st.InsertAlert(ctx, a); err != nil {
+	if err := s.st.InsertAlert(serverWork(ctx), a); err != nil {
 		s.log.Error("alert", "type", a.Type, "err", err) // still try to send it
 	}
 	if a.State == store.AlertLogged {

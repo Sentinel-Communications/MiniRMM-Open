@@ -12,9 +12,9 @@
 </div>
 {{if .F.AgentID}}<p class="notice">One host only: <a href="/hosts/{{.F.AgentID}}">{{.Host}}</a>. <a href="/jobs">Show every host</a></p>{{end}}
 {{if .Jobs}}
-{{template "jobrows" dict "Jobs" .Jobs "Host" (not .F.AgentID)}}
+{{template "jobrows" dict "Jobs" .Jobs "Host" (not .F.AgentID) "Scripts" (.Can "scripts")}}
 {{if .Next}}<p><a href="{{.Next}}">Older jobs →</a></p>{{end}}
 {{else}}
-<p class="muted">No jobs{{if or .F.Type .F.Status .Paged}} match{{end}}. Start scans, patches and reboots from a host's page, or for many hosts at once from Hosts.</p>
+<p class="muted">No jobs{{if or .F.Type .F.Status .Paged}} match{{end}}.{{if .Can "patch"}} Start scans, patches and reboots from a host's page, or for many hosts at once from Hosts.{{end}}</p>
 {{end}}
 {{end}}

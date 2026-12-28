@@ -1,6 +1,7 @@
 package httpd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -14,165 +15,8 @@ import (
 
 	"github.com/sentinel-communications/minirmm-open/internal/api"
 	"github.com/sentinel-communications/minirmm-open/internal/server/pki"
-	"github.com/sentinel-communications/minirmm-open/internal/server/pve"
 	"github.com/sentinel-communications/minirmm-open/internal/server/store"
 )
-
-// AdminHandler serves the dashboard. Every account has a password and TOTP;
-// a session counts as logged in only after both (see auth.go).
-func (s *Server) AdminHandler() http.Handler {
-	mux := http.NewServeMux()
-
-	// Public.
-	mux.Handle("GET /static/", s.ui.Static())
-	mux.HandleFunc("GET /ca.crt", s.handleCACert)
-	mux.HandleFunc("GET /dl/{name}", s.handleDownload)
-	mux.HandleFunc("GET /login", s.handleLoginPage)
-	mux.HandleFunc("POST /login", s.handleLogin)
-	mux.HandleFunc("GET /setup/{token}", s.handleSetupPage)
-	mux.HandleFunc("POST /setup/{token}", s.handleSetup)
-
-	// Password checked, TOTP not yet.
-	mux.Handle("GET /login/totp", s.requirePending(s.handleTOTPPage))
-	mux.Handle("POST /login/totp", s.requirePending(s.handleTOTP))
-	mux.Handle("POST /login/totp/setup", s.requirePending(s.handleTOTPSetup))
-	mux.Handle("POST /login/cancel", s.requirePending(s.handleLogout))
-
-	// Logged in.
-	mux.Handle("GET /account", s.requireSession(s.handleAccount))
-	mux.Handle("POST /account/password", s.requireSession(s.handleChangePassword))
-	mux.Handle("POST /account/recovery-codes", s.requireSession(s.handleNewRecoveryCodes))
-	mux.Handle("GET /users", s.requireSession(s.handleUsers))
-	mux.Handle("POST /users/links", s.requireSession(s.handleCreateSetupLink))
-	mux.Handle("POST /users/{name}/delete", s.requireSession(s.handleDeleteUser))
-	mux.Handle("GET /settings", s.requireSession(s.handleSettings))
-	mux.Handle("POST /settings/tunnel", s.requireSession(s.handleSaveTunnel))
-	mux.Handle("GET /settings/alerts", s.requireSession(s.handleAlertSettings))
-	mux.Handle("POST /settings/alerts", s.requireSession(s.handleSaveAlertSettings))
-	mux.Handle("POST /settings/alerts/test", s.requireSession(s.handleTestChannel))
-	mux.Handle("GET /settings/alerts/channels/new", s.requireSession(s.handleNewChannel))
-	mux.Handle("POST /settings/alerts/channels", s.requireSession(s.handleSaveChannel))
-	mux.Handle("GET /settings/alerts/channels/{id}", s.requireSession(s.handleChannel))
-	mux.Handle("POST /settings/alerts/channels/{id}", s.requireSession(s.handleSaveChannel))
-	mux.Handle("POST /settings/alerts/channels/{id}/delete", s.requireSession(s.handleDeleteChannel))
-	mux.Handle("POST /settings/alerts/channels/{id}/test", s.requireSession(s.handleTestChannel))
-	mux.Handle("GET /settings/alerts/rules/new", s.requireSession(s.handleRule))
-	mux.Handle("POST /settings/alerts/rules", s.requireSession(s.handleSaveRule))
-	mux.Handle("GET /settings/alerts/rules/{id}", s.requireSession(s.handleRule))
-	mux.Handle("POST /settings/alerts/rules/{id}", s.requireSession(s.handleSaveRule))
-	mux.Handle("POST /settings/alerts/rules/{id}/delete", s.requireSession(s.handleDeleteRule))
-	mux.Handle("POST /settings/alerts/rules/{id}/move", s.requireSession(s.handleMoveRule))
-	mux.Handle("GET /alerts", s.requireSession(s.handleAlerts))
-	mux.Handle("GET /maintenance", s.requireSession(s.handleMaintenanceList))
-	mux.Handle("POST /maintenance", s.requireSession(s.handleSaveMaintenance))
-	mux.Handle("GET /maintenance/new", s.requireSession(s.handleMaintenanceForm))
-	mux.Handle("POST /maintenance/now", s.requireSession(s.handleStartMaintenance))
-	mux.Handle("GET /maintenance/{id}", s.requireSession(s.handleMaintenanceForm))
-	mux.Handle("POST /maintenance/{id}", s.requireSession(s.handleSaveMaintenance))
-	mux.Handle("POST /maintenance/{id}/end", s.requireSession(s.handleEndMaintenance))
-	mux.Handle("POST /maintenance/{id}/delete", s.requireSession(s.handleDeleteMaintenance))
-	mux.Handle("GET /settings/proxmox", s.requireSession(s.handlePVESettings))
-	mux.Handle("POST /settings/proxmox", s.requireSession(s.handleSavePVESettings))
-	mux.Handle("POST /settings/proxmox/test", s.requireSession(s.handleTestPVE))
-	mux.Handle("GET /proxmox", s.requireSession(s.handlePVE))
-	mux.Handle("GET /cluster", s.requireSession(s.handleCluster))
-	mux.Handle("POST /cluster/refresh", s.requireSession(s.handleClusterRefresh))
-	mux.Handle("POST /cluster/{id}/maintenance", s.requireSession(s.handleNodeMaintenance))
-	mux.Handle("POST /cluster/{id}/confirm", s.requireSession(s.handleConfirmNode))
-	mux.Handle("POST /proxmox/sync", s.requireSession(s.handlePVESync))
-	mux.Handle("POST /hosts/{id}/pve", s.requireSession(s.handleHostPVE))
-	mux.Handle("POST /hosts/{id}/transport", s.requireSession(s.handleSetTransport))
-	mux.Handle("GET /audit.csv", s.requireSession(s.handleAuditCSV))
-	mux.Handle("POST /logout", s.requireSession(s.handleLogout))
-	mux.Handle("GET /{$}", s.requireSession(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/hosts", http.StatusSeeOther)
-	}))
-	mux.Handle("GET /hosts", s.requireSession(s.handleHosts))
-	mux.Handle("GET /hosts/table", s.requireSession(s.handleHostsTable))
-	mux.Handle("GET /hosts/{id}", s.requireSession(s.handleHost))
-	mux.Handle("GET /hosts/{id}/release", s.requireSession(s.handleRelupPage))
-	mux.Handle("POST /hosts/{id}/release/precheck", s.requireSession(s.handleRelupPrecheck))
-	mux.Handle("POST /hosts/{id}/release/upgrade", s.requireSession(s.handleRelupStart))
-	mux.Handle("POST /hosts/{id}/release/{rid}/clear", s.requireSession(s.handleRelupClear))
-	mux.Handle("POST /hosts/{id}/revoke", s.requireSession(s.handleRevoke))
-	mux.Handle("POST /hosts/{id}/delete", s.requireSession(s.handleDeleteHost))
-	mux.Handle("POST /hosts/{id}/scan", s.requireSession(s.handleHostAction))
-	mux.Handle("POST /hosts/{id}/jobs", s.requireSession(s.handleHostAction))
-	mux.Handle("POST /hosts/bulk", s.requireSession(s.handleBulk))
-	mux.Handle("POST /hosts/{id}/group", s.requireSession(s.handleHostGroup))
-	mux.Handle("POST /hosts/{id}/order", s.requireSession(s.handleHostOrder))
-	mux.Handle("POST /hosts/{id}/programs", s.requireSession(s.handleHostPrograms))
-	mux.Handle("POST /hosts/{id}/console", s.requireSession(s.handleOpenConsole))
-	mux.Handle("GET /console/{id}", s.requireSession(s.handleConsolePage))
-	mux.Handle("GET /console/{id}/ws", s.requireSession(s.handleConsoleSocket))
-	mux.Handle("GET /consoles", s.requireSession(s.handleConsoles))
-	mux.Handle("GET /consoles/{id}", s.requireSession(s.handleConsoleSession))
-	mux.Handle("GET /consoles/{id}/recording", s.requireSession(s.handleConsoleRecording))
-	mux.Handle("POST /consoles/{id}/end", s.requireSession(s.handleEndConsole))
-	mux.Handle("GET /settings/console", s.requireSession(s.handleConsoleSettings))
-	mux.Handle("POST /settings/console", s.requireSession(s.handleSaveConsoleSettings))
-	mux.Handle("GET /settings/health", s.requireSession(s.handleHealthSettings))
-	mux.Handle("POST /settings/health", s.requireSession(s.handleSaveHealthSettings))
-	mux.Handle("POST /hosts/{id}/health-ignore", s.requireSession(s.handleHealthIgnore))
-	mux.Handle("POST /hosts/{id}/inventory", s.requireSession(s.handleRefreshInventory))
-	mux.Handle("GET /inventory", s.requireSession(s.handleInventory))
-	mux.Handle("GET /containers", s.requireSession(s.handleContainers))
-	mux.Handle("POST /containers", s.requireSession(s.handleContainerSettings))
-	mux.Handle("POST /hosts/{id}/containers", s.requireSession(s.handleUpdateContainers))
-	mux.Handle("GET /vulns", s.requireSession(s.handleVulns))
-	mux.Handle("POST /vulns", s.requireSession(s.handleVulnSettings))
-	mux.Handle("GET /vulns/{cve}", s.requireSession(s.handleVuln))
-	mux.Handle("GET /scripts", s.requireSession(s.handleScripts))
-	mux.Handle("GET /scripts/new", s.requireSession(s.handleScript))
-	mux.Handle("POST /scripts/new", s.requireSession(s.handleSaveScript))
-	mux.Handle("GET /scripts/{sid}", s.requireSession(s.handleScript))
-	mux.Handle("POST /scripts/{sid}", s.requireSession(s.handleSaveScript))
-	mux.Handle("POST /scripts/{sid}/delete", s.requireSession(s.handleDeleteScript))
-	mux.Handle("POST /scripts/{sid}/run", s.requireSession(s.handleRunScript))
-	mux.Handle("GET /scripts/runs/{rid}", s.requireSession(s.handleScriptRun))
-	mux.Handle("GET /settings/scripts", s.requireSession(s.handleScriptSettings))
-	mux.Handle("POST /settings/scripts", s.requireSession(s.handleSaveScriptSettings))
-	mux.Handle("GET /devices", s.requireSession(s.handleDevices))
-	mux.Handle("GET /devices/new", s.requireSession(s.handleDeviceForm))
-	mux.Handle("POST /devices", s.requireSession(s.handleSaveDevice))
-	mux.Handle("GET /devices/{id}", s.requireSession(s.handleDevice))
-	mux.Handle("GET /devices/{id}/edit", s.requireSession(s.handleDeviceForm))
-	mux.Handle("POST /devices/{id}", s.requireSession(s.handleSaveDevice))
-	mux.Handle("POST /devices/{id}/ports", s.requireSession(s.handleDevicePorts))
-	mux.Handle("POST /devices/{id}/check", s.requireSession(s.handleCheckDevice))
-	mux.Handle("POST /devices/{id}/delete", s.requireSession(s.handleDeleteDevice))
-	mux.Handle("GET /policies", s.requireSession(s.handlePolicies))
-	mux.Handle("GET /policies/{gid}", s.requireSession(s.handlePolicy))
-	mux.Handle("POST /policies/{gid}", s.requireSession(s.handleSavePolicy))
-	mux.Handle("POST /policies/{gid}/run", s.requireSession(s.handleRunNow))
-	mux.Handle("POST /groups", s.requireSession(s.handleCreateGroup))
-	mux.Handle("POST /groups/{gid}/delete", s.requireSession(s.handleDeleteGroup))
-	mux.Handle("GET /approvals", s.requireSession(s.handleApprovals))
-	mux.Handle("POST /approvals/{id}", s.requireSession(s.handleDecide))
-	mux.Handle("POST /approvals/group/{gid}/security", s.requireSession(s.handleApproveGroupSecurity))
-	mux.Handle("GET /runs", s.requireSession(s.handleRuns))
-	mux.Handle("GET /runs/{id}", s.requireSession(s.handleRun))
-	mux.Handle("POST /runs/{id}/stop", s.requireSession(s.handleStopRun))
-	mux.Handle("POST /runs/{id}/continue", s.requireSession(s.handleRollingAction("continue")))
-	mux.Handle("POST /runs/{id}/resume", s.requireSession(s.handleRollingAction("resume")))
-	mux.Handle("GET /updates", s.requireSession(s.handleUpdates))
-	mux.Handle("POST /updates/upload", limitBody(maxReleaseUpload, s.requireSession(s.handleUploadRelease)))
-	mux.Handle("POST /updates/all", s.requireSession(s.handleUpdateAll))
-	mux.Handle("POST /updates/rollout", s.requireSession(s.handleStartRollout))
-	mux.Handle("POST /updates/policy", s.requireSession(s.handleSaveUpdatePolicy))
-	mux.Handle("POST /updates/github", s.requireSession(s.handleSaveGitHub))
-	mux.Handle("POST /updates/server", s.requireSession(s.handleUpgradeServer))
-	mux.Handle("POST /updates/{version}/withdraw", s.requireSession(s.handleWithdrawRelease))
-	mux.Handle("GET /jobs", s.requireSession(s.handleJobs))
-	mux.Handle("GET /jobs/{id}", s.requireSession(s.handleJob))
-	mux.Handle("POST /jobs/{id}/cancel", s.requireSession(s.handleCancelJob))
-	mux.Handle("GET /enroll", s.requireSession(s.handleEnrollPage))
-	mux.Handle("POST /enroll/tokens", s.requireSession(s.handleCreateToken))
-	mux.Handle("POST /enroll/tokens/{id}/expire", s.requireSession(s.handleExpireToken))
-	mux.Handle("GET /audit", s.requireSession(s.handleAudit))
-
-	return securityHeaders(sameOrigin(capBodies(mux)))
-}
 
 // Form size limits. Before login a form holds a name, a password and a
 // code; the largest one after it is a saved script or a long host list.
@@ -256,15 +100,18 @@ type page struct {
 	Menu    []navItem
 	Tabs    []navItem // the section's tabs, on a tab's own page
 	Back    *navItem  // the way back, on a page inside a tab
+	roles   []store.Role
+	may     func(href string) bool
 }
 
 func (s *Server) basePage(r *http.Request, nav string) page {
 	p := page{Nav: nav, Version: Version, Source: sourceLink()}
-	p.Menu, p.Tabs, p.Back = pageNav(r.URL.Path)
 	if v := r.Context().Value(sessCtxKey{}); v != nil {
 		si := v.(sessInfo)
-		p.User, p.CSRF = si.Username, si.CSRF
+		p.User, p.CSRF, p.roles = si.Username, si.CSRF, si.Roles
+		p.may = func(href string) bool { return s.mayOpen(si.Roles, href) }
 	}
+	p.Menu, p.Tabs, p.Back = pageNav(r.URL.Path, p.May)
 	return p
 }
 
@@ -452,7 +299,10 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	hist, _ := s.st.ListAudit(ctx, a.ID, 50)
+	var hist []store.AuditEntry
+	if can(sessionFrom(r).Roles, rightUsers) { // the audit log isn't for everybody
+		hist, _ = s.st.ListAudit(ctx, a.ID, 50)
+	}
 	sc, err := s.st.GetScan(ctx, a.ID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.pageError(w, r, err)
@@ -499,11 +349,10 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		s.pageError(w, r, err)
 		return
 	}
-	pveLink := ""
-	if a.Guest() {
-		if pc, err := s.pveSettings(ctx); err == nil && pc.URL != "" {
-			pveLink = pve.GuestURL(pc.URL, pve.Guest{VMID: a.PVEVMID, Type: a.PVEType})
-		}
+	pveOf, err := s.hostProxmox(ctx, a)
+	if err != nil {
+		s.pageError(w, r, err)
+		return
 	}
 	p := s.basePage(r, "hosts")
 	p.Flash = r.URL.Query().Get("flash")
@@ -574,14 +423,6 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 			notices = append(notices, n)
 		}
 	}
-	standalone, replaced, cluster := false, false, ""
-	var other *pveCluster
-	if a.Role == api.RolePVENode {
-		if cv, err := s.clusterView(ctx); err == nil && cv.Latest != nil {
-			standalone, replaced, cluster = cv.isStandalone(a.ID), cv.isReplaced(a.ID), cv.Latest.Cluster
-			other = cv.otherCluster(a.ID)
-		}
-	}
 	s.ui.Render(w, http.StatusOK, "host", "", struct {
 		page
 		H          hostView
@@ -594,11 +435,7 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		ScanQueued bool
 		OpenTypes  map[string]bool
 		Actions    []jobAction
-		PVE        bool
-		Standalone bool        // a Proxmox machine outside the cluster
-		Replaced   bool        // a Proxmox node with a newer entry of the same name
-		Other      *pveCluster // the cluster it is in, if MiniRMM only watches that one
-		Cluster    string      // the one MiniRMM works with
+		PVE        hostProxmox
 		Groups     []store.Group
 		Approval   string
 		Decision   *store.Approval
@@ -608,7 +445,6 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		Runs       []store.HostRun
 		Programs   hostPrograms
 		Snapshots  []*store.Snapshot
-		PVELink    string
 		Relup      relupCard
 		Console    consoleCard
 		Health     hostHealth
@@ -616,7 +452,36 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		Vulns      hostVulnTab
 		Containers hostContainers
 		Through    string // what it is behind
-	}{p, v, tab, notices, views[:min(3, len(views))], hist, pkgs, views, open["scan"], open, jobActions, a.Role == api.RolePVENode, standalone, replaced, other, cluster, groups, apStatus, dec, hash, choices, nextRun(pol), runs, programs, snaps, pveLink, relup, s.consoleCardFor(r, a), health, inv, vt, ct, through})
+	}{p, v, tab, notices, views[:min(3, len(views))], hist, pkgs, views, open["scan"], open, jobActions, pveOf, groups, apStatus, dec, hash, choices, nextRun(pol), runs, programs, snaps, relup, s.consoleCardFor(r, a), health, inv, vt, ct, through})
+}
+
+// hostProxmox is what a host is to Proxmox.
+type hostProxmox struct {
+	Node     bool           // it is a node
+	In       *store.Cluster // the cluster of the node or guest; nil: none
+	Several  bool           // MiniRMM knows several
+	Replaced bool           // a node with a newer entry of the same name
+	Link     string         // to the guest in Proxmox
+}
+
+func (s *Server) hostProxmox(ctx context.Context, a *store.Agent) (h hostProxmox, err error) {
+	h.Node = a.Role == api.RolePVENode
+	if !h.Node && !a.Guest() {
+		return h, nil
+	}
+	vs, err := s.clusterViews(ctx)
+	if err != nil {
+		return h, err
+	}
+	v := viewOf(vs, a.PVECluster)
+	if h.Node {
+		v = viewOfNode(vs, a.ID)
+	}
+	if v != nil {
+		h.In, h.Replaced, h.Link = v.C, v.isReplaced(a.ID), guestLink(v.C, a)
+	}
+	h.Several = len(vs) > 1
+	return h, nil
 }
 
 // hostInventory is the host page's Inventory tab.
@@ -647,6 +512,11 @@ func (s *Server) handleRevoke(w http.ResponseWriter, r *http.Request) {
 	}
 	s.log.Info("agent revoked", "agent", id, "by", si.Username)
 	_ = s.st.Audit(r.Context(), si.Username, "agent.revoke", id, "", remoteIP(r))
+	if a, err := s.st.GetAgent(r.Context(), id); err == nil && a.Role == api.RolePVENode {
+		if err := s.sortNodes(r.Context()); err != nil {
+			s.log.Error("sorting the node agents", "err", err)
+		}
+	}
 	http.Redirect(w, r, "/hosts/"+id+"?tab=agent&flash="+url.QueryEscape("Agent revoked."), http.StatusSeeOther)
 }
 

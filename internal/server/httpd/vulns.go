@@ -260,13 +260,15 @@ func (s *Server) checkVulns(ctx context.Context, v *vulnSettings, hosts []vulns.
 		}
 	}
 	var list []*store.Vuln
-	for cve, sp := range m.Spreads() {
+	for cve, by := range m.Spreads() {
 		i := info[cve]
 		if x, ok := exploited[cve]; ok {
 			i.Exploited, i.ExploitName, i.ExploitedFrom = true, x.ExploitName, x.ExploitedFrom
 		}
-		list = append(list, &store.Vuln{CVE: cve, Info: i, Sources: strings.Join(sp.Sources, ","),
-			Hosts: sp.Hosts, Todo: sp.Todo, Fix: sp.Fix, Restart: sp.Restart, Pro: sp.Pro, None: sp.None})
+		for tenant, sp := range by {
+			list = append(list, &store.Vuln{CVE: cve, Tenant: tenant, Info: i, Sources: strings.Join(sp.Sources, ","),
+				Hosts: sp.Hosts, Todo: sp.Todo, Fix: sp.Fix, Restart: sp.Restart, Pro: sp.Pro, None: sp.None})
+		}
 	}
 	if err := s.st.SaveVulns(ctx, list); err != nil {
 		return "", err
@@ -368,12 +370,17 @@ func (s *Server) dropFixedVulns(ctx context.Context, agentID string, soft []api.
 	return s.st.DropHostVulns(ctx, agentID, gone)
 }
 
-// tellExploited raises one alert for the exploited CVEs that are new here.
+// tellExploited raises one alert per tenant for the exploited CVEs that are
+// new there.
 func (s *Server) tellExploited(ctx context.Context, now time.Time) error {
-	l, err := s.st.NewExploited(ctx, now)
-	if err != nil || len(l) == 0 {
-		return err
+	news, err := s.st.NewExploited(ctx, now)
+	for _, x := range news {
+		s.tellTenant(ctx, now, x.Tenant, x.Found)
 	}
+	return err
+}
+
+func (s *Server) tellTenant(ctx context.Context, now time.Time, tenant int64, l []store.HostVuln) {
 	var cves, lines []string
 	hosts := map[string]bool{}
 	for i, x := range l {
@@ -392,10 +399,9 @@ func (s *Server) tellExploited(ctx context.Context, now time.Time) error {
 	if len(cves) > 1 {
 		what = fmt.Sprintf("%d vulnerabilities", len(cves))
 	}
-	s.raiseNow(ctx, now, alertIn{Type: alertVuln, Key: fmt.Sprint(now.UnixNano()), Path: "/vulns?show=exploited",
+	s.raiseNow(ctx, now, alertIn{Type: alertVuln, Key: fmt.Sprintf("%d:%d", tenant, now.UnixNano()), Tenant: tenant, Path: "/vulns?show=exploited",
 		Title: fmt.Sprintf("%s known to be exploited, found on %d host%s", what, len(hosts), plural(len(hosts))),
 		Body:  "CISA lists these as used in real attacks.\n\n" + strings.Join(lines, "\n")})
-	return nil
 }
 
 func vulnStateText(state, fixed string) string {

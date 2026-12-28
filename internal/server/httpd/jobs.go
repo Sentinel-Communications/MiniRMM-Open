@@ -186,6 +186,11 @@ func (s *Server) handleHostAction(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown action", http.StatusBadRequest)
 		return
 	}
+	if act.Type == typeUpdateAgent { // agent releases are the server's
+		if r = s.limit(w, r, rightServer); r == nil {
+			return
+		}
+	}
 	ctx := r.Context()
 	a, err := s.st.GetAgent(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
@@ -228,10 +233,14 @@ func (s *Server) handleBulk(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.PostForm.Get("action") {
 	case "move":
-		s.bulkMove(w, r, ids, back)
+		if r = s.limit(w, r, rightManage); r != nil {
+			s.bulkMove(w, r, ids, back)
+		}
 		return
 	case "order":
-		s.bulkOrder(w, r, ids, back)
+		if r = s.limit(w, r, rightManage); r != nil {
+			s.bulkOrder(w, r, ids, back)
+		}
 		return
 	}
 	if to := map[string]string{"script": "/scripts", "maintenance": "/maintenance/new"}[r.PostForm.Get("action")]; to != "" {
@@ -253,6 +262,11 @@ func (s *Server) handleBulk(w http.ResponseWriter, r *http.Request) {
 	if len(ids) > maxBulk {
 		back(fmt.Sprintf("Too many hosts selected (at most %d).", maxBulk))
 		return
+	}
+	if act.Type == typeUpdateAgent {
+		if r = s.limit(w, r, rightServer); r == nil {
+			return
+		}
 	}
 	ctx := r.Context()
 	user, ip := sessionFrom(r).Username, remoteIP(r)
@@ -448,14 +462,35 @@ func (s *Server) handleJobs(w http.ResponseWriter, r *http.Request) {
 	}{p, host, chips, viewJobs(jobs), f, jobTypes, jobStatuses, next, f.Before > 0})
 }
 
-// handleJob: GET /jobs/{id}. While the job is open the page polls itself.
-func (s *Server) handleJob(w http.ResponseWriter, r *http.Request) {
+// jobFromPath loads the job a request is about, for somebody who has the
+// right its type takes at its host's tenant. Nil: it has answered.
+func (s *Server) jobFromPath(w http.ResponseWriter, r *http.Request, need func(typ string) right) (*store.JobRow, *http.Request) {
 	j, err := s.st.GetJob(r.Context(), r.PathValue("id"))
+	if err == nil {
+		if r = s.limit(w, r, need(j.Type)); r == nil {
+			return nil, nil
+		}
+		j, err = s.st.GetJob(r.Context(), j.ID)
+	}
 	if errors.Is(err, store.ErrNotFound) {
 		s.notFound(w, r)
-		return
+		return nil, nil
 	} else if err != nil {
 		s.pageError(w, r, err)
+		return nil, nil
+	}
+	return j, r
+}
+
+// handleJob: GET /jobs/{id}. While the job is open the page polls itself.
+func (s *Server) handleJob(w http.ResponseWriter, r *http.Request) {
+	j, r := s.jobFromPath(w, r, func(typ string) right {
+		if typ == api.TypeScript { // what a script says may be as secret as what a console shows
+			return rightScripts
+		}
+		return rightSee
+	})
+	if j == nil {
 		return
 	}
 	var tx []api.PackageUpdate
@@ -468,13 +503,17 @@ func (s *Server) handleJob(w http.ResponseWriter, r *http.Request) {
 		page
 		J           jobView
 		Transaction []api.PackageUpdate
-	}{p, viewJob(j), tx})
+		Cancel      bool
+	}{p, viewJob(j), tx, (j.Status == "queued" || j.Status == "sent") && can(sessionFrom(r).Roles, jobRight(j.Type))})
 }
 
 // handleCancelJob: POST /jobs/{id}/cancel, for jobs that have not started.
 func (s *Server) handleCancelJob(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	si := sessionFrom(r)
+	j, r := s.jobFromPath(w, r, jobRight)
+	if j == nil {
+		return
+	}
+	id, si := j.ID, sessionFrom(r)
 	err := s.st.CancelJob(r.Context(), id, si.Username)
 	msg := "Job cancelled."
 	switch {
@@ -487,12 +526,7 @@ func (s *Server) handleCancelJob(w http.ResponseWriter, r *http.Request) {
 		s.pageError(w, r, err)
 		return
 	default:
-		j, _ := s.st.GetJob(r.Context(), id)
-		target := ""
-		if j != nil {
-			target = j.AgentID
-		}
-		_ = s.st.Audit(r.Context(), si.Username, "job.cancel", target, "job="+id, remoteIP(r))
+		_ = s.st.Audit(r.Context(), si.Username, "job.cancel", j.AgentID, "job="+id, remoteIP(r))
 	}
 	http.Redirect(w, r, "/jobs/"+id+"?flash="+url.QueryEscape(msg), http.StatusSeeOther)
 }

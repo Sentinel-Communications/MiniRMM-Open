@@ -137,15 +137,27 @@ func (s *Store) SaveDevice(ctx context.Context, d *Device) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO devices (id, name, address, kind, enabled, config, created_at) VALUES (?,?,?,?,?,?,?)
+	var tenant int64
+	if err := s.db.QueryRowContext(ctx, `SELECT tenant_id FROM devices WHERE id = ?`, d.ID).Scan(&tenant); errors.Is(err, sql.ErrNoRows) {
+		tenant, err = s.newFor(ctx)
+		if err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO devices (tenant_id, id, name, address, kind, enabled, config, created_at) VALUES (?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET name = excluded.name, address = excluded.address, kind = excluded.kind,
 		enabled = excluded.enabled, config = excluded.config`,
-		d.ID, d.Name, d.Address, d.Kind, d.Enabled, string(cfg), time.Now().Unix())
+		tenant, d.ID, d.Name, d.Address, d.Kind, d.Enabled, string(cfg), time.Now().Unix())
 	return err
 }
 
 // DeleteDevice deletes a device with its history.
 func (s *Store) DeleteDevice(ctx context.Context, id string) error {
+	if err := s.mine(ctx, "devices", id); err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx)
 	if err != nil {
 		return err
@@ -192,6 +204,19 @@ func (s *Store) DeviceMetrics(ctx context.Context, id string, since time.Time, s
 // DeviceAverages returns one metric's average over a time by device: of all
 // of them, or of one (id).
 func (s *Store) DeviceAverages(ctx context.Context, id, metric string, now time.Time, over time.Duration) (map[string]float64, error) {
+	var visible map[string]bool // nil: all
+	if a, err := s.db.access(ctx); err != nil {
+		return nil, err
+	} else if !a.all {
+		visible = map[string]bool{}
+		l, err := s.ListDevices(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, d := range l {
+			visible[d.ID] = true
+		}
+	}
 	step := coarseStep
 	if over <= 24*time.Hour {
 		step = fineStep
@@ -206,6 +231,9 @@ func (s *Store) DeviceAverages(ctx context.Context, id, metric string, now time.
 	}
 	s.live.mu.Lock()
 	for owner, list := range s.live.sums[deviceHistory] {
+		if visible != nil && !visible[owner] {
+			continue
+		}
 		for _, x := range list {
 			if v := x.by[metric]; v != nil && x.at >= since && (id == "" || id == owner) {
 				add(owner, v.n, v.total)

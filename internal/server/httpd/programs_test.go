@@ -34,7 +34,7 @@ func newWin(t *testing.T) *winEnv {
 	a := newFakeAgent(t, ts, "win", "0.22.0", api.RoleGuest, "bc:24:11:00:00:01")
 	a.f.OSID, a.f.OSPretty, a.f.Arch = "windows", "Windows 11 Pro", "amd64"
 	a.checkin()
-	w := &winEnv{T: t, ts: ts, b: b, a: a, ctx: context.Background(), at: time.Now().Add(-time.Hour)}
+	w := &winEnv{T: t, ts: ts, b: b, a: a, ctx: serverCtx, at: time.Now().Add(-time.Hour)}
 	w.gid = createGroup(t, b, "windows")
 	b.post("/hosts/"+a.id+"/group", url.Values{"group_id": {strconv.FormatInt(w.gid, 10)}})
 	return w

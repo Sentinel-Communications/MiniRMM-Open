@@ -1,26 +1,26 @@
-{{define "title"}}Run {{.R.GroupName}} · MiniRMM{{end}}
+{{define "title"}}Run {{.R.Title}} · MiniRMM{{end}}
 {{define "content"}}
 <div id="run" {{if eq .R.State "running"}}data-poll="{{.Pager.Here}}" data-every="5"{{end}}>
 <div class="pagehead">
-  <div><h1>{{if .Rollout}}Agent rollout: {{.Rollout.Version}}{{else if .Rolling}}Rolling node update{{else}}Patch run: {{.R.GroupName}}{{end}} <span class="tag run-{{.R.State}}">{{.R.State}}</span></h1>
+  <div><h1>{{if .Rollout}}Agent rollout: {{.Rollout.Version}}{{else if .Rolling}}Rolling node update{{with .R.About}}: {{.}}{{end}}{{else}}Patch run: {{.R.GroupName}}{{end}} <span class="tag run-{{.R.State}}">{{.R.State}}</span></h1>
   <span class="sub">{{if not .Rollout}}{{if not .Rolling}}<a href="/policies/{{.R.GroupID}}">{{.R.GroupName}}</a> · {{end}}{{end}}started {{date .R.StartedAt}} ({{.R.Trigger}}{{if ne .R.CreatedBy "system"}} by {{.R.CreatedBy}}{{end}})</span></div>
   <div class="pageactions">
-  {{if and .Rolling .Rolling.Waiting (eq .R.State "running")}}
+  {{if and .Rolling .Rolling.Waiting (eq .R.State "running") (.Can "upgrade")}}
   <form method="post" action="/runs/{{.R.ID}}/continue">
     <input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="small">Continue: {{.StepName}}</button>
   </form>
   {{end}}
-  {{if and .Rollout (eq .Rollout.Phase "soak") (eq .R.State "running")}}
+  {{if and .Rollout (eq .Rollout.Phase "soak") (eq .R.State "running") (.Can "server")}}
   <form method="post" action="/runs/{{.R.ID}}/continue" data-confirm="End the soak and update the remaining agents?">
     <input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="small">Continue: update the rest</button>
   </form>
   {{end}}
-  {{if and .Rolling (eq .R.State "stopped")}}
+  {{if and .Rolling (eq .R.State "stopped") (.Can "upgrade")}}
   <form method="post" action="/runs/{{.R.ID}}/resume" data-confirm="Resume this rolling update at {{.StepName}}? Fix what stopped it first.">
     <input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="small">Resume at: {{.StepName}}</button>
   </form>
   {{end}}
-  {{if eq .R.State "running"}}
+  {{if and (eq .R.State "running") (.Can (or (and .Rolling "upgrade") "patch"))}}
   <form method="post" action="/runs/{{.R.ID}}/stop" data-confirm="Stop this run? Hosts not started are skipped; hosts being patched or rebooted finish first.">
     <input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="small bad">Stop run</button>
   </form>
@@ -34,7 +34,7 @@
   <dt>Phase</dt><dd>{{if eq .R.State "running"}}{{.StepName}}{{if eq .Rollout.Phase "soak"}}{{if .Rollout.Waiting}} <span class="warn">(waiting for Continue)</span>{{else}} until {{date .Rollout.SoakUntil}}{{end}}{{end}}{{else}}–{{end}}</dd>
   <dt>Policy</dt><dd>{{len .Rollout.Canary}} canary agent{{if ne (len .Rollout.Canary) 1}}s{{end}}, batches of {{.Rollout.Batch}}, stop after {{.Rollout.Threshold}} failures or rollbacks, {{len .Rollout.Nodes}} Proxmox node{{if ne (len .Rollout.Nodes) 1}}s{{end}} last; offline agents are updated when they check in until {{date .Rollout.ClosesAt}}</dd>
   {{else if .Rolling}}
-  <dt>Now</dt><dd>{{if eq .R.State "running"}}{{.NodeName}}: {{.StepName}}{{if .Rolling.Waiting}} <span class="warn">(waiting for Continue)</span>{{end}}{{else}}–{{end}}</dd>
+  <dt>Now</dt><dd>{{if ne .R.State "running"}}–{{else if not .Rolling.Begun}}waiting for the updates of other clusters, started before it{{else}}{{.NodeName}}: {{.StepName}}{{if .Rolling.Waiting}} <span class="warn">(waiting for Continue)</span>{{end}}{{end}}</dd>
   <dt>Policy</dt><dd>reboot {{.R.Policy.Reboot}}, unmovable guests: {{.R.Policy.NodeUnmovable}}, local disks: {{.R.Policy.NodeLocalDisks}}{{if .R.Policy.NodeMoveBack}}, move guests back{{end}}{{if .R.Policy.NodeGuided}}, guided{{end}} <span class="muted">(as at the start)</span></dd>
   {{else}}
   <dt>Policy</dt><dd>{{.R.Policy.ApprovalMode}}, scope {{.R.Policy.Scope}}, batches of {{.R.Policy.BatchSize}}, stop after {{.R.Policy.FailureThreshold}} failures, reboot {{.R.Policy.Reboot}}{{if .R.Policy.AcceptNewer}}, accepts newer versions{{end}} <span class="muted">(as at the start)</span></dd>

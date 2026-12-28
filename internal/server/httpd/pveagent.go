@@ -5,6 +5,7 @@ package httpd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -17,91 +18,61 @@ import (
 	"github.com/sentinel-communications/minirmm-open/internal/server/store"
 )
 
-// syncFromFacts maps hosts to guests from node facts.
-func (s *Server) syncFromFacts(ctx context.Context, now time.Time) error {
-	v, err := s.clusterView(ctx)
-	if err != nil {
-		return err
+// syncByAgents takes a cluster's guests from the last report of its nodes.
+func (s *Server) syncByAgents(ctx context.Context, v *clusterView) error {
+	if len(v.Nodes) == 0 {
+		return errors.New("no node agent there reports, and it has no API token")
 	}
-	return s.syncFromView(ctx, v, now)
-}
-
-func (s *Server) syncFromView(ctx context.Context, v *clusterView, now time.Time) error {
-	if v.Latest == nil || v.Latest.Guests == nil || v.missing != "" {
-		msg := "no Proxmox node agent has reported yet"
-		if v.missing != "" { // its hosts keep their guests until it reports again
-			msg = "the agent on " + v.missing + " could not list its guests"
-		}
-		s.saveSync(ctx, pveSync{At: now, Error: msg})
-		return nil
+	if unread(v.Latest) { // its hosts keep their guests until the next report
+		return fmt.Errorf("the agent on %s could not list its guests", v.Latest.Node)
 	}
 	rows := make([]store.PVEGuest, 0, len(v.Latest.Guests))
-	for _, g := range v.Latest.Guests {
-		if g.Template {
-			continue
+	for i := range v.Latest.Guests {
+		if g := &v.Latest.Guests[i]; !g.Template {
+			rows = append(rows, v.guestRow(g))
 		}
-		rows = append(rows, guestRow(&g))
 	}
-	if err := s.st.ReplaceGuests(ctx, rows, now); err != nil {
-		return err
-	}
-	mapped, err := s.mapAgents(ctx, rows, v.left)
-	if err != nil {
-		return err
-	}
-	s.saveSync(ctx, pveSync{At: now, Guests: len(rows), Mapped: mapped})
-	return nil
+	return s.st.ReplaceGuests(ctx, v.C.ID, rows, v.At)
 }
 
-func guestRow(g *api.PVEVM) store.PVEGuest {
-	return store.PVEGuest{VMID: g.VMID, Node: g.Node, Type: g.Type, Name: g.Name, Status: g.Status, UUID: g.UUID, MACs: g.MACs, Lock: g.Lock}
+// notIt says why a guest is not the host that is mapped to it after all, or
+// "": it is asked right before a snapshot.
+func (s *Server) notIt(ctx context.Context, a *store.Agent, g store.PVEGuest, now time.Time) (string, error) {
+	l, err := s.guestList(ctx, now)
+	if err != nil {
+		return "", err
+	}
+	return l.notIt(a, &g), nil
 }
 
-func (s *Server) pveAgentOnce(ctx context.Context, c *pveSettings, now time.Time) {
-	v, err := s.clusterView(ctx)
-	if err == nil {
-		err = s.syncFromView(ctx, v, now)
-	}
+// guestByAgents finds a host's guest in the last report of its cluster, and
+// the agent on its node (nil: none). why: it can't be used, and whether that
+// is a failure.
+func (s *Server) guestByAgents(ctx context.Context, a *store.Agent, now time.Time) (g *api.PVEVM, na *store.NodeFacts, why string, failure bool, err error) {
+	v, err := s.clusterView(ctx, a.PVECluster)
 	if err != nil {
-		if ctx.Err() == nil {
-			s.log.Warn("proxmox sync from node facts failed", "err", err)
-		}
-		return
+		return nil, nil, "", false, err
 	}
-	// Whichever guest a host is mapped to by now, if any: a snapshot that
-	// nobody deletes fills up the storage.
-	old, err := s.st.SnapshotsBefore(ctx, now.Add(-time.Duration(c.RetentionDays)*24*time.Hour))
-	if err != nil {
-		s.log.Warn("snapshot retention", "err", err)
-		return
+	if g, na = v.guest(a.PVEVMID); g == nil {
+		return nil, nil, fmt.Sprintf("guest %d is not in the node agents' facts", a.PVEVMID), true, nil
 	}
-	for _, sn := range old {
-		if pve.Ours(sn.Name) {
-			s.dropSnapshot(ctx, v, sn, fmt.Sprintf("older than %d days", c.RetentionDays))
-		}
+	if why, err = s.notIt(ctx, a, v.guestRow(g), now); err != nil {
+		return nil, nil, "", false, err
+	} else if why != "" {
+		return nil, nil, "not its Proxmox guest: " + why, false, nil
 	}
+	return g, na, "", false, nil
 }
 
 // beforePatchAgent starts a snapshot through the node agent that hosts the
 // guest. Without an API token there is no vzdump fallback.
-func (s *Server) beforePatchAgent(ctx context.Context, r *store.Run, h *store.RunHost, a *store.Agent, now time.Time) (snapOutcome, string, error) {
-	if !a.Guest() {
-		why := "not mapped to a Proxmox guest"
-		if a.PVENote != "" {
-			why += ": " + a.PVENote
-		}
-		return s.snapFallback(ctx, r, h, a, nil, nil, why, false, now)
-	}
-	v, err := s.clusterView(ctx)
+func (s *Server) beforePatchAgent(ctx context.Context, r *store.Run, h *store.RunHost, a *store.Agent, c *store.Cluster, now time.Time) (snapOutcome, string, error) {
+	g, na, why, failure, err := s.guestByAgents(ctx, a, now)
 	if err != nil {
 		return 0, "", err
 	}
-	g, na := v.guest(a.PVEVMID)
-	if g == nil {
-		return s.snapFallback(ctx, r, h, a, nil, nil, fmt.Sprintf("guest %d is not in the node agents' facts", a.PVEVMID), true, now)
-	}
-	if why := v.otherMachine(a, g); why != "" {
-		return s.snapFallback(ctx, r, h, a, nil, nil, "not its Proxmox guest: "+why, false, now)
+	if why != "" {
+		return s.snapFallback(ctx, r, h, a, nil, nil, why, failure, now)
 	}
 	if g.Lock != "" {
 		return s.lockedWait(h, g.Lock, now), "", nil
@@ -124,7 +95,7 @@ func (s *Server) beforePatchAgent(ctx context.Context, r *store.Run, h *store.Ru
 	if err != nil {
 		return 0, "", err
 	}
-	sn := &store.Snapshot{AgentID: a.ID, RunID: r.ID, Kind: "snapshot", VMID: g.VMID, Node: g.Node, Type: g.Type, Name: name, UPID: "job:" + id, State: store.SnapRunning, CreatedAt: now}
+	sn := &store.Snapshot{AgentID: a.ID, RunID: r.ID, Kind: "snapshot", Cluster: c.ID, VMID: g.VMID, Node: g.Node, Type: g.Type, Name: name, UPID: "job:" + id, State: store.SnapRunning, CreatedAt: now}
 	if err := s.st.AddSnapshot(ctx, sn); err != nil {
 		return 0, "", err
 	}
@@ -159,14 +130,14 @@ func (s *Server) pruneAgent(ctx context.Context, a *store.Agent, keep int) {
 	}
 	var ours []*store.Snapshot
 	for _, sn := range recs {
-		if sn.Kind == "snapshot" && sn.State == store.SnapOK && pve.Ours(sn.Name) && sn.VMID == a.PVEVMID {
+		if sn.Kind == "snapshot" && sn.State == store.SnapOK && pve.Ours(sn.Name) && sn.Cluster == a.PVECluster && sn.VMID == a.PVEVMID {
 			ours = append(ours, sn)
 		}
 	}
 	if len(ours) <= keep {
 		return
 	}
-	v, err := s.clusterView(ctx)
+	v, err := s.clusterView(ctx, a.PVECluster)
 	if err != nil {
 		return
 	}
@@ -180,20 +151,14 @@ func (s *Server) pruneAgent(ctx context.Context, a *store.Agent, keep int) {
 // (pve-snapshot with action=delete), one at a time per node: the next pass
 // goes on. Its record is marked deleted when the job reports success.
 func (s *Server) dropSnapshot(ctx context.Context, v *clusterView, sn *store.Snapshot, why string) {
-	takenBy := ""
-	if id, ok := strings.CutPrefix(sn.UPID, "job:"); ok {
-		if j, err := s.st.GetJob(ctx, id); err == nil {
-			takenBy = j.AgentID
-		}
-	}
-	node := v.snapshotAgent(sn, takenBy)
-	if node == "" {
+	_, n := v.guest(sn.VMID)
+	if n == nil {
 		return
 	}
-	if open, err := s.st.HasOpenJob(ctx, node, jobs.TypePVESnapshot); open || err != nil {
+	if open, err := s.st.HasOpenJob(ctx, n.AgentID, jobs.TypePVESnapshot); open || err != nil {
 		return
 	}
-	id, err := s.st.QueueJob(ctx, node, jobs.TypePVESnapshot,
+	id, err := s.st.QueueJob(ctx, n.AgentID, jobs.TypePVESnapshot,
 		map[string]string{api.ParamAction: "delete", api.ParamVMID: strconv.Itoa(sn.VMID), api.ParamName: sn.Name}, "system")
 	if err != nil {
 		s.log.Warn("snapshot retention", "vmid", sn.VMID, "err", err)

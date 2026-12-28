@@ -1,7 +1,6 @@
 package httpd_test
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -22,7 +21,7 @@ import (
 func startCanaryRollout(t *testing.T) (ts *testServer, b *browser, canary, guest *fakeAgent, runID string) {
 	t.Helper()
 	ts, b = m9Setup(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	group, _ := ts.st.CreateGroup(ctx, "canary")
 	canary = newFakeAgent(t, ts, "canary", "0.9.0", api.RoleGuest, "02:00:00:00:51:01")
 	guest = newFakeAgent(t, ts, "guest", "0.9.0", api.RoleGuest, "02:00:00:00:51:02")
@@ -52,8 +51,9 @@ func updateVersion(a *fakeAgent) string {
 // A release imported during a rollout waits for the next one: this
 // rollout's canary never ran it.
 func TestRolloutKeepsItsVersion(t *testing.T) {
+	needsServer(t, "agent rollouts")
 	ts, b, canary, guest, id := startCanaryRollout(t)
-	tick := func() { ts.srv.RunEngineOnce(context.Background(), time.Now()); canary.checkin(); guest.checkin() }
+	tick := func() { ts.srv.RunEngineOnce(serverCtx, time.Now()); canary.checkin(); guest.checkin() }
 	tick()
 	if !canary.update(true) {
 		t.Fatal("canary not updated")
@@ -69,20 +69,21 @@ func TestRolloutKeepsItsVersion(t *testing.T) {
 	guest.update(true)
 	tick()
 	tick()
-	if run, _ := ts.st.GetRun(context.Background(), id); run.State != store.RunDone {
+	if run, _ := ts.st.GetRun(serverCtx, id); run.State != store.RunDone {
 		t.Errorf("rollout %s", run.State)
 	}
 }
 
 // Without a canary online nothing goes out until an admin says so.
 func TestRolloutWithoutCanaryWaits(t *testing.T) {
+	needsServer(t, "agent rollouts")
 	ts, b, canary, guest, id := startCanaryRollout(t)
 	canary.offline = true
-	if err := ts.st.Flush(context.Background(), time.Time{}); err != nil {
+	if err := ts.st.Flush(serverCtx, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	_, _ = ts.st.DB().Exec(`UPDATE agents SET last_seen = last_seen - 3600 WHERE id = ?`, canary.id)
-	tick := func() { ts.srv.RunEngineOnce(context.Background(), time.Now()); guest.checkin() }
+	tick := func() { ts.srv.RunEngineOnce(serverCtx, time.Now()); guest.checkin() }
 	for range 4 {
 		tick()
 	}
@@ -108,7 +109,7 @@ func TestAlertSettingsNeedCode(t *testing.T) {
 	if r, _ := e.b.postCode("/settings/alerts/rules", rule); flashOf(r) != "Rule saved." {
 		t.Fatal("rule")
 	}
-	ctx := context.Background()
+	ctx := serverCtx
 	before, _ := e.ts.st.GetSetting(ctx, "alerts")
 	off := e.ntfyForm()
 	off.Del("enabled")
@@ -144,7 +145,7 @@ func TestAlertSettingsNeedCode(t *testing.T) {
 func TestWrongCodesStayInSession(t *testing.T) {
 	ts, b := m9Setup(t)
 	bad := func() string {
-		r, _ := b.post("/users/links", url.Values{"username": {"eve"}, "kind": {"new-user"}, "code": {"000000"}})
+		r, _ := b.post("/users/links", url.Values{"username": {"eve"}, "kind": {"new-user"}, "role": {"viewer"}, "code": {"000000"}})
 		return flashOf(r)
 	}
 	for range 5 {
@@ -175,7 +176,7 @@ func TestChangeOutlivesConnection(t *testing.T) {
 func TestImageLookupsPerHost(t *testing.T) {
 	ts, b := m9Setup(t)
 	defer httpd.SetImageLimit(ts.srv, 3)()
-	ctx := context.Background()
+	ctx := serverCtx
 	var evil, good atomic.Int32
 	reg := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "/evil/") {

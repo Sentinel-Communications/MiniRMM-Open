@@ -230,15 +230,19 @@ The server cannot change this setting; that is deliberate. Without it, the node 
 
 ### Several clusters or standalone machines
 
-VM numbers repeat in every Proxmox cluster, and MiniRMM knows a guest by its number. So one server works with **one cluster**:
-- It is the cluster whose node agent you confirmed first, no matter which one reports last. If all its agents are silent for 7 days, MiniRMM works with the next cluster until they report again.
-- Nodes of other clusters, and standalone Proxmox machines beside the cluster, are **only watched**: they show their health, updates and alerts like any host, but get no rolling updates, and MiniRMM takes no snapshots of their guests. The Cluster page lists the nodes of other clusters.
-- Hosts that are guests there can still be patched. They aren't matched, so for a policy with **Snapshot each guest before patching it**, your choice under **When there is no snapshot** counts. The host's page says where the guest is.
-- To work with another cluster instead, revoke the node agents of the first one. To manage two clusters fully, run two MiniRMM servers.
+One server works with any number of Proxmox clusters and standalone machines. MiniRMM finds out by itself which confirmed node agents belong together: each cluster becomes one entry, and so does each standalone machine. With more than one, **Proxmox › Cluster** lists them. Each has a page of its own, and settings:
+- **Name in MiniRMM.** Standalone machines are often all called "pve", so give them names that tell them apart.
+- **Node updates:** whether the runs of the node policy include this cluster. This is on for new ones. **Start rolling update** on the cluster's page works either way.
+- **Connection:** through the node agents, or with an API token (see [Proxmox snapshots](#proxmox-snapshots)). Every cluster has its own.
+- **How long snapshots are kept.**
 
-With an API token, the guests and snapshots are those of the cluster at that address. Use the cluster whose node agents you confirmed first.
+VM numbers repeat in every cluster. MiniRMM looks a number up only within its cluster, so guests, hosts and snapshots are never mixed up.
 
-**Without a cluster**, MiniRMM works with all your standalone Proxmox machines, and a rolling update takes one after the other. If two of them have a guest with the same number, MiniRMM uses the one on the machine you confirmed first and leaves the other out, as above; the Cluster page marks it. If one is a copy of the other, for example for emergencies, MiniRMM uses the one that runs.
+**After an upgrade from 0.22 or older:** those versions worked with one cluster per server and only watched the others. The one they worked with keeps its settings, and its node updates stay on. **For everything else, node updates are off** until you turn them on, so nothing starts to restart by itself. Hosts that are guests there are matched at once, and get snapshots where their policy wants them.
+
+**A node policy run with several clusters** updates one after the other: by the patch order of their nodes, then by name. The one where the MiniRMM server runs goes last. All of them share the policy's window; those whose turn hasn't come when it ends are left for next time. If an update fails, the ones after it don't start. There is one exception: if the first node of a cluster doesn't pass its precheck, nothing was changed there, and the next cluster's update begins.
+
+**Two copies of a machine,** for example one on another Proxmox for emergencies: the host is the one that runs. If both run, map it by hand.
 
 Node agents before 0.21.1 don't say which cluster they are in. Two clusters with the same name and the same node names can be told apart only when their agents are updated.
 
@@ -252,7 +256,7 @@ Every node agent reports the cluster as its node sees it every 5 minutes:
 - the repository setup and subscription;
 - ZFS and Ceph health.
 
-The **Proxmox › Cluster** page shows all of this, plus what a rolling update would decide for each node right now. **Precheck all nodes** fetches fresh facts. **Enter / Exit maintenance** puts one node into HA maintenance by hand.
+The cluster's page under **Proxmox › Cluster** shows all of this, plus what a rolling update would decide for each node right now. **Precheck all nodes** fetches fresh facts. **Enter / Exit maintenance** puts one node into HA maintenance by hand.
 
 ### Rolling node update
 
@@ -266,7 +270,7 @@ Set it up under **Updates › Policies › Proxmox nodes**. Until you save that 
 
 Two choices only apply to small clusters: allowing automatic runs on 2 nodes without a QDevice, and confirming once that a standalone node may take its guests down.
 
-Nodes are updated one at a time, in name order. The node running the MiniRMM server's container goes last; the server finds it by its own MAC address. Each node goes through these steps:
+Nodes are updated one at a time, by their patch order, then by name. The node running the MiniRMM server's container goes last; the server finds it by its own MAC address. Each node goes through these steps:
 
 1. **Precheck.** The run stops before touching anything unless all of these hold:
    - one PVE major version across nodes;
@@ -291,12 +295,14 @@ Nodes are updated one at a time, in name order. The node running the MiniRMM ser
 
 **Patch in place (reboot "never").** Nothing is planned for the node going down, so a run is only: precheck, `apt-get dist-upgrade` with the guests still running, then the health check. There is no HA maintenance, no guest move or shutdown, no Ceph `noout`, and the guest choices above don't apply. The precheck still needs every node online, quorum, no locked guests and health no worse than at the start; it skips the checks about the node going down (quorum without it, standalone and 2-node confirmations). Running VMs keep their current QEMU and the node keeps its kernel until you restart it yourself; the host shows "reboot required" meanwhile.
 
-Any failure stops the run and sends the "Rolling node run stopped" alert, saying what the node was left in (for example maintenance or `noout`). After fixing the cause, **Resume** on the run page retries the step that failed.
+Any failure stops the run and sends the "Rolling node run stopped" alert, saying what the node was left in (for example maintenance or `noout`). After fixing the cause, **Resume** on the run page retries the step that failed. If the window is over by then, the run gets a new one.
+
+The run also stops if the agent of the node whose turn it is stays offline and doesn't take its job for 15 minutes. The job is cancelled, so the node doesn't start it later by itself.
 
 **Locking:**
-- While a node run is going, guest patch runs hold back hosts that are Proxmox guests.
-- A node run waits to start a node while a guest run is patching.
-- Node agents get no agent update during either kind of run.
+- While a cluster's nodes are updated, patch runs hold back the hosts that are guests there. Guests of other clusters are patched as usual.
+- A node run waits to start a node while a patch run is patching guests of the same cluster, or virtual machines that aren't matched to any guest: they could be there. Mark those that aren't on your Proxmox as **not a Proxmox guest**.
+- Node agents get no agent update while either kind of run is going on in their cluster.
 
 **Not automated:**
 - Major upgrades (for example PVE 8 to 9): mixed major versions stop the run.
@@ -304,7 +310,7 @@ Any failure stops the run and sends the "Rolling node run stopped" alert, saying
 
 ### Snapshots through node agents
 
-Instead of an API token, **Settings › Proxmox › Method: node agents** lets the node agents report the guests (for mapping) and take the snapshots before guest patching (`pve-snapshot` jobs on the node that hosts the guest). Retention deletes old `minirmm-*` snapshots through the same agents, where they were taken. One that you already deleted in Proxmox counts as deleted. This way needs `pve_host_jobs: true` on the nodes and has no vzdump fallback.
+Without an API token, the node agents report the guests (for mapping) and take the snapshots before guest patching (`pve-snapshot` jobs on the node that hosts the guest). That is how a cluster starts out once you have confirmed its node agents; you can change it in the cluster's settings. Retention deletes old `minirmm-*` snapshots through the same agents, where they were taken. One that you already deleted in Proxmox counts as deleted. This way needs `pve_host_jobs: true` on the nodes and has no vzdump fallback.
 
 ## Optional: Ansible
 
@@ -417,18 +423,38 @@ The CA fingerprint is still checked: the server's root certificate in the enroll
 
 **Turning it off:** untick *Send tunnel settings to agents*; agents drop the pushed settings on their next check-in. Remove `tunnel_listen` to close the listener.
 
-## Admin accounts
+## Users and roles
 
-- The first admin is created with the one-time link the server logs at start (or `minirmm-server admin setup-link`).
-- Every admin sets up an authenticator app (TOTP) at their first login and gets 10 single-use recovery codes. New codes can be made under your user name › *New recovery codes* (needs a current authenticator code).
-- **Settings › Users** makes one-time links (24 hours) for new admins and password resets. A reset link removes the user's authenticator and recovery codes when used.
-- Locked out with no recovery codes: on the server, `sudo -u minirmm minirmm-server admin reset NAME` prints a new password, removes TOTP and ends the user's sessions.
+Under **Settings › Users**, a server admin adds people and chooses what each may do:
+
+| | Server admin | Manager | Technician | Viewer |
+| --- | --- | --- | --- | --- |
+| See hosts, updates, jobs, alerts and reports | yes | yes | yes | yes |
+| Scan, approve, patch, reboot, update containers | yes | yes | yes | no |
+| Remote consoles; scripts and their output | yes | if ticked | if ticked | no |
+| Enroll and remove hosts; groups, policies, devices, maintenance, Proxmox | yes | yes | no | no |
+| Release upgrades, Proxmox node updates | yes | yes | no | no |
+| Audit log | yes | yes | no | no |
+| Users, alert settings, agent updates, server upgrade and other server settings | yes | no | no | no |
+
+- **Consoles and scripts are full control of every host.** Tick them only for people you would give the root password.
+- **To change a role,** open the user. It takes your authenticator code, raises an alert, and counts at once: a console that is open ends within seconds.
+- You can't change your own role, and one server admin always stays.
+- Pages show only what your role may use.
+- Accounts from before 0.23.0 are server admins.
+
+**Accounts:**
+
+- The first server admin is created with the one-time link the server logs at start (or `minirmm-server admin setup-link`).
+- Everybody sets up an authenticator app (TOTP) at their first login and gets 10 single-use recovery codes. New codes can be made under your user name › *New recovery codes* (needs a current authenticator code).
+- **Settings › Users** makes one-time links (24 hours) for new users and password resets. A reset link removes the user's authenticator and recovery codes when used.
+- Locked out with no recovery codes: on the server, `sudo -u minirmm minirmm-server admin reset NAME` prints a new password, removes TOTP and ends the user's sessions. The role stays. `minirmm-server admin add-user NAME` makes a server admin.
 - Thirty wrong passwords in an hour lock the user name, but not for addresses that user logged in from before: guessing can't lock you out where you usually work.
 - Five wrong authenticator codes in a minute, or twenty in an hour, lock that step for the user; the server logs a warning, since it means someone has the password. Wrong codes entered while logged in are counted for that session only: logging out and in again helps.
 
 ## Proxmox snapshots
 
-MiniRMM can snapshot each guest before patching it. Snapshots are off by default and turned on per policy.
+MiniRMM can snapshot each guest before patching it. Snapshots are off by default and turned on per policy. MiniRMM takes them through the agents on the Proxmox nodes ([how](#snapshots-through-node-agents)) or with an API token. Each cluster and standalone machine has its own setting.
 
 ### API token
 
@@ -441,7 +467,7 @@ pveum aclmod / --users minirmm@pve --roles MiniRMM
 pveum user token add minirmm@pve rmm --privsep 0
 ```
 
-The last command prints the token's secret once. `VM.Audit` lists the guests and reads their configs (UUID, MACs, locks), and `VM.Snapshot` takes and deletes snapshots. MiniRMM calls nothing that needs more.
+The last command prints the token's secret once. `VM.Audit` lists the guests and reads their configs (UUID, MACs, locks), and `VM.Snapshot` takes and deletes snapshots. MiniRMM calls nothing that needs more. If you add `Sys.Audit`, MiniRMM can also read the cluster's name; without it, the entry is called like the address until you name it.
 
 **Privilege separation.** `--privsep 0` makes the token use its user's rights. A token created in the web UI has "Privilege Separation" ticked by default. Such a token gets only rights granted to both the token and its user, so granting the role to the user alone leaves it with none. Proxmox then shows it no guests and reports no error. Either create the token without privilege separation, or grant the role to the token as well:
 
@@ -467,19 +493,21 @@ pvenode cert info
 
 Use the fingerprint of the certificate the web interface serves: `pveproxy-ssl.pem` if the node has a custom certificate, otherwise `pve-ssl.pem`. You can also find it in the web UI under the node → System → Certificates.
 
-Under **Settings › Proxmox**, enter:
-- the URL (`https://pve1.lan:8006`);
+Under **Settings › Proxmox › Add a cluster with an API token**, enter (for a cluster with node agents, use the settings on its page):
+- the URL of any of its nodes (`https://pve1.lan:8006`);
 - the token ID (`minirmm@pve!rmm`);
 - the secret;
 - the fingerprint.
 
-Then press **Test connection**. If the fingerprint is wrong, the error shows the one the server presents, so you can compare the two. The secret is stored encrypted with `secret.key`.
+Then press **Connect**. MiniRMM tries the connection before it saves anything. If the fingerprint is wrong, the error shows the one the server presents, so you can compare the two. The secret is stored encrypted with `secret.key`.
+
+MiniRMM remembers which cluster answered. If another one answers at that address later, MiniRMM reads nothing, deletes nothing there, and shows the problem on **Proxmox › Guests** and in the cluster's settings. If it is the same cluster with a new root certificate, enter the token's secret again.
 
 ### Mapping hosts to guests
 
-Every 10 minutes, and on **Sync now** on **Proxmox › Guests**, MiniRMM reads the cluster's guests. It matches each host by SMBIOS UUID (VMs), then by MAC address (containers, and VMs without a match).
+Every 10 minutes, and on **Sync now** on **Proxmox › Guests**, MiniRMM reads the guests of every cluster. It matches each host by SMBIOS UUID (VMs), then by MAC address (containers, and VMs without a match).
 
-A host that matches several guests, or two hosts that match one guest (clones with the same MAC or UUID), is not guessed. It is listed with a note, and you map it by hand on **Proxmox › Guests**. Use **not a Proxmox guest** for hosts outside the cluster: they are patched without snapshots. With more than one cluster, or several standalone machines, see [Several clusters or standalone machines](#several-clusters-or-standalone-machines).
+A host that matches several guests, or two hosts that match one guest (clones with the same MAC or UUID), is not guessed. It is listed with a note, and you map it by hand on **Proxmox › Guests**. Use **not a Proxmox guest** for hosts that aren't on your Proxmox: they are patched without snapshots.
 
 A mapped guest that migrates to another node is followed automatically.
 
@@ -501,11 +529,9 @@ The patch starts once the snapshot task has finished.
   A failed snapshot or backup also raises the "Snapshot failed" alert.
 - **Retention:**
   - After a successful patch, MiniRMM keeps the newest N of its own snapshots of that guest (default 2).
-  - Separately, any MiniRMM snapshot older than the age in Proxmox settings (default 7 days) is deleted, even if that leaves a guest with none.
+  - Separately, any MiniRMM snapshot older than the age in the cluster's settings (default 7 days) is deleted, even if that leaves a guest with none.
   - Snapshots not named `minirmm-*` are never touched.
 - **Restoring** is done in Proxmox: the host page links to the guest, then Snapshots → Rollback.
-
-The other method, snapshots through the agents on the Proxmox nodes instead of an API token, is described under [Proxmox nodes](#snapshots-through-node-agents).
 
 ## Release upgrades
 

@@ -1,7 +1,6 @@
 package httpd_test
 
 import (
-	"context"
 	"net/url"
 	"regexp"
 	"slices"
@@ -28,7 +27,7 @@ func result(part string) string {
 // to install, and both show the run on their page.
 func TestPatchResults(t *testing.T) {
 	ts, b := m9Setup(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	gid := createGroup(t, b, "servers")
 	hosts := map[string]*fakeAgent{}
 	for i, h := range []struct {

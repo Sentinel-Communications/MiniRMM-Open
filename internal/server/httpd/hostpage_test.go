@@ -1,7 +1,6 @@
 package httpd_test
 
 import (
-	"context"
 	"net/url"
 	"strings"
 	"testing"
@@ -12,7 +11,7 @@ import (
 
 func TestHostPageTabs(t *testing.T) {
 	ts, b := m9Setup(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	e := newFakeAgent(t, ts, "web-01", "0.15.0", api.RoleGuest, "02:00:00:00:00:21")
 	if err := e.c.SendScan(ctx, &api.ScanReport{Manager: "apt", ScannedAt: time.Now().UTC(), SecurityKnown: true, RebootRequired: true, RebootReasons: []string{"new kernel"},
 		Packages: []api.PackageUpdate{{Name: "openssl", Current: "1", Available: "2", Security: true, Action: api.ActionUpgrade}}}); err != nil {

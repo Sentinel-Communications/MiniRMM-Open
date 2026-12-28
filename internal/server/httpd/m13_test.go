@@ -1,7 +1,6 @@
 package httpd_test
 
 import (
-	"context"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -20,7 +19,7 @@ import (
 // Linux one, and no release upgrade.
 func TestWindowsHost(t *testing.T) {
 	ts := startServer(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	hash, _ := auth.HashPassword("correct horse battery")
 	_ = ts.st.CreateUser(ctx, "admin", hash)
 	b := newBrowser(t, ts)
@@ -82,7 +81,7 @@ func TestWindowsHost(t *testing.T) {
 // by hand and in a rollout, and never the 64-bit one.
 func TestWindows32(t *testing.T) {
 	ts := startServer(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	hash, _ := auth.HashPassword("correct horse battery")
 	_ = ts.st.CreateUser(ctx, "admin", hash)
 	b := newBrowser(t, ts)
@@ -129,7 +128,7 @@ func TestWindows32(t *testing.T) {
 // policy notes and the optional count show on the host page.
 func TestWindowsScan(t *testing.T) {
 	ts := startServer(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	hash, _ := auth.HashPassword("correct horse battery")
 	_ = ts.st.CreateUser(ctx, "admin", hash)
 	b := newBrowser(t, ts)
@@ -200,7 +199,7 @@ func TestWindowsJobLimits(t *testing.T) {
 // conflict alerts once; the optional patch action is Windows only.
 func TestWindowsApprovals(t *testing.T) {
 	ts := startServer(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	hash, _ := auth.HashPassword("correct horse battery")
 	_ = ts.st.CreateUser(ctx, "admin", hash)
 	b := newBrowser(t, ts)
@@ -285,7 +284,7 @@ func TestWindowsApprovals(t *testing.T) {
 // host that is not Windows.
 func TestOptionalPatchNotLinux(t *testing.T) {
 	ts := startServer(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	hash, _ := auth.HashPassword("correct horse battery")
 	_ = ts.st.CreateUser(ctx, "admin", hash)
 	b := newBrowser(t, ts)

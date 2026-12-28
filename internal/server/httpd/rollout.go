@@ -326,21 +326,9 @@ func (s *Server) advanceRollout(ctx context.Context, r *store.Run, now time.Time
 			}
 		}
 		if !nodeBusy {
-			why := ""
-			if rr, err := s.st.ActiveRolling(ctx); err != nil {
-				return err
-			} else if rr != nil {
-				why = "a rolling node update is running"
-			} else if id, err := s.st.GuestRunBusy(ctx); err != nil {
-				return err
-			} else if id != "" {
-				why = "guest patch run " + id + " is patching"
-			}
-			if why == "" {
-				one := *ro
-				one.Batch = 1
-				s.releaseUpdates(ctx, r, &one, hosts, func(h *store.RunHost) bool { return in(ro.Nodes, h.AgentID) }, now)
-			}
+			one := *ro
+			one.Batch = 1
+			s.releaseUpdates(ctx, r, &one, hosts, func(h *store.RunHost) bool { return in(ro.Nodes, h.AgentID) }, now)
 		}
 		hosts, _ = s.st.RunHosts(ctx, r.ID)
 		open := 0

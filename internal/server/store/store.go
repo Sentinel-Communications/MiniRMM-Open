@@ -28,21 +28,19 @@ type Store struct {
 
 // Open opens (creating if needed) the database at path and applies migrations.
 func Open(path string) (*Store, error) {
+	if err := migrate(context.Background(), path); err != nil {
+		return nil, err
+	}
 	h, err := openHandle(path)
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{db: h, live: newLive()}
-	if err := s.migrate(context.Background()); err != nil {
-		h.Close()
-		return nil, err
-	}
-	return s, nil
+	return &Store{db: h, live: newLive()}, nil
 }
 
 // Close writes what waits in memory and closes the database.
 func (s *Store) Close() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(AsServer(context.Background()), 45*time.Second)
 	defer cancel()
 	return errors.Join(s.Flush(ctx, time.Time{}), s.db.Close())
 }
@@ -50,38 +48,65 @@ func (s *Store) Close() error {
 // DB exposes the writing connection for tests and for backups (VACUUM INTO).
 func (s *Store) DB() *sql.DB { return s.db.write }
 
-func (s *Store) migrate(ctx context.Context) error {
+// migrate uses a connection of its own, before the others: some migrations
+// need foreign keys off, and the triggers of the writing connection
+// (tenancy.go) would be in the way.
+func migrate(ctx context.Context, path string) error {
+	db, err := sql.Open("sqlite", address(path))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
 	var v int
-	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil {
+	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil {
 		return err
 	}
 	if v > len(migrations) {
 		return fmt.Errorf("store: a newer MiniRMM has converted this database (schema %d, this version knows %d): install that version again, or restore the backup from before the upgrade", v, len(migrations))
 	}
 	for i := v; i < len(migrations); i++ {
-		tx, err := s.db.write.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, migrations[i]); err != nil {
-			tx.Rollback()
+		if err := migrateOnce(ctx, db, i+1); err != nil {
 			return fmt.Errorf("store: migration %d: %w", i+1, err)
-		}
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", i+1)); err != nil {
-			tx.Rollback()
-			return err
-		}
-		if err := tx.Commit(); err != nil {
-			return err
 		}
 	}
 	return nil
 }
 
+func migrateOnce(ctx context.Context, db *sql.DB, n int) error {
+	// Inside a transaction this would do nothing.
+	if _, err := db.ExecContext(ctx, fmt.Sprintf("PRAGMA foreign_keys = %t", !rebuilds[n])); err != nil {
+		return err
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, migrations[n-1]); err != nil {
+		return err
+	}
+	if rebuilds[n] {
+		var table, parent string
+		var row, key any
+		err := tx.QueryRowContext(ctx, "PRAGMA foreign_key_check").Scan(&table, &row, &parent, &key)
+		if err == nil {
+			return fmt.Errorf("row %v of %s points to nothing in %s", row, table, parent)
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", n)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // SchemaVersion returns the applied migration count.
 func (s *Store) SchemaVersion() (int, error) {
 	var v int
-	err := s.db.QueryRowContext(context.Background(), "PRAGMA user_version").Scan(&v)
+	err := s.db.QueryRowContext(AsServer(context.Background()), "PRAGMA user_version").Scan(&v)
 	return v, err
 }
 

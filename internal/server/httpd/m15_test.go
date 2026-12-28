@@ -38,7 +38,7 @@ type m15env struct {
 func (e *m15env) settings(v map[string]any) {
 	e.t.Helper()
 	b, _ := json.Marshal(v)
-	if err := e.ts.st.SetSetting(context.Background(), "console", string(b)); err != nil {
+	if err := e.ts.st.SetSetting(serverCtx, "console", string(b)); err != nil {
 		e.t.Fatal(err)
 	}
 }
@@ -54,7 +54,7 @@ func (e *m15env) checkin(account string) {
 	e.t.Helper()
 	f := testFacts("0.15.0")
 	f.Hostname, f.Console = "shellhost", account
-	if _, err := e.c.Checkin(context.Background(), f); err != nil {
+	if _, err := e.c.Checkin(serverCtx, f); err != nil {
 		e.t.Fatal(err)
 	}
 }
@@ -76,7 +76,7 @@ func setupM15(t *testing.T, tunnel bool) *m15env {
 	}
 	e := &m15env{t: t, user: u.Username}
 	e.ts, e.b = m9Setup(t)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(serverCtx)
 	t.Cleanup(cancel)
 	e.stop = cancel
 	tok, _, _ := e.ts.st.CreateEnrollToken(ctx, "x", 0, 1, time.Hour, "test")
@@ -120,7 +120,7 @@ func (e *m15env) dial(b *browser, path, origin string) (*websocket.Conn, *http.R
 	if origin != "" {
 		h.Set("Origin", origin)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(serverCtx, 5*time.Second)
 	defer cancel()
 	return websocket.Dial(ctx, e.ts.wsBase()+path, &websocket.DialOptions{HTTPClient: b.hc, HTTPHeader: h})
 }
@@ -149,7 +149,7 @@ func (e *m15env) open() *term {
 
 func (tm *term) send(m []byte) {
 	tm.t.Helper()
-	if err := tm.ws.Write(context.Background(), websocket.MessageBinary, m); err != nil {
+	if err := tm.ws.Write(serverCtx, websocket.MessageBinary, m); err != nil {
 		tm.t.Fatal(err)
 	}
 }
@@ -158,7 +158,7 @@ func (tm *term) typ(s string) { tm.t.Helper(); tm.send(api.ConsoleMessage(api.Co
 // until reads until the output holds want, or ("") the session ends.
 func (tm *term) until(want string) string {
 	tm.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(serverCtx, 15*time.Second)
 	defer cancel()
 	for want == "" || !strings.Contains(tm.seen, want) {
 		_, m, err := tm.ws.Read(ctx)
@@ -183,7 +183,7 @@ func (tm *term) until(want string) string {
 func (e *m15env) last() *store.ConsoleSession {
 	e.t.Helper()
 	for range 200 {
-		l, err := e.ts.st.ListConsoles(context.Background(), "", 1)
+		l, err := e.ts.st.ListConsoles(serverCtx, "", 1)
 		if err != nil {
 			e.t.Fatal(err)
 		}
@@ -257,7 +257,7 @@ func TestConsoleEndToEnd(t *testing.T) {
 			if r, body := e.b.get("/consoles/" + s.ID + "/recording"); r.StatusCode != 200 || body != string(b) {
 				t.Errorf("recording: %d", r.StatusCode)
 			}
-			l, _ := e.ts.st.ListAudit(context.Background(), e.id, 50)
+			l, _ := e.ts.st.ListAudit(serverCtx, e.id, 50)
 			acts := ""
 			for _, a := range l {
 				acts += a.Action + " "
@@ -304,7 +304,7 @@ func TestConsoleEarlyResize(t *testing.T) {
 
 func TestConsoleRefusals(t *testing.T) {
 	e := setupM15(t, false)
-	ctx := context.Background()
+	ctx := serverCtx
 	open := "/hosts/" + e.id + "/console"
 	want := func(what, flash string, f url.Values) {
 		t.Helper()
@@ -393,7 +393,7 @@ func TestConsoleRefusals(t *testing.T) {
 
 func TestConsoleEnds(t *testing.T) {
 	e := setupM15(t, false)
-	ctx := context.Background()
+	ctx := serverCtx
 	end := func(what, want string, cfg map[string]any, act func()) {
 		t.Helper()
 		cfg["enabled"] = true
@@ -507,7 +507,7 @@ func TestRecorder(t *testing.T) {
 func TestConsoleAllHosts(t *testing.T) {
 	e := setupM15(t, false)
 	e.stop() // the agent that allows consoles itself
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(serverCtx)
 	t.Cleanup(cancel)
 	agent := func(cfg agentcfg.RemoteConsole) (checkin func() bool) {
 		m := console.New(cfg, e.c, slog.New(slog.NewTextHandler(io.Discard, nil)))

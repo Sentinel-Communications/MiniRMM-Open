@@ -1,7 +1,6 @@
 package httpd_test
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -58,7 +57,7 @@ func (h *hookSink) setStatus(s int) { h.mu.Lock(); h.status = s; h.mu.Unlock() }
 // channelID finds a channel's ID by name in the stored settings.
 func channelID(t *testing.T, e *m6env, name string) string {
 	t.Helper()
-	raw, _ := e.ts.st.GetSetting(context.Background(), "alerts")
+	raw, _ := e.ts.st.GetSetting(serverCtx, "alerts")
 	var c struct {
 		Channels []struct{ ID, Name string }
 	}
@@ -73,8 +72,9 @@ func channelID(t *testing.T, e *m6env, name string) string {
 }
 
 func TestNotificationManager(t *testing.T) {
+	needsServer(t, "the alert settings' audit entries")
 	e := setupM6(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	n8n, discord := newHookSink(t), newHookSink(t)
 
 	// Two webhook channels; their URLs, secret and header are sealed.
@@ -237,7 +237,7 @@ func TestNotificationManager(t *testing.T) {
 // token sealed by the old version still opens.
 func TestLegacyAlertSettingsUpgrade(t *testing.T) {
 	e := setupM4(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	ntfy := notifytest.NewNtfy(t)
 	sealed, err := e.ts.box.Seal("tk_legacy", "setting:alerts.ntfy_token")
 	if err != nil {

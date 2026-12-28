@@ -5,7 +5,6 @@ package httpd_test
 // agent's pvenode package.
 
 import (
-	"context"
 	"crypto/tls"
 	"fmt"
 	"net/http"
@@ -23,7 +22,7 @@ import (
 // node must not get its cluster facts used until an admin confirms it.
 func TestNodeRoleNeedsConfirmation(t *testing.T) {
 	e := setupM4(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	ts := e.ts
 
 	f := testFacts("test")
@@ -61,7 +60,7 @@ func TestNodeRoleNeedsConfirmation(t *testing.T) {
 	}
 
 	// The admin confirms it: now its facts count.
-	r, _ = e.b.post("/cluster/"+e.id+"/confirm", url.Values{})
+	r, _ = e.b.post("/hosts/"+e.id+"/node/confirm", url.Values{})
 	if f := flashOf(r); !strings.HasPrefix(f, "Node agent confirmed") {
 		t.Fatalf("confirm: %q", f)
 	}
@@ -93,7 +92,7 @@ func TestNodeRoleNeedsConfirmation(t *testing.T) {
 	// A guest cannot be confirmed as a node.
 	f.Role = api.RoleGuest
 	_, _ = e.c.Checkin(ctx, f)
-	if r, _ = e.b.post("/cluster/"+e.id+"/confirm", url.Values{}); !strings.Contains(flashOf(r), "not an agent reporting") {
+	if r, _ = e.b.post("/hosts/"+e.id+"/node/confirm", url.Values{}); !strings.Contains(flashOf(r), "not an agent reporting") {
 		t.Fatalf("guest confirmed as a node: %q", flashOf(r))
 	}
 }
@@ -195,7 +194,7 @@ func TestBackgroundPanicRecovered(t *testing.T) {
 // scheduled scan hours later. A plain agent restart does not rescan.
 func TestRescanAfterBoot(t *testing.T) {
 	e := setupM4(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	e.fake.mu.Lock()
 	e.fake.reboot = true
 	e.fake.mu.Unlock()
@@ -251,7 +250,7 @@ func TestRescanAfterBoot(t *testing.T) {
 // audit entries.
 func TestDeleteRevokedHost(t *testing.T) {
 	e := setupM4(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	if err := e.ag.RunOnce(ctx); err != nil { // facts and a scan
 		t.Fatal(err)
 	}

@@ -4,7 +4,6 @@ package httpd_test
 // fetch.
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -39,7 +38,7 @@ func m9Setup(t *testing.T) (*testServer, *browser) {
 	t.Helper()
 	ts := startServer(t)
 	hash, _ := auth.HashPassword("correct horse battery")
-	_ = ts.st.CreateUser(context.Background(), "admin", hash)
+	_ = ts.st.CreateUser(serverCtx, "admin", hash)
 	b := newBrowser(t, ts)
 	b.loginFirst("admin", "correct horse battery")
 	return ts, b
@@ -47,7 +46,7 @@ func m9Setup(t *testing.T) (*testServer, *browser) {
 
 func newFakeAgent(t *testing.T, ts *testServer, name, version, role string, mac string) *fakeAgent {
 	t.Helper()
-	ctx := context.Background()
+	ctx := serverCtx
 	tok, _, _ := ts.st.CreateEnrollToken(ctx, name, 0, 1, time.Hour, "test")
 	c := newAgent(t, ts, ts.ca.RootFingerprint())
 	f := testFacts(version)
@@ -66,11 +65,19 @@ func (a *fakeAgent) checkin() {
 		return
 	}
 	a.f.AgentTime = time.Now()
-	resp, err := a.c.Checkin(context.Background(), a.f)
+	resp, err := a.c.Checkin(serverCtx, a.f)
 	if err != nil {
 		a.t.Fatalf("%s check-in: %v", a.f.Hostname, err)
 	}
 	a.jobs = resp.Jobs
+}
+
+// scan reports an update to install.
+func (a *fakeAgent) scan(t *testing.T) {
+	t.Helper()
+	if err := a.c.SendScan(serverCtx, &api.ScanReport{Manager: "apt", ScannedAt: time.Now().UTC(), SecurityKnown: true, Packages: basePkgs()}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // update answers an update-agent job: ok installs it (the new version
@@ -89,7 +96,7 @@ func (a *fakeAgent) update(ok bool) bool {
 		} else {
 			res.Status, res.Output = api.JobFailed, "rolled-back: the new agent did not check in within 5m0s"
 		}
-		if err := a.c.SendResult(context.Background(), res); err != nil {
+		if err := a.c.SendResult(serverCtx, res); err != nil {
 			a.t.Fatal(err)
 		}
 		a.jobs = nil
@@ -110,7 +117,7 @@ func importSigned(t *testing.T, b *browser, version string) {
 
 func TestProtocolGating(t *testing.T) {
 	ts, b := m9Setup(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	old := newFakeAgent(t, ts, "old", "0.9.0", api.RoleGuest, "02:00:00:00:00:01")
 
 	// A newer agent than the server is refused with a clear message.
@@ -174,8 +181,9 @@ func TestProtocolGating(t *testing.T) {
 }
 
 func TestRollout(t *testing.T) {
+	needsServer(t, "agent rollouts")
 	ts, b := m9Setup(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	canaryGroup, _ := ts.st.CreateGroup(ctx, "canary")
 	var guests []*fakeAgent
 	for i := range 6 {
@@ -366,7 +374,7 @@ func TestRollout(t *testing.T) {
 
 func TestAutomaticRollout(t *testing.T) {
 	ts, b := m9Setup(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	g := newFakeAgent(t, ts, "g", "0.9.0", api.RoleGuest, "02:00:00:00:03:01")
 	importSigned(t, b, "0.9.1")
 	// Automatic, every day, in a window that opened 10 minutes ago:
@@ -410,7 +418,7 @@ func TestAutomaticRollout(t *testing.T) {
 
 func TestGitHubFetch(t *testing.T) {
 	ts, b := m9Setup(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	plat := strings.ReplaceAll(agent.Platform(), "/", "-")
 	bin := fakeBinary("0.9.5")
 	man, sig := signRelease(t, testReleasePriv, "0.9.5", agent.Platform(), bin)
@@ -494,7 +502,7 @@ func tempFile(t *testing.T) *os.File {
 
 // ghSetAPI points the GitHub fetch at the fake server.
 func ghSetAPI(t *testing.T, ts *testServer, api string) {
-	ctx := context.Background()
+	ctx := serverCtx
 	raw, err := ts.st.GetSetting(ctx, "updates.github")
 	if err != nil {
 		t.Fatal(err)

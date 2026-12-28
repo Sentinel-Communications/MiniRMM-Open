@@ -116,7 +116,7 @@ func setup() error {
 	if err != nil {
 		return err
 	}
-	ctx := context.Background()
+	ctx := store.AsServer(context.Background())
 	if err := st.CreateUser(ctx, "admin", "!"); err != nil {
 		return err
 	}
@@ -227,7 +227,7 @@ func enroll() error {
 	if err != nil {
 		return err
 	}
-	ctx := context.Background()
+	ctx := store.AsServer(context.Background())
 	clients := make([]*client.Client, *hosts)
 	step := func(name string, f func(i int, c *client.Client) error) error {
 		m := measure()
@@ -275,7 +275,7 @@ func history() error {
 		return err
 	}
 	defer st.Close()
-	agents, err := st.ListAgents(context.Background())
+	agents, err := st.ListAgents(store.AsServer(context.Background()))
 	if err != nil {
 		return err
 	}
@@ -300,7 +300,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(store.AsServer(context.Background()))
 	defer cancel()
 	var mu sync.Mutex
 	took := map[string][]time.Duration{}

@@ -91,11 +91,12 @@ commands:
   enroll-token [-label L] [-uses N] [-ttl 24h]
                               create an enrollment token (-uses 0: unlimited until expiry)
   admin setup-link            print a one-time link to create the first admin (no admins yet)
-  admin add-user NAME         create an admin account; prints a random password
+  admin add-user NAME         create a server admin; prints a random password
                               (TOTP is set up at first login)
   admin reset NAME            new password, TOTP and recovery codes removed,
-                              sessions ended; prints the new password
-  admin list                  list admin accounts
+                              sessions ended; prints the new password. The
+                              account keeps its role
+  admin list                  list the accounts and their roles
   agent list                  list agents
   release import DIR          import the signed agents in DIR (make dist RELEASE_KEY=...)
   release list                list imported agent releases
@@ -111,11 +112,12 @@ commands:
 
 // env is what every command needs.
 type env struct {
-	cfg *config.Config
-	st  *store.Store
-	ca  *pki.CA
-	box *secrets.Box
-	log *slog.Logger
+	cfg   *config.Config
+	st    *store.Store // for the commands
+	pages *store.Store // for the server: every call has to say for whom it is
+	ca    *pki.CA
+	box   *secrets.Box
+	log   *slog.Logger
 }
 
 func (e *env) close() {
@@ -157,7 +159,7 @@ func open(configPath string, create bool) (*env, error) {
 		st.Close()
 		return nil, fmt.Errorf("secret key: %w", err)
 	}
-	e := &env{cfg: cfg, st: st, box: box, log: log}
+	e := &env{cfg: cfg, st: st.ForServer(), pages: st, box: box, log: log}
 	ca, created, err := pki.LoadOrCreate(filepath.Join(cfg.DataDir, "pki"), pki.Options{
 		PermittedDNS:  cfg.CAPermittedDNS,
 		PermittedNets: cfg.PermittedNets(),
@@ -240,7 +242,7 @@ func cmdServe(args []string) error {
 		"server_key_pin", pin,
 		"server_cert_expires", e.ca.ServerCert().NotAfter.Format(time.DateOnly),
 		"agent_server", e.cfg.AgentServer)
-	srv, err := httpd.New(e.cfg, e.st, e.ca, e.box, e.log)
+	srv, err := httpd.New(e.cfg, e.pages, e.ca, e.box, e.log)
 	if err != nil {
 		return err
 	}
@@ -341,7 +343,7 @@ func cmdEnrollToken(args []string) error {
 }
 
 func firstAdminLink(e *env, srv *httpd.Server) (string, error) {
-	tok, err := e.st.CreateSetupLink(context.Background(), "", store.SetupFirstAdmin, "system", 24*time.Hour)
+	tok, err := e.st.CreateSetupLink(context.Background(), "", store.SetupFirstAdmin, store.Role{Name: store.RoleAdmin}, "system", 24*time.Hour)
 	if err != nil {
 		return "", err
 	}
@@ -381,14 +383,14 @@ func cmdAdmin(args []string) error {
 				if !u.LastLoginAt.IsZero() {
 					last = u.LastLoginAt.Format(time.DateTime)
 				}
-				fmt.Printf("%-20s %-24s last login %s\n", u.Username, totp, last)
+				fmt.Printf("%-20s %-14s %-24s last login %s\n", u.Username, httpd.RoleText(u.Roles), totp, last)
 			}
 			return nil
 		}
 		if n, _ := e.st.CountUsers(ctx); n > 0 {
 			return errors.New("an admin already exists: add others from the dashboard (Users), or use `admin add-user`")
 		}
-		srv, err := httpd.New(e.cfg, e.st, e.ca, e.box, e.log)
+		srv, err := httpd.New(e.cfg, e.pages, e.ca, e.box, e.log)
 		if err != nil {
 			return err
 		}

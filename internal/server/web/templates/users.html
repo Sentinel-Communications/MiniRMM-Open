@@ -1,7 +1,7 @@
 {{define "title"}}Users · MiniRMM{{end}}
 {{define "content"}}
-<h1>Admin users</h1>
-<p class="intro">Everyone here has full control. Each signs in with a password and an authenticator. Changes here need your authenticator code and raise an alert.</p>
+<h1>Users</h1>
+<p class="intro">Each signs in with a password and an authenticator, and may do what their role says. Changes here need your authenticator code and raise an alert.</p>
 {{if .NewLink}}
 <section class="card">
   <h2>{{if eq .LinkKind "reset"}}Reset link{{else}}Setup link{{end}} for {{.LinkFor}}</h2>
@@ -10,40 +10,31 @@
 {{end}}
 <div class="scroll">
 <table>
-<thead><tr><th>User</th><th>Authenticator</th><th>Last login</th><th>Created</th><th></th></tr></thead>
+<thead><tr><th>User</th><th>Role</th><th>Authenticator</th><th>Last login</th><th>Created</th></tr></thead>
 <tbody>
 {{range .Users}}
 <tr>
-  <td>{{.Username}}{{if eq .Username $.User}} <span class="muted">(you)</span>{{end}}</td>
+  <td><a href="{{.Path}}">{{.Username}}</a>{{if eq .Username $.User}} <span class="muted">(you)</span>{{end}}</td>
+  <td>{{.Role}}</td>
   <td>{{if .TOTPEnabled}}set up{{else}}<span class="warn">not yet</span>{{end}}</td>
   <td>{{if isZero .LastLoginAt}}never{{else}}{{ago .LastLoginAt}}{{end}}</td>
   <td>{{date .CreatedAt}}</td>
-  <td><div class="rowactions">
-    {{if ne .Username $.User}}
-    <form method="post" action="/users/links" class="inline">
-      <input type="hidden" name="csrf" value="{{$.CSRF}}">
-      <input type="hidden" name="kind" value="reset">
-      <input type="hidden" name="username" value="{{.Username}}">
-      <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" size="6" pattern="[0-9]{6}" placeholder="code" aria-label="Authenticator code" title="Your authenticator code" required>
-      <button type="submit" class="small ghost" data-ask="Make a reset link for {{.Username}}? Using it removes their password and authenticator.">Reset link</button>
-      <button type="submit" class="small bad" formaction="/users/{{.Username}}/delete" data-ask="Delete admin {{.Username}}?">Delete</button>
-    </form>
-    {{end}}
-  </div></td>
 </tr>
 {{end}}
 </tbody>
 </table>
 </div>
+<p class="muted small">Open a user to change the role, make a reset link or delete the account.</p>
 
 <section class="card spaced">
-  <h2>Add an admin</h2>
-  <p>Makes a one-time link (24 hours). The new admin chooses their own password and sets up their authenticator; you never see either.</p>
-  <form method="post" action="/users/links" class="row">
+  <h2>Add a user</h2>
+  <p>Makes a one-time link (24 hours). The new user chooses their own password and sets up their authenticator; you never see either.</p>
+  <form method="post" action="/users/links">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <input type="hidden" name="kind" value="new-user">
-    <label>Username <input name="username" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,31}" required></label>
-    <label>Authenticator code <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required></label>
+    <label>Username <input name="username" value="{{.NewName}}" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,31}" required></label>
+    {{template "rolefields" .Role}}
+    <label>Your authenticator code <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required></label>
     <button type="submit">Make setup link</button>
   </form>
 </section>

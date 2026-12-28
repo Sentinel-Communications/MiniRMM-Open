@@ -123,6 +123,23 @@ func (s *Server) renderPolicy(w http.ResponseWriter, r *http.Request, g *store.G
 	if formErr != "" {
 		code = http.StatusBadRequest
 	}
+	var clusters, leftOut []*store.Cluster // of a node update
+	if g.Builtin == "pve-nodes" {
+		vs, err := s.clusterViews(r.Context())
+		if err != nil {
+			s.pageError(w, r, err)
+			return
+		}
+		for _, v := range vs {
+			switch {
+			case len(v.Nodes) == 0: // nobody there to do it
+			case v.C.Updates:
+				clusters = append(clusters, v.C)
+			default:
+				leftOut = append(leftOut, v.C)
+			}
+		}
+	}
 	windows := len(p.Extras) > 0 || slices.ContainsFunc(agents, func(a *store.Agent) bool { return a.GroupID == g.ID && a.OSID == "windows" && !a.Revoked() })
 	s.ui.Render(w, code, "policy", "", struct {
 		page
@@ -135,7 +152,9 @@ func (s *Server) renderPolicy(w http.ResponseWriter, r *http.Request, g *store.G
 		Runs     []*store.Run
 		Order    []orderLine
 		Windows  bool // the part about Windows is open
-	}{pg, g, p, days, next, policy.Describe(p), time.Local.String(), mine, patchOrder(agents, g.ID), windows})
+		Clusters []*store.Cluster
+		LeftOut  []*store.Cluster
+	}{pg, g, p, days, next, policy.Describe(p), time.Local.String(), mine, patchOrder(agents, g.ID), windows, clusters, leftOut})
 }
 
 func (s *Server) handleSavePolicy(w http.ResponseWriter, r *http.Request) {
@@ -215,6 +234,13 @@ func (s *Server) handleRunNow(w http.ResponseWriter, r *http.Request) {
 	if g == nil {
 		return
 	}
+	if g.Builtin == "pve-nodes" { // takes more than patching guests
+		if r = s.limit(w, r, rightUpgrade); r == nil {
+			return
+		} else if g = s.groupFromPath(w, r); g == nil {
+			return
+		}
+	}
 	s.runMu.Lock()
 	defer s.runMu.Unlock()
 	ctx := r.Context()
@@ -224,20 +250,7 @@ func (s *Server) handleRunNow(w http.ResponseWriter, r *http.Request) {
 			s.pageError(w, r, err)
 			return
 		}
-		run, refusal, err := s.startRolling(ctx, *g, p, "manual", sessionFrom(r).Username, time.Now())
-		if err != nil {
-			s.pageError(w, r, err)
-			return
-		}
-		if refusal != "" {
-			if run != nil {
-				redirectFlash(w, r, "/runs/"+run.ID, "Not started: "+refusal+".")
-				return
-			}
-			redirectFlash(w, r, "/cluster", "Not started: "+refusal+".")
-			return
-		}
-		redirectFlash(w, r, "/runs/"+run.ID, "Rolling node update started.")
+		s.startNodeRuns(w, r, *g, p, 0, "/cluster")
 		return
 	}
 	if active, err := s.st.ActiveRunForGroup(ctx, g.ID); err != nil {
@@ -982,6 +995,19 @@ func (s *Server) handleStopRun(w http.ResponseWriter, r *http.Request) {
 		s.pageError(w, r, err)
 		return
 	}
+	if run.Kind == store.RunKindRolling { // a node may be left empty
+		if r = s.limit(w, r, rightUpgrade); r == nil {
+			return
+		}
+		ctx = r.Context()
+		if run, err = s.st.GetRun(ctx, run.ID); errors.Is(err, store.ErrNotFound) {
+			s.notFound(w, r)
+			return
+		} else if err != nil {
+			s.pageError(w, r, err)
+			return
+		}
+	}
 	if run.State != store.RunRunning {
 		redirectFlash(w, r, "/runs/"+run.ID, "This run has already ended.")
 		return
@@ -1015,13 +1041,20 @@ func (s *Server) handleStopRun(w http.ResponseWriter, r *http.Request) {
 			busy++
 		}
 	}
+	var waiting []string
 	if busy == 0 && idle {
 		_ = s.st.FinishRun(ctx, run.ID, store.RunStopped, stoppedBy+user)
+		if ro, err := s.st.GetRolling(ctx, run.ID); err == nil {
+			waiting = s.endWaiting(ctx, run, ro)
+		}
 	} else if busy > 0 {
 		_ = s.st.SetRunSummary(ctx, run.ID, fmt.Sprintf("%s%s; %d host%s still finishing", stoppedBy, user, busy, plural(busy)))
 	}
 	_ = s.st.Audit(ctx, user, "run.stop", "", "run="+run.ID, remoteIP(r))
 	msg := "Run stopped."
+	if len(waiting) > 0 {
+		msg = "Run stopped. The updates that waited for it don't start: " + strings.Join(waiting, ", ") + "."
+	}
 	if busy == 0 && !idle {
 		msg = "Run stopping: no new hosts start."
 	} else if busy > 0 {

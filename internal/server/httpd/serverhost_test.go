@@ -24,7 +24,7 @@ func init() { agent.ServerMarkers = nil }
 // when the host and the server both allow consoles.
 func TestServerHostNoConsole(t *testing.T) {
 	e := setupM15(t, false)
-	a, err := e.ts.st.GetAgent(context.Background(), e.id)
+	a, err := e.ts.st.GetAgent(serverCtx, e.id)
 	if err != nil || a.MachineID == "" {
 		t.Skip("no machine ID here")
 	}
@@ -47,7 +47,7 @@ func TestAgentOnServerRefuses(t *testing.T) {
 	agent.ServerMarkers = []string{marker}
 	t.Cleanup(func() { agent.ServerMarkers = nil })
 	ts, _ := m9Setup(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	tok, _, _ := ts.st.CreateEnrollToken(ctx, "x", 0, 1, time.Hour, "test")
 	c := newAgent(t, ts, ts.ca.RootFingerprint())
 	if _, err := c.Enroll(ctx, tok, testFacts("0.18.0")); err != nil {

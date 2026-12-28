@@ -9,7 +9,6 @@ package httpd
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -99,10 +98,6 @@ func (s *Server) relupHostBlockers(ctx context.Context, a *store.Agent, now time
 			why += " (" + a.PVENote + ")"
 		}
 		b = append(b, why)
-	} else if c, err := s.pveSettings(ctx); err != nil {
-		return nil, err
-	} else if !c.agentMode() && !c.configured() {
-		b = append(b, "Proxmox is not set up (Settings → Proxmox), so no snapshot can be taken first")
 	}
 	if now.Sub(a.LastSeen) > s.cfg.OfflineAfter() {
 		b = append(b, "the host is offline")
@@ -170,9 +165,12 @@ func (s *Server) relupActive(ctx context.Context, agentID string) (bool, error) 
 // startRelupSnapshot starts the snapshot that must precede the upgrade.
 // refusal: why it cannot be taken (nothing was started).
 func (s *Server) startRelupSnapshot(ctx, asking context.Context, a *store.Agent, desc string, now time.Time) (*store.Snapshot, string, error) {
-	c, err := s.pveSettings(ctx)
+	c, err := s.clusterOf(ctx, a)
 	if err != nil {
 		return nil, "", err
+	}
+	if c == nil {
+		return nil, "it is not mapped to a Proxmox guest", nil
 	}
 	var taken []pve.Snap
 	if prev, err := s.st.ListSnapshots(ctx, a.ID, 200); err == nil {
@@ -182,17 +180,10 @@ func (s *Server) startRelupSnapshot(ctx, asking context.Context, a *store.Agent,
 			}
 		}
 	}
-	if c.agentMode() {
-		v, err := s.clusterView(ctx)
-		if err != nil {
-			return nil, "", err
-		}
-		g, na := v.guest(a.PVEVMID)
-		if g == nil {
-			return nil, fmt.Sprintf("guest %d is not in the node agents' facts", a.PVEVMID), nil
-		}
-		if why := v.otherMachine(a, g); why != "" {
-			return nil, "not its Proxmox guest: " + why, nil
+	if !c.Token() {
+		g, na, why, _, err := s.guestByAgents(ctx, a, now)
+		if err != nil || why != "" {
+			return nil, why, err
 		}
 		if g.Lock != "" {
 			return nil, "the guest is locked (" + g.Lock + "); try again later", nil
@@ -206,15 +197,12 @@ func (s *Server) startRelupSnapshot(ctx, asking context.Context, a *store.Agent,
 		if err != nil {
 			return nil, "", err
 		}
-		sn := &store.Snapshot{AgentID: a.ID, Kind: "relup", VMID: g.VMID, Node: g.Node, Type: g.Type, Name: name, UPID: "job:" + id, State: store.SnapRunning, CreatedAt: now}
+		sn := &store.Snapshot{AgentID: a.ID, Kind: "relup", Cluster: c.ID, VMID: g.VMID, Node: g.Node, Type: g.Type, Name: name, UPID: "job:" + id, State: store.SnapRunning, CreatedAt: now}
 		return sn, "", s.st.AddSnapshot(ctx, sn)
 	}
-	cl, _, err := s.pveClient(ctx)
+	cl, err := s.pveClient(c)
 	if err != nil {
-		return nil, "", err
-	}
-	if cl == nil {
-		return nil, "Proxmox is not set up (Settings → Proxmox)", nil
+		return nil, err.Error(), nil
 	}
 	g, err := cl.Find(asking, a.PVEVMID)
 	if err == nil {
@@ -222,6 +210,11 @@ func (s *Server) startRelupSnapshot(ctx, asking context.Context, a *store.Agent,
 	}
 	if err != nil {
 		return nil, "cannot reach the guest in Proxmox: " + err.Error(), nil
+	}
+	if why, err := s.notIt(ctx, a, apiGuest(c, g), now); err != nil {
+		return nil, "", err
+	} else if why != "" {
+		return nil, "not its Proxmox guest: " + why, nil
 	}
 	if g.Lock != "" {
 		return nil, "the guest is locked (" + g.Lock + "); try again later", nil
@@ -241,7 +234,7 @@ func (s *Server) startRelupSnapshot(ctx, asking context.Context, a *store.Agent,
 	if err != nil {
 		return nil, "snapshot failed: " + err.Error(), nil
 	}
-	sn := &store.Snapshot{AgentID: a.ID, Kind: "relup", VMID: g.VMID, Node: g.Node, Type: g.Type, Name: name, UPID: upid, State: store.SnapRunning, CreatedAt: now}
+	sn := &store.Snapshot{AgentID: a.ID, Kind: "relup", Cluster: c.ID, VMID: g.VMID, Node: g.Node, Type: g.Type, Name: name, UPID: upid, State: store.SnapRunning, CreatedAt: now}
 	return sn, "", s.st.AddSnapshot(ctx, sn)
 }
 
@@ -250,12 +243,9 @@ func (s *Server) snapTask(ctx, asking context.Context, sn *store.Snapshot) (pve.
 	if strings.HasPrefix(sn.UPID, "job:") {
 		return s.snapJobStatus(ctx, sn)
 	}
-	cl, _, err := s.pveClient(ctx)
+	cl, err := s.clientOf(ctx, sn)
 	if err != nil {
 		return pve.Task{}, err
-	}
-	if cl == nil {
-		return pve.Task{}, errors.New("Proxmox settings removed")
 	}
 	return cl.TaskStatus(asking, sn.UPID)
 }
@@ -402,15 +392,14 @@ func (s *Server) finishRelup(ctx context.Context, r *store.Relup, a *store.Agent
 }
 
 // pruneRelups deletes release-upgrade snapshots past their retention: the
-// configured days after a finished upgrade, or after an admin cleared a
-// failed one. It reports whether it got through them all; it stops after a
-// few minutes, as the upgrades that are going on wait for it.
+// days their cluster keeps them after a finished upgrade, or after an admin
+// cleared a failed one. It reports whether it got through them all; it stops
+// after a few minutes, as the upgrades that are going on wait for it.
 func (s *Server) pruneRelups(ctx context.Context, now time.Time) bool {
-	c, err := s.pveSettings(ctx)
+	vs, err := s.clusterViews(ctx)
 	if err != nil {
 		return true
 	}
-	keep := time.Duration(c.RelupRetentionDays) * 24 * time.Hour
 	rs, err := s.st.FinishedRelups(ctx)
 	if err != nil {
 		s.log.Warn("release upgrade retention", "err", err)
@@ -428,52 +417,32 @@ func (s *Server) pruneRelups(ctx context.Context, now time.Time) bool {
 			}
 			base = r.RecoveredAt
 		}
-		if now.Sub(base) < keep {
-			continue
-		}
 		sn, err := s.st.GetSnapshot(ctx, r.SnapID)
 		if err != nil {
 			continue
 		}
-		a, err := s.st.GetAgent(ctx, r.AgentID)
-		if err != nil {
+		v := viewOf(vs, sn.Cluster)
+		if v == nil || now.Sub(base) < time.Duration(v.C.KeepRelupDays)*24*time.Hour {
 			continue
 		}
-		s.deleteRelupSnapshot(ctx, c, a, sn, now)
+		s.dropRelupSnapshot(ctx, v, sn)
 	}
 	return true
 }
 
-func (s *Server) deleteRelupSnapshot(ctx context.Context, c *pveSettings, a *store.Agent, sn *store.Snapshot, now time.Time) {
-	why := fmt.Sprintf("release-upgrade snapshot past %d days", c.RelupRetentionDays)
-	if c.agentMode() {
-		if v, err := s.clusterView(ctx); err == nil {
-			s.dropSnapshot(ctx, v, sn, why)
-		}
+func (s *Server) dropRelupSnapshot(ctx context.Context, v *clusterView, sn *store.Snapshot) {
+	why := fmt.Sprintf("release-upgrade snapshot past %d days", v.C.KeepRelupDays)
+	if !v.C.Token() {
+		s.dropSnapshot(ctx, v, sn, why)
 		return
 	}
-	cl, _, err := s.pveClient(ctx)
-	if err != nil || cl == nil {
+	cl, err := s.pveClient(v.C)
+	if err != nil {
 		return
 	}
 	dctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
-	g, err := cl.Find(dctx, sn.VMID)
-	if err != nil {
-		return
+	if g, err := cl.Find(dctx, sn.VMID); err == nil {
+		s.dropByToken(dctx, cl, v.C.ID, g, sn.Name, sn.AgentID, why)
 	}
-	upid, err := cl.DeleteSnapshot(dctx, g, sn.Name)
-	if err == nil {
-		var t pve.Task
-		t, err = cl.WaitTask(dctx, upid, 2*time.Second)
-		if err == nil && !t.OK() {
-			err = errors.New(t.ExitStatus)
-		}
-	}
-	if err != nil {
-		s.log.Warn("release upgrade retention: delete failed", "vmid", sn.VMID, "name", sn.Name, "err", err)
-		return
-	}
-	_ = s.st.MarkSnapshotDeleted(ctx, sn.VMID, sn.Name)
-	_ = s.st.Audit(ctx, "system", "snapshot.delete", a.ID, fmt.Sprintf("vmid=%d name=%s (%s)", sn.VMID, sn.Name, why), "")
 }

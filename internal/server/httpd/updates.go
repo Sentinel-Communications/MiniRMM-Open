@@ -67,20 +67,32 @@ func (s *Server) updateParams(ctx context.Context, a *store.Agent, upTo string) 
 		return nil, "it is in a running patch run; update it after the run", nil
 	}
 	if a.Role == api.RolePVENode {
-		// Node agents never update during a rolling node update or while
-		// a guest run is patching the cluster's guests.
-		if r, err := s.st.ActiveRolling(ctx); err != nil {
+		if why, err := s.nodeHeld(ctx, a.ID); err != nil {
 			return nil, "", err
-		} else if r != nil {
-			return nil, "a rolling node update is running; update node agents after it", nil
-		}
-		if id, err := s.st.GuestRunBusy(ctx); err != nil {
-			return nil, "", err
-		} else if id != "" {
-			return nil, "guest patch run " + id + " is patching hosts; update node agents after it", nil
+		} else if why != "" {
+			return nil, why + "; update node agents after it", nil
 		}
 	}
 	return map[string]string{api.ParamVersion: rel.Version, api.ParamPlatform: plat}, "", nil
+}
+
+// nodeHeld says what a node agent has to wait for before it updates, or "":
+// a node update of its cluster, or a run that patches guests there.
+func (s *Server) nodeHeld(ctx context.Context, agentID string) (string, error) {
+	cluster, err := s.st.NodeCluster(ctx, agentID)
+	if err != nil {
+		return "", err
+	}
+	if r, err := s.st.ActiveRolling(ctx, cluster, true); err != nil {
+		return "", err
+	} else if r != nil {
+		return "a rolling node update is running", nil
+	}
+	id, err := s.st.GuestRunBusy(ctx, cluster)
+	if err != nil || id == "" {
+		return "", err
+	}
+	return "guest patch run " + id + " is patching hosts", nil
 }
 
 // handleAgentUpdate: POST /api/agent/update. Serves the binary of a

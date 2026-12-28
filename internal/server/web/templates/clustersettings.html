@@ -1,0 +1,38 @@
+{{define "title"}}{{.C.Title}}: settings · MiniRMM{{end}}
+{{define "content"}}
+<h1><a href="/cluster/{{.C.ID}}">{{.V.C.Title}}</a>: settings</h1>
+<form method="post" action="/cluster/{{.C.ID}}/settings" class="card">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <label>Name in MiniRMM <input name="label" value="{{.C.Label}}" maxlength="64" placeholder="{{or .C.Name .V.C.Title}}"></label>
+  <label class="check"><input type="checkbox" name="updates" value="1" {{if .C.Updates}}checked{{end}}> Node updates: the runs of the node policy include {{if .C.Alone}}this machine{{else}}this cluster{{end}}</label>
+  {{if not .V.Nodes}}<p class="muted small">That needs a MiniRMM agent on the nodes.</p>{{end}}
+  <label>Read guests and take snapshots with
+    <select name="method">
+      <option value="" {{if not .C.Token}}selected{{end}}>node agents: no token, but each node needs pve_host_jobs: true in its agent.yaml, and there is no vzdump fallback</option>
+      <option value="token" {{if .C.Token}}selected{{end}}>an API token</option>
+    </select></label>
+  {{template "tokenfields" .}}
+  <p class="muted small">With node agents, only the URL counts: for links to the guests.</p>
+  {{template "keepfields" .}}
+  <p class="muted small">Snapshots not named <code>minirmm-…</code> are never touched. Release-upgrade snapshots (<code>minirmm-relup-…</code>) follow only their own setting, and after a failed upgrade they are kept until you clear it on the host's page.</p>
+  <button type="submit">Save</button>
+</form>
+{{with .V.C}}
+<section class="card">
+  <h2>Check it</h2>
+  {{if not .SyncAt.IsZero}}<p class="muted small">Guests last read {{ago .SyncAt}}{{if .SyncError}}: <span class="warn">{{.SyncError}}</span>{{end}}.</p>{{end}}
+  <form method="post" action="/cluster/{{.ID}}/test" class="inline">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit">Test connection</button>
+  </form>
+  {{if not $.V.Nodes}}
+  <form method="post" action="/cluster/{{.ID}}/remove" class="inline" data-confirm="Remove {{.Title}} from MiniRMM? Its hosts stay, but MiniRMM takes no snapshots of them any more, and doesn't delete the ones it took.">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="warn">Remove</button>
+  </form>
+  {{else}}<p class="muted small">To remove it from MiniRMM, revoke the agents on its nodes first.</p>{{end}}
+</section>
+{{end}}
+<section class="card">
+  <h2>API token</h2>
+  {{template "tokenrights" .}}
+</section>
+{{end}}

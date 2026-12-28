@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sentinel-communications/minirmm-open/internal/api"
 	"github.com/sentinel-communications/minirmm-open/internal/server/monitor"
 	"github.com/sentinel-communications/minirmm-open/internal/server/registry"
 	"github.com/sentinel-communications/minirmm-open/internal/server/store"
@@ -46,7 +47,17 @@ func (s *Server) Safely(name string, f func()) { s.safely(name, f) }
 
 // RaiseAlert raises an alert the way the server does (tests).
 func (s *Server) RaiseAlert(typ, key, agentID string, groupID int64, title, body string) {
-	s.raise(context.Background(), alertIn{Type: typ, Key: key, AgentID: agentID, GroupID: groupID, Title: title, Body: body, Path: "/alerts"})
+	s.raise(serverCtx, alertIn{Type: typ, Key: key, AgentID: agentID, GroupID: groupID, Title: title, Body: body, Path: "/alerts"})
+}
+
+// SaveNodeFacts takes a node agent's facts as the agent API does (tests).
+func (s *Server) SaveNodeFacts(ctx context.Context, agentID string, f *api.PVEFacts) error {
+	return s.saveNodeFacts(ctx, agentID, f)
+}
+
+// NodeHeld is what the update of a node's agent waits for (tests).
+func (s *Server) NodeHeld(ctx context.Context, agentID string) (string, error) {
+	return s.nodeHeld(ctx, agentID)
 }
 
 // SendDue is an alert pass without the checks.
@@ -112,7 +123,7 @@ func (s *Server) LiveConsoles() int {
 	return len(s.consoles.live)
 }
 
-func (s *Server) PruneConsoles(now time.Time) { s.pruneConsoles(context.Background(), now) }
+func (s *Server) PruneConsoles(now time.Time) { s.pruneConsoles(serverCtx, now) }
 
 var NewRecorder = newRecorder
 
@@ -148,7 +159,7 @@ func SetUpgradeStatusDir(d string) func() {
 
 // ResetLimits forgets failed codes, so a test can go on after wrong ones.
 func (s *Server) ResetLimits() {
-	for _, l := range []*rateLimiter{s.mfaUserMin, s.mfaUserHour, s.mfaIP, s.codeMin, s.codeHour, s.loginUser} {
+	for _, l := range []*rateLimiter{s.mfaUserMin, s.mfaUserHour, s.mfaIP, s.codeMin, s.codeHour, s.loginUser, s.loginLimit} {
 		l.mu.Lock()
 		clear(l.hits)
 		l.mu.Unlock()
@@ -190,7 +201,7 @@ const CheckinsPerMin, ReportsPerMin = checkinsPerMin, reportsPerMin
 
 // AuditStranger records a refused request of someone who isn't logged in.
 func (s *Server) AuditStranger(action string) {
-	s.auditStranger(context.Background(), "agent", action, "", "192.0.2.1")
+	s.auditStranger(serverCtx, "agent", action, "", "192.0.2.1")
 }
 
 // Login does the password step from an address; "ok" or the page.
@@ -199,7 +210,7 @@ func (s *Server) Login(addr, user, password string) string {
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.RemoteAddr = addr
 	w := httptest.NewRecorder()
-	s.handleLogin(w, r)
+	s.handleLogin(w, r.WithContext(serverCtx))
 	if w.Code == http.StatusSeeOther {
 		return "ok"
 	}
@@ -216,13 +227,13 @@ func SetImageLimit(s *Server, n int) (restore func()) {
 // HangUp posts with a session, cancels the request while it is handled and
 // returns what the handler sees.
 func HangUp(s *Server, c *http.Cookie, csrf string) error {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(serverCtx)
 	defer cancel()
 	r := httptest.NewRequest(http.MethodPost, "/x", strings.NewReader(url.Values{"csrf": {csrf}}.Encode())).WithContext(ctx)
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.AddCookie(c)
 	err := http.ErrAbortHandler
-	s.requireSession(func(_ http.ResponseWriter, r *http.Request) { cancel(); err = r.Context().Err() }).ServeHTTP(httptest.NewRecorder(), r)
+	s.require(rightOwn, func(_ http.ResponseWriter, r *http.Request) { cancel(); err = r.Context().Err() }).ServeHTTP(httptest.NewRecorder(), r)
 	return err
 }
 
@@ -231,3 +242,41 @@ func (s *Server) TakeSoon() []string { return s.devSoon.take() }
 
 // SetBackups sets up MiniRMM's own backups ("": they aren't).
 func (s *Server) SetBackups(recipient string) { s.cfg.BackupRecipient = recipient }
+
+// serverCtx is for what the server does for itself.
+var serverCtx = store.AsServer(context.Background())
+
+// A call that doesn't say for whom it reads is a mistake: not one test may
+// pass over it.
+func init() { store.OnNobody = func() { panic("a database call that doesn't say for whom it is") } }
+
+// LimitAdmins limits every admin to one tenant's things, but for the pages
+// of the server itself: as somebody of that tenant would see them.
+func (s *Server) LimitAdmins(tenant int64) { s.asTenant = tenant }
+
+// Route is a page or button and the right it needs.
+type Route struct{ Pattern, Right string }
+
+func (s *Server) Routes() (out []Route) {
+	for _, x := range s.adminRoutes() {
+		out = append(out, Route{x.pattern, string(x.right)})
+	}
+	return out
+}
+
+func (s *Server) SortNodes(ctx context.Context) error { return s.sortNodes(ctx) }
+
+// RightOf is the route that serves an address, and the right it takes; ""
+// if there is none.
+func (s *Server) RightOf(method, path string) (pattern, want string) {
+	mux, rights := http.NewServeMux(), map[string]right{}
+	for _, x := range s.adminRoutes() {
+		mux.Handle(x.pattern, x.handler)
+		rights[x.pattern] = x.right
+	}
+	_, pattern = mux.Handler(httptest.NewRequest(method, path, nil))
+	return pattern, string(rights[pattern])
+}
+
+// Gives is gives, for a right by its name.
+func Gives(x store.Role, want string) bool { return gives(x, right(want)) }

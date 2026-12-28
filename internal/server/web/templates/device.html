@@ -6,9 +6,9 @@
     <span class="sub">{{.Status}}{{if and (not .St.Since.IsZero) (not .Problems)}} for {{duration .Since}}{{end}} · {{.Kind}} · <span class="mono">{{.D.Address}}</span> · checked {{ago .St.CheckedAt}}</span>
   </div>
   <div class="pageactions">
-  {{template "maintenancemenu" dict "CSRF" .CSRF "Field" "device" "ID" .D.ID}}
-  {{if .D.Enabled}}<form method="post" action="/devices/{{.D.ID}}/check"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="small">Check now</button></form>{{end}}
-  <a class="button small ghost" href="/devices/{{.D.ID}}/edit">Edit</a>
+  {{if .Can "manage"}}{{template "maintenancemenu" dict "CSRF" .CSRF "Field" "device" "ID" .D.ID}}{{end}}
+  {{if and .D.Enabled (.Can "patch")}}<form method="post" action="/devices/{{.D.ID}}/check"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="small">Check now</button></form>{{end}}
+  {{if .Can "manage"}}<a class="button small ghost" href="/devices/{{.D.ID}}/edit">Edit</a>{{end}}
   </div>
 </div>
 {{range .Notices}}<p class="notice">{{.Text}} <a href="{{.Link}}">{{.Label}}</a></p>{{end}}
@@ -108,16 +108,16 @@
 {{if .Ports}}
 <section class="card">
   <h2>Ports</h2>
-  <p class="muted">Tick the ports that should always be up. You get an alert when one goes down, and their traffic is kept for graphs.</p>
-  <form method="post" action="/devices/{{.D.ID}}/ports" class="inline">
-  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  {{$edit := .Can "manage"}}<p class="muted">{{if $edit}}Tick the ports that should always be up. You get an alert when one goes down, and their traffic is kept for graphs.{{else}}The ticked ports are watched.{{end}}</p>
+  {{if $edit}}<form method="post" action="/devices/{{.D.ID}}/ports" class="inline">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">{{end}}
   <div class="scroll">
   <table class="small">
   <thead><tr><th>Watch</th><th>Port</th><th>Description</th><th>State</th><th class="num">Speed</th><th class="num">In</th><th class="num">Out</th><th class="num">Errors per minute</th></tr></thead>
   <tbody>
   {{range .Ports}}
   <tr>
-    <td><input type="checkbox" name="port" value="{{.Name}}" aria-label="watch {{.Name}}" {{if .Watched}}checked{{end}}></td>
+    <td><input type="checkbox" name="port" value="{{.Name}}" aria-label="watch {{.Name}}" {{if .Watched}}checked{{end}}{{if not $edit}} disabled{{end}}></td>
     <td>{{.Name}}</td>
     <td>{{.Alias}}</td>
     <td>{{if .Missing}}<span class="warn">gone</span>{{else if .Up}}up{{else if not .Admin}}<span class="muted">turned off</span>{{else if .Watched}}<span class="warn">down</span>{{else}}<span class="muted">down</span>{{end}}</td>
@@ -128,13 +128,13 @@
   </tbody>
   </table>
   </div>
-  <p><button type="submit">Save watched ports</button></p>
-  </form>
+  {{if $edit}}<p><button type="submit">Save watched ports</button></p>
+  </form>{{end}}
 </section>
 {{end}}
-<section class="danger">
+{{if .Can "manage"}}<section class="danger">
   <h2>Delete</h2>
   <p>Deleting removes this device, its history and graphs. Open alerts for it end.</p>
   <form method="post" action="/devices/{{.D.ID}}/delete" data-confirm="Delete {{.D.Name}} and its history?"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="danger">Delete device</button></form>
-</section>
+</section>{{end}}
 {{end}}

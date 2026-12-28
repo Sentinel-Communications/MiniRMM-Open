@@ -42,7 +42,7 @@ func (f *fakePatcher) RebootRequired(context.Context) (patcher.Reboot, error) {
 
 func TestScanFlow(t *testing.T) {
 	ts := startServer(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	hash, _ := auth.HashPassword("correct horse battery")
 	_ = ts.st.CreateUser(ctx, "admin", hash)
 	b := newBrowser(t, ts)
@@ -196,7 +196,7 @@ func TestScanDue(t *testing.T) {
 	if !sc.Due(time.Now(), time.Hour, noJitter) {
 		t.Fatal("first scan not due")
 	}
-	rep, _ := sc.Run(context.Background(), "")
+	rep, _ := sc.Run(serverCtx, "")
 	if sc.Due(time.Now(), time.Hour, noJitter) {
 		t.Fatal("due right after a scan")
 	}
@@ -222,7 +222,7 @@ func TestScanDue(t *testing.T) {
 	}
 	// No package manager: the report says so.
 	sc3 := scan.New(t.TempDir(), func(context.Context) (patcher.Patcher, error) { return nil, patcher.ErrNoManager })
-	r, _ := sc3.Run(context.Background(), "")
+	r, _ := sc3.Run(serverCtx, "")
 	if r.Manager != "none" || !strings.Contains(r.Error, "no supported package manager") {
 		t.Fatalf("%+v", r)
 	}

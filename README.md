@@ -7,7 +7,7 @@ MiniRMM is a self-hosted tool for monitoring and patching the machines in a smal
 
 - **Small:** two static Go binaries (a server and an agent), SQLite and systemd. No Docker, no database server, no cloud account.
 - **Careful with changes:** patches can need your approval, run in batches that stop on failure, and take a Proxmox snapshot first.
-- **Secure by default:** mutual TLS between agents and server, signed agent updates, TOTP for every admin, secrets encrypted at rest.
+- **Secure by default:** mutual TLS between agents and server, signed agent updates, TOTP for every user, secrets encrypted at rest.
 
 > [!WARNING]
 > MiniRMM is **alpha** software. It manages a real Proxmox cluster every day, but it has one main user so far. Expect rough edges and breaking changes between versions, take backups, and try it on machines you can afford to restore.
@@ -43,9 +43,10 @@ MiniRMM is a self-hosted tool for monitoring and patching the machines in a smal
 
 **Proxmox**
 - Snapshots before patching, through an API token or the node agents, with retention by count and age.
+- Any number of clusters and standalone machines, each with its own settings and page.
 - Hosts are matched to guests by SMBIOS UUID or MAC address.
 - A Cluster page: quorum, kernels, repositories, ZFS and Ceph health, migration blockers.
-- Rolling node updates, one node at a time: HA maintenance, evacuation, Ceph `noout`, upgrade, reboot, health wait, restore. Or patch nodes in place and restart them yourself.
+- Rolling node updates, one node at a time, and one cluster after the other: HA maintenance, evacuation, Ceph `noout`, upgrade, reboot, health wait, restore. Or patch nodes in place and restart them yourself.
 
 **Monitoring**
 - Host health: limits and alerts for every disk, memory, load, failed services and disk health (SMART), with 30-day graphs.
@@ -69,7 +70,8 @@ MiniRMM is a self-hosted tool for monitoring and patching the machines in a smal
 - Patch run summaries and a weekly email report.
 
 **Security**
-- TOTP for every admin, with recovery codes. One-time setup links, CSRF protection, a strict content security policy and an audit log with CSV export.
+- Roles: server admin, manager, technician and viewer. Remote consoles and scripts are given to each person separately.
+- TOTP for every user, with recovery codes. One-time setup links, CSRF protection, a strict content security policy and an audit log with CSV export.
 - Secrets encrypted at rest. Encrypted backups (age format) on a nightly timer.
 - Regular security audits of the whole code, each with its report: [docs/security-audit.md](docs/security-audit.md).
 
@@ -138,7 +140,7 @@ minirmm-server release import DIR | list
 minirmm-server backup | backup keygen | backup decrypt -identity KEYFILE [-o OUT] FILE
 ```
 
-Run them as the `minirmm` user (`sudo -u minirmm ...`); `-config` goes after any arguments. `admin reset NAME` is for an admin who has lost both their authenticator and recovery codes: it sets a new password, removes TOTP and the recovery codes, and ends their sessions.
+Run them as the `minirmm` user (`sudo -u minirmm ...`); `-config` goes after any arguments. `admin add-user` makes a server admin; other roles are given on the Users page. `admin reset NAME` is for somebody who has lost both their authenticator and recovery codes: it sets a new password, removes TOTP and the recovery codes, and ends their sessions.
 
 ## Agent commands
 

@@ -46,7 +46,7 @@ func TestPatchLeftRunning(t *testing.T) {
 	t.Cleanup(func() { patcher.LockWait, agent.InstallerPoll = oldWait, oldPoll })
 	patcher.LockWait, agent.InstallerPoll = 50*time.Millisecond, 10*time.Millisecond
 	e := setupM4(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	var busy atomic.Value
 	busy.Store("")
 	asked, ends := 0, 0 // ends: it is over at this question
@@ -186,7 +186,7 @@ func burst(t *testing.T, b *browser, path string, n int, form func(i int) url.Va
 // the limit together: not at the login, not inside a session.
 func TestCodesAtOnce(t *testing.T) {
 	ts := startServer(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	hash, _ := auth.HashPassword("correct horse battery")
 	_ = ts.st.CreateUser(ctx, "admin", hash)
 	b := newBrowser(t, ts)
@@ -214,7 +214,7 @@ func TestCodesAtOnce(t *testing.T) {
 // send is bounded; the others don't notice.
 func TestAgentLimits(t *testing.T) {
 	ts := startServer(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	hash, _ := auth.HashPassword("correct horse battery")
 	_ = ts.st.CreateUser(ctx, "admin", hash)
 	tok, _, _ := ts.st.CreateEnrollToken(ctx, "t", 0, 5, time.Hour, "test")
@@ -299,7 +299,7 @@ func TestStrangersInAudit(t *testing.T) {
 	for range 100 {
 		ts.srv.AuditStranger("agent.enroll-refused")
 	}
-	l, err := ts.st.ListAudit(context.Background(), "", 1000)
+	l, err := ts.st.ListAudit(serverCtx, "", 1000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +321,7 @@ func TestStrangersInAudit(t *testing.T) {
 // limited, without locking out an address the user logged in from.
 func TestLoginGuessing(t *testing.T) {
 	ts := startServer(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	hash, _ := auth.HashPassword("correct horse battery")
 	_ = ts.st.CreateUser(ctx, "admin", hash)
 	try := func(ip, pw string) string {
@@ -362,7 +362,7 @@ func TestLoginGuessing(t *testing.T) {
 // agent from checking in, and the job still gets its end.
 func TestRefusedResult(t *testing.T) {
 	ts := startServer(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	tok, _, _ := ts.st.CreateEnrollToken(ctx, "x", 0, 1, time.Hour, "test")
 	c := newAgent(t, ts, ts.ca.RootFingerprint())
 	if _, err := c.Enroll(ctx, tok, testFacts("test")); err != nil {
@@ -481,7 +481,7 @@ func TestRefusedResult(t *testing.T) {
 func TestDeadChannel(t *testing.T) {
 	defer httpd.SetSendTiming(400*time.Millisecond, 30*time.Second)()
 	e := setupM6(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	hang := make(chan struct{})
 	tries := atomic.Int32{}
 	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -542,7 +542,8 @@ func TestDeadChannel(t *testing.T) {
 func TestSlowChannel(t *testing.T) {
 	defer httpd.SetSendTiming(5*time.Second, 300*time.Millisecond)()
 	e := setupM6(t)
-	ctx := context.Background()
+	e.noReport(t)
+	ctx := serverCtx
 	n := atomic.Int32{}
 	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n.Add(1)
@@ -579,7 +580,8 @@ func TestSlowChannel(t *testing.T) {
 // message, programs all of them.
 func TestAlertStorm(t *testing.T) {
 	e := setupM6(t)
-	ctx := context.Background()
+	e.noReport(t)
+	ctx := serverCtx
 	hook := newHookSink(t)
 	e.saveChannel(t, "/settings/alerts/channels", url.Values{"kind": {"webhook"}, "name": {"n8n"}, "enabled": {"on"}, "webhook_format": {"json"}, "webhook_url": {hook.URL}})
 	if r, _ := e.b.postCode("/settings/alerts/rules", url.Values{"enabled": {"on"}, "all_types": {"on"}, "channel": {channelID(t, e, "n8n")}}); flashOf(r) != "Rule saved." {
@@ -615,7 +617,8 @@ func TestAlertStorm(t *testing.T) {
 // reaches one host after the other, become one message an hour.
 func TestAlertPace(t *testing.T) {
 	e := setupM6(t)
-	ctx := context.Background()
+	e.noReport(t)
+	ctx := serverCtx
 	hook := newHookSink(t)
 	e.saveChannel(t, "/settings/alerts/channels", url.Values{"kind": {"webhook"}, "name": {"n8n"}, "enabled": {"on"}, "webhook_format": {"json"}, "webhook_url": {hook.URL}})
 	if r, _ := e.b.postCode("/settings/alerts/rules", url.Values{"enabled": {"on"}, "all_types": {"on"}, "channel": {channelID(t, e, "n8n")}}); flashOf(r) != "Rule saved." {
@@ -724,7 +727,7 @@ func TestAlertPace(t *testing.T) {
 func TestDeviceLanes(t *testing.T) {
 	defer httpd.SetDeviceTick(100 * time.Millisecond)()
 	ts := startServer(t)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(serverCtx)
 	defer cancel()
 	var mu sync.Mutex
 	n := map[string]int{}
@@ -742,7 +745,7 @@ func TestDeviceLanes(t *testing.T) {
 		return monitor.PingResult{Received: 3, RTT: time.Millisecond}, nil
 	}, nil)
 	add := func(name, addr string) {
-		if _, err := ts.st.DB().Exec(`INSERT INTO devices(id,name,address,kind,config,created_at) VALUES(?,?,?,'other','{"interval_sec":1,"down_after":3,"ping":true}',1)`, name, name, addr); err != nil {
+		if _, err := ts.st.DB().Exec(`INSERT INTO devices(tenant_id,id,name,address,kind,config,created_at) VALUES(1,?,?,?,'other','{"interval_sec":1,"down_after":3,"ping":true}',1)`, name, name, addr); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -768,7 +771,7 @@ func TestDeviceLanes(t *testing.T) {
 			t.Errorf("dead device %d: %d checks", i, c)
 		}
 	}
-	if d, err := ts.st.DueDevices(context.Background(), true, time.Now().Add(time.Hour), 0); err != nil || len(d) != down {
+	if d, err := ts.st.DueDevices(serverCtx, true, time.Now().Add(time.Hour), 0); err != nil || len(d) != down {
 		t.Errorf("%d devices known as not answering, %v", len(d), err)
 	}
 }
@@ -862,7 +865,7 @@ func TestStopWhileProxmoxHangs(t *testing.T) {
 // TestDoubleClick (F4): clicks at the same moment queue one job.
 func TestDoubleClick(t *testing.T) {
 	e := setupM4(t)
-	if err := e.ag.RunOnce(context.Background()); err != nil {
+	if err := e.ag.RunOnce(serverCtx); err != nil {
 		t.Fatal(err)
 	}
 	e.b.get("/hosts/" + e.id)
@@ -887,7 +890,7 @@ func TestDoubleClick(t *testing.T) {
 // changes while it runs, and says nothing about another repository.
 func TestSettingsDuringGitHubCheck(t *testing.T) {
 	ts, b := m9Setup(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	asked, answer := make(chan bool, 10), make(chan bool)
 	src := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked <- true
@@ -943,13 +946,7 @@ func TestSyncFromNodeAgents(t *testing.T) {
 	}
 	cl.AddGuest(&pvesim.Guest{VMID: 120, Type: "qemu", Name: "app", Node: "pve2", MaxMem: 1 << 30,
 		Config: map[string]any{"net0": "virtio=" + strings.ToUpper(guest.MACs[0]) + ",bridge=vmbr0"}})
-	if r, _ := e.b.post("/proxmox/sync", url.Values{}); !strings.Contains(flashOf(r), "not set up") {
-		t.Errorf("not set up: %q", flashOf(r))
-	}
-	if r, _ := e.b.post("/settings/proxmox", url.Values{"method": {"agent"}, "retention_days": {"7"}}); !strings.HasPrefix(flashOf(r), "Saved.") {
-		t.Fatal(flashOf(r))
-	}
-	e.b.post("/cluster/refresh", url.Values{})
+	e.b.post(e.clusterOf(t, e.nodes[0].id)+"/refresh", url.Values{})
 	e.round(t)
 	r, _ := e.b.post("/proxmox/sync", url.Values{})
 	if f := flashOf(r); !strings.HasPrefix(f, "Synced from the node agents' last reports: ") || !strings.HasSuffix(f, " 1 hosts mapped.") {
@@ -965,7 +962,7 @@ func TestSyncFromNodeAgents(t *testing.T) {
 // GitHub's older ones aren't fetched again.
 func TestCleanUpReleases(t *testing.T) {
 	ts, b := m9Setup(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	versions := func() string {
 		t.Helper()
 		all, err := ts.st.ListReleases(ctx)
@@ -1072,7 +1069,7 @@ func TestCleanUpReleases(t *testing.T) {
 // for the first time, and a restart doesn't bring the next clean-up forward.
 func TestNextCleanUp(t *testing.T) {
 	ts, _ := m9Setup(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	start := time.Now()
 	next := func(after, want time.Duration) {
 		t.Helper()
@@ -1091,7 +1088,7 @@ func TestNextCleanUp(t *testing.T) {
 // two images, not for all of its images.
 func TestSilentRegistry(t *testing.T) {
 	ts, b := m9Setup(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	var asked atomic.Int32
 	ts.srv.SetRegistry(&registry.Client{HTTP: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 		asked.Add(1)

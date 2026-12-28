@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -20,7 +19,7 @@ import (
 // a full disk would run out of memory too.
 func TestHistoryCantBeWritten(t *testing.T) {
 	st := openTest(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	if err := st.SaveDevice(ctx, &Device{ID: "d1", Name: "d1", Address: "192.0.2.1", Kind: "other", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +40,7 @@ func TestHistoryCantBeWritten(t *testing.T) {
 // old rows go away.
 func TestHistory(t *testing.T) {
 	st := openTest(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	for _, id := range []string{"d1", "d2", "d3"} {
 		if err := st.SaveDevice(ctx, &Device{ID: id, Name: id, Address: "192.0.2.1", Kind: "other", Enabled: true}); err != nil {
 			t.Fatal(err)
@@ -181,7 +180,7 @@ func TestMigration21(t *testing.T) {
 	}
 	exec(`INSERT INTO vulns VALUES ('CVE-2026-1', 'high', '7', 's', 1, '', ''), ('CVE-2026-2', 'low', '1', 's', 0, '', '')`)
 	exec(`INSERT INTO host_vulns VALUES ('a', 'CVE-2026-1', 'curl', '1', '2', 'fix', 1), ('a', 'CVE-2026-1', 'openssl', '1', '', 'none', 1), ('b', 'CVE-2026-1', 'curl', '1', '2', 'restart', 1), ('b', 'CVE-2026-2', 'curl', '1', '', 'none', 1)`)
-	st, ctx := reopen(), context.Background()
+	st, ctx := reopen(), serverCtx
 	for step, want := range map[time.Duration]int{15 * time.Minute: 97, 2 * time.Hour: 360, 8 * time.Hour: 90} {
 		span := 30 * 24 * time.Hour
 		if step == 15*time.Minute {
@@ -245,7 +244,7 @@ func TestMigration22(t *testing.T) {
 	exec(`INSERT INTO agent_health (agent_id, cpus, updated_at) VALUES ('a', 4, 100)`)
 	exec(`INSERT INTO audit (at, actor, action, detail) VALUES (50, 'cli', 'backup', 'one'), (60, 'admin', 'login', ''), (70, 'cli', 'backup.failed', 'disk full')`)
 
-	st, ctx := reopen(), context.Background()
+	st, ctx := reopen(), serverCtx
 	p, err := st.GetPolicy(ctx, 7)
 	if err != nil || p.Days != 4 || len(p.Extras) != 0 || !slices.Equal(p.ProgramSkip, LeftAlone) {
 		t.Errorf("policy: %+v, %v", p, err)

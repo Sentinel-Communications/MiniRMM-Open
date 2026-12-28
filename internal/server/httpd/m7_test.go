@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,6 +19,7 @@ type m7env struct {
 	*m4env
 	h   *m5host
 	pve *pvetest.PVE
+	at  string // the cluster's page
 	ctx context.Context
 }
 
@@ -25,14 +27,18 @@ func setupM7(t *testing.T) *m7env {
 	t.Helper()
 	e, h := setupM5(t)
 	f := pvetest.New(t)
-	env := &m7env{m4env: e, h: h, pve: f, ctx: context.Background()}
-	// Pinned by fingerprint, as with Proxmox's self-signed certificate.
-	r, body := e.b.post("/settings/proxmox", url.Values{"url": {f.URL}, "token_id": {f.TokenID}, "secret": {f.Secret},
-		"fingerprint": {pve.Fingerprint(f.Cert)}, "retention_days": {"7"}})
-	if !strings.HasPrefix(flashOf(r), "Saved.") {
-		t.Fatalf("save proxmox settings: %d %s", r.StatusCode, between(body, `class="flash error">`, "<"))
+	r, body := e.b.post("/settings/proxmox", tokenForm(f))
+	if !strings.HasPrefix(flashOf(r), "Added.") {
+		t.Fatalf("add the cluster: %d %s", r.StatusCode, between(body, `class="flash error">`, "<"))
 	}
-	return env
+	return &m7env{m4env: e, h: h, pve: f, at: strings.TrimSuffix(r.Request.URL.Path, "/settings"), ctx: serverCtx}
+}
+
+// tokenForm connects a fake Proxmox by its API token, pinned by fingerprint,
+// as with Proxmox's self-signed certificate.
+func tokenForm(f *pvetest.PVE) url.Values {
+	return url.Values{"method": {"token"}, "url": {f.URL}, "token_id": {f.TokenID}, "secret": {f.Secret}, "fingerprint": {pve.Fingerprint(f.Cert)},
+		"updates": {"1"}, "retention_days": {"7"}, "relup_retention_days": {"7"}}
 }
 
 // guestFor adds a fake guest that matches an agent's facts.
@@ -80,35 +86,40 @@ func TestPVESettingsAndMapping(t *testing.T) {
 	ctx := e.ctx
 
 	// The secret is sealed; bad input is refused.
-	raw, _ := e.ts.st.GetSetting(ctx, "proxmox")
-	if strings.Contains(raw, e.pve.Secret) {
-		t.Fatal("token secret stored in clear")
+	cs, err := e.ts.st.ListClusters(ctx)
+	if err != nil || len(cs) != 1 || !cs[0].Token() || len(cs[0].Secret) < 40 || strings.Contains(cs[0].Secret, e.pve.Secret) {
+		t.Fatalf("stored: %+v, %v", cs, err)
 	}
-	for k, v := range map[string]string{"url": "http://pve1:8006", "token_id": "root@pam", "fingerprint": "abc", "retention_days": "0"} {
-		form := url.Values{"url": {e.pve.URL}, "token_id": {e.pve.TokenID}, "retention_days": {"7"}}
-		form.Set(k, v)
-		if r, _ := e.b.post("/settings/proxmox", form); r.StatusCode != http.StatusBadRequest {
-			t.Errorf("%s=%q accepted", k, v)
+	for _, path := range []string{"/settings/proxmox", e.at + "/settings"} {
+		for k, v := range map[string]string{"url": "http://pve1:8006", "token_id": "root@pam", "fingerprint": "abc", "retention_days": "0", "relup_retention_days": "", "label": strings.Repeat("x", 65)} {
+			form := tokenForm(e.pve)
+			form.Set(k, v)
+			if r, body := e.b.post(path, form); r.StatusCode != http.StatusBadRequest || strings.Contains(body, e.pve.Secret) {
+				t.Errorf("%s: %s=%q accepted, or the secret is on the page", path, k, v)
+			}
 		}
 	}
-	r, _ := e.b.post("/settings/proxmox/test", url.Values{})
+	if again, _ := e.ts.st.ListClusters(ctx); len(again) != 1 || !reflect.DeepEqual(again[0], cs[0]) {
+		t.Errorf("changed by bad input: %+v", again)
+	}
+	r, _ := e.b.post(e.at+"/test", url.Values{})
 	if f := flashOf(r); !strings.Contains(f, "Connected: Proxmox VE 9.1.2, 0 guests") || !strings.Contains(f, "Token rights OK") {
 		t.Fatalf("test connection: %q", f)
 	}
 	// A wrong fingerprint: the error offers the real one to compare.
-	e.b.post("/settings/proxmox", url.Values{"url": {e.pve.URL}, "token_id": {e.pve.TokenID}, "secret": {e.pve.Secret}, "fingerprint": {strings.Repeat("ab", 32)}, "retention_days": {"7"}})
-	_, body := e.b.post("/settings/proxmox/test", url.Values{})
-	if !strings.Contains(body, "Connection failed") || !strings.Contains(body, pve.Fingerprint(e.pve.Cert)) {
+	form := tokenForm(e.pve)
+	form.Set("fingerprint", strings.Repeat("ab", 32))
+	r, body := e.b.post(e.at+"/settings", form)
+	if r.StatusCode != http.StatusBadRequest || !strings.Contains(body, "Connection failed") || !strings.Contains(body, pve.Fingerprint(e.pve.Cert)) {
 		t.Fatal("fingerprint mismatch not explained")
 	}
-	e.b.post("/settings/proxmox", url.Values{"url": {e.pve.URL}, "token_id": {e.pve.TokenID}, "secret": {e.pve.Secret}, "fingerprint": {pve.Fingerprint(e.pve.Cert)}, "retention_days": {"7"}})
 
 	// A token without VM.Audit (privilege separation with the role only on
 	// its user): Proxmox lists no guests and says nothing; Test connection
 	// names what is missing and the sync result warns.
 	e.pve.Add(&pvetest.Guest{VMID: 150, Node: "pve1", Type: "qemu", Name: "hidden"})
 	e.pve.Do(func() { e.pve.Privs = []string{"Datastore.Audit"} })
-	r, _ = e.b.post("/settings/proxmox/test", url.Values{})
+	r, _ = e.b.post(e.at+"/test", url.Values{})
 	if f := flashOf(r); !strings.Contains(f, "0 guests") || !strings.Contains(f, "missing VM.Audit and VM.Snapshot on /vms") ||
 		!strings.Contains(f, "privilege separation") || !strings.Contains(f, "Without VM.Backup") {
 		t.Fatalf("missing rights not named: %q", f)
@@ -117,7 +128,7 @@ func TestPVESettingsAndMapping(t *testing.T) {
 		t.Fatalf("sync without rights: %q", f)
 	}
 	_, body = e.b.get("/proxmox")
-	if !strings.Contains(body, "No guests: Proxmox shows a token only what it may see") {
+	if !strings.Contains(body, ": Proxmox shows a token only what it may see") {
 		t.Fatal("proxmox page does not warn about 0 guests")
 	}
 	e.pve.Do(func() { e.pve.Privs = nil; delete(e.pve.Guests, 150) })
@@ -179,7 +190,7 @@ func TestPVESettingsAndMapping(t *testing.T) {
 		t.Fatalf("none: %+v", a)
 	}
 	_, body = e.b.get("/audit")
-	for _, want := range []string{"settings.proxmox", "proxmox.test", "proxmox.sync", "host.pve-map"} {
+	for _, want := range []string{"cluster.add", "proxmox.test", "proxmox.sync", "host.pve-map"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("audit lacks %s", want)
 		}

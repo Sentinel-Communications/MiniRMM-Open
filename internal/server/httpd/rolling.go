@@ -9,6 +9,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -51,6 +52,10 @@ var (
 	rollPoll    = 20 * time.Second
 	rollWaitMax = 30 * time.Minute
 )
+
+// nodeAnswers is how long a run waits for a node whose agent is offline to
+// take its next job.
+const nodeAnswers = 15 * time.Minute
 
 func nextStep(step string) string {
 	for i, s := range stepOrder {
@@ -100,20 +105,43 @@ func (s *Server) SetServerMACs(m []string) {
 	s.macs = m
 }
 
-// startRolling creates a rolling run over every node agent of the cluster,
-// or over every standalone machine. refusal is a reason for the admin.
-func (s *Server) startRolling(ctx context.Context, g store.Group, p store.Policy, trigger, by string, start time.Time) (*store.Run, string, error) {
-	if r, err := s.st.ActiveRolling(ctx); err != nil {
-		return nil, "", err
-	} else if r != nil {
-		return r, "a rolling node update is already running", nil
-	}
-	v, err := s.clusterView(ctx)
+// startRolling starts a rolling update for every cluster and standalone
+// machine that the node policy includes, or only for one of them. They take
+// turns: the next begins when the one before is over. refusal is a reason
+// for the admin, with the run that is in the way, if there is one.
+func (s *Server) startRolling(ctx context.Context, g store.Group, p store.Policy, trigger, by string, start time.Time, only int64) (runs []*store.Run, refusal string, err error) {
+	vs, err := s.clusterViews(ctx)
 	if err != nil {
 		return nil, "", err
 	}
-	if len(v.Nodes) == 0 {
-		return nil, "no Proxmox node agent has reported cluster facts yet", nil
+	var todo []*clusterView
+	var busy *store.Run
+	refusal = "no Proxmox node agent has reported cluster facts yet"
+	for _, v := range vs {
+		if only != 0 && v.C.ID != only || len(v.Nodes) == 0 {
+			continue
+		}
+		if only == 0 && !v.C.Updates {
+			refusal = "node updates are off for every cluster (each has a setting for it)"
+			continue
+		}
+		r, err := s.st.ActiveRolling(ctx, v.C.ID, true)
+		if err != nil {
+			return nil, "", err
+		}
+		if r == nil {
+			todo = append(todo, v)
+			continue
+		}
+		busy = r
+		s.log.Warn("no new rolling node run: one is going", "cluster", v.C.Title(), "run", r.ID, "trigger", trigger)
+		_ = s.st.Audit(ctx, by, "run.skip", "", fmt.Sprintf("group=%q cluster=%q trigger=%s reason=run %s still running", g.Name, v.C.Title(), trigger, r.ID), "")
+	}
+	if len(todo) == 0 {
+		if busy != nil {
+			return []*store.Run{busy}, "a rolling node update is already running", nil
+		}
+		return nil, refusal, nil
 	}
 	agents, err := s.st.ListAgents(ctx)
 	if err != nil {
@@ -123,35 +151,109 @@ func (s *Server) startRolling(ctx context.Context, g store.Group, p store.Policy
 	for _, a := range agents {
 		place[a.ID] = a.PatchOrder
 	}
-	// By the patch order, then by name; the node that runs the MiniRMM
-	// server last.
-	nodes := slices.Clone(v.Nodes)
-	slices.SortStableFunc(nodes, func(a, b *store.NodeFacts) int {
-		return cmp.Or(boolInt(a.AgentID == v.serverAgent)-boolInt(b.AgentID == v.serverAgent), place[a.AgentID]-place[b.AgentID])
+	// By the patch order, then by name; where the MiniRMM server runs last.
+	first := func(v *clusterView) int {
+		return place[slices.MinFunc(v.Nodes, func(a, b *store.NodeFacts) int { return place[a.AgentID] - place[b.AgentID] }).AgentID]
+	}
+	slices.SortStableFunc(todo, func(a, b *clusterView) int {
+		return cmp.Or(boolInt(a.ServerNode != "")-boolInt(b.ServerNode != ""), first(a)-first(b))
 	})
-	var hosts []store.RunHost
-	var ids, order []string
-	for _, n := range nodes {
-		hosts = append(hosts, store.RunHost{AgentID: n.AgentID, Hostname: n.Node, State: store.HostPending, Order: place[n.AgentID]})
-		ids = append(ids, n.AgentID)
-		order = append(order, n.Node)
+	for _, v := range todo {
+		nodes := slices.Clone(v.Nodes)
+		slices.SortStableFunc(nodes, func(a, b *store.NodeFacts) int {
+			return cmp.Or(boolInt(a.AgentID == v.serverAgent)-boolInt(b.AgentID == v.serverAgent), place[a.AgentID]-place[b.AgentID])
+		})
+		ro := &store.Rolling{Cluster: v.C.ID, Step: stepPrecheck, Begun: len(runs) == 0}
+		var hosts []store.RunHost
+		var order []string
+		for _, n := range nodes {
+			hosts = append(hosts, store.RunHost{AgentID: n.AgentID, Hostname: n.Node, State: store.HostPending, Order: place[n.AgentID]})
+			ro.Nodes = append(ro.Nodes, n.AgentID)
+			order = append(order, n.Node)
+		}
+		r := &store.Run{Kind: store.RunKindRolling, GroupID: g.ID, GroupName: g.Name, Policy: p, Trigger: trigger, CreatedBy: by,
+			StartedAt: start, WindowEnd: start.Add(time.Duration(p.WindowMinutes) * time.Minute)}
+		if len(vs) > 1 {
+			r.About = v.C.Title()
+		}
+		if err := s.st.CreateRun(ctx, r, hosts); err != nil {
+			return runs, "", err
+		}
+		ro.RunID = r.ID
+		if len(todo) > 1 {
+			ro.Batch = append(slices.Clone(runs), r)[0].ID
+		}
+		if err := s.st.CreateRolling(ctx, ro); err != nil {
+			return runs, "", err
+		}
+		note := ""
+		if v.ServerNode != "" {
+			note = fmt.Sprintf("; %s runs the MiniRMM server (guest %d) and goes last", v.ServerNode, v.Cluster.ServerVMID)
+		}
+		if len(runs) > 0 {
+			note += "; it waits for the update of " + runs[len(runs)-1].About
+		}
+		_ = s.st.AddRunEvent(ctx, r.ID, "", fmt.Sprintf("rolling update of %s started by %s%s", strings.Join(order, ", "), by, note))
+		_ = s.st.Audit(ctx, by, "run.start", "", fmt.Sprintf("run=%s kind=rolling cluster=%q trigger=%s nodes=%s", r.ID, v.C.Title(), trigger, strings.Join(order, ",")), "")
+		s.log.Info("rolling node run started", "run", r.ID, "cluster", v.C.Title(), "nodes", order)
+		runs = append(runs, r)
 	}
-	r := &store.Run{Kind: store.RunKindRolling, GroupID: g.ID, GroupName: g.Name, Policy: p, Trigger: trigger, CreatedBy: by,
-		StartedAt: start, WindowEnd: start.Add(time.Duration(p.WindowMinutes) * time.Minute)}
-	if err := s.st.CreateRun(ctx, r, hosts); err != nil {
-		return nil, "", err
+	return runs, "", nil
+}
+
+// rollingTurn reports whether a run that waits for others may begin now.
+func (s *Server) rollingTurn(ctx context.Context, r *store.Run, ro *store.Rolling, now time.Time) (bool, error) {
+	if r.StoppedBy != "" {
+		return false, s.st.FinishRun(ctx, r.ID, store.RunStopped, stoppedBy+r.StoppedBy)
 	}
-	if err := s.st.CreateRolling(ctx, &store.Rolling{RunID: r.ID, Nodes: ids, Step: stepPrecheck}); err != nil {
-		return nil, "", err
+	batch, err := s.st.NodeRunBatch(ctx, ro.Batch)
+	if err != nil {
+		return false, err
 	}
-	note := ""
-	if v.ServerNode != "" {
-		note = fmt.Sprintf("; %s runs the MiniRMM server (guest %d) and goes last", v.ServerNode, v.Cluster.ServerVMID)
+	if len(batch) > 0 && batch[0].ID != r.ID {
+		if now.After(r.WindowEnd) {
+			return false, s.windowEnded(ctx, r, ro)
+		}
+		return false, nil
 	}
-	_ = s.st.AddRunEvent(ctx, r.ID, "", fmt.Sprintf("rolling update of %s started by %s%s", strings.Join(order, ", "), by, note))
-	_ = s.st.Audit(ctx, by, "run.start", "", fmt.Sprintf("run=%s kind=rolling trigger=%s nodes=%s", r.ID, trigger, strings.Join(order, ",")), "")
-	s.log.Info("rolling node run started", "run", r.ID, "nodes", order)
-	return r, "", nil
+	ro.Begun, ro.StepAt = true, now
+	_ = s.st.AddRunEvent(ctx, r.ID, "", "it is this one's turn")
+	return true, s.st.SaveRolling(ctx, ro)
+}
+
+// endWaiting ends the runs that wait for one that stopped, and returns their
+// clusters.
+func (s *Server) endWaiting(ctx context.Context, r *store.Run, ro *store.Rolling) []string {
+	if ro.Batch == "" || !ro.Begun {
+		return nil
+	}
+	batch, err := s.st.NodeRunBatch(ctx, ro.Batch)
+	if err != nil {
+		s.log.Error("ending the node runs that wait", "run", r.ID, "err", err)
+		return nil
+	}
+	var out []string
+	for _, w := range batch {
+		if wo, err := s.st.GetRolling(ctx, w.ID); err != nil || wo.Begun {
+			continue
+		}
+		why := "not started: the update of " + r.About + " before it stopped"
+		hosts, _ := s.st.RunHosts(ctx, w.ID)
+		for _, x := range hosts {
+			if x.State == store.HostPending {
+				x.State, x.Detail = store.HostSkipped, why
+				_ = s.st.UpdateRunHost(ctx, x)
+			}
+		}
+		_ = s.st.AddRunEvent(ctx, w.ID, "", why)
+		if err := s.st.FinishRun(ctx, w.ID, store.RunStopped, why); err != nil {
+			s.log.Error("ending a node run that waits", "run", w.ID, "err", err)
+			continue
+		}
+		s.log.Warn("rolling node run not started", "run", w.ID, "why", why)
+		out = append(out, w.About)
+	}
+	return out
 }
 
 // advanceRolling moves a rolling run forward by at most one step.
@@ -165,7 +267,12 @@ func (s *Server) advanceRolling(ctx context.Context, r *store.Run, now time.Time
 		return err
 	}
 	if ro.Idx >= len(ro.Nodes) {
-		return s.finishRolling(ctx, r, hosts, store.RunDone, "")
+		return s.finishRolling(ctx, r, store.RunDone, "")
+	}
+	if !ro.Begun {
+		if turn, err := s.rollingTurn(ctx, r, ro, now); err != nil || !turn {
+			return err
+		}
 	}
 	var h *store.RunHost
 	for _, x := range hosts {
@@ -191,7 +298,22 @@ func (s *Server) advanceRolling(ctx context.Context, r *store.Run, now time.Time
 			return s.stopRolling(ctx, r, ro, h, ro.Step, "the step's job is lost: "+err.Error())
 		}
 		if j.Open() {
-			return nil
+			since := j.CreatedAt
+			if s.started.After(since) {
+				since = s.started
+			}
+			if j.Status == store.JobRunning || now.Sub(since) < nodeAnswers || s.online(ctx, h.AgentID, now) {
+				return nil
+			}
+			// Left open, it would patch or reboot the node whenever that
+			// comes back.
+			if err := s.st.CancelJob(ctx, j.ID, "run:"+r.ID); errors.Is(err, store.ErrNotCancellable) {
+				return nil // it has just answered
+			} else if err != nil {
+				return err
+			}
+			ro.JobID = ""
+			return s.stopRolling(ctx, r, ro, h, ro.Step, fmt.Sprintf("the agent on %s is offline and hasn't taken its job for %d minutes", h.Hostname, nodeAnswers/time.Minute))
 		}
 		ro.JobID = ""
 		done, why, err := s.stepResult(ctx, r, ro, h, j, now)
@@ -282,7 +404,11 @@ func (s *Server) startStep(ctx context.Context, r *store.Run, ro *store.Rolling,
 	node := h.Hostname
 	switch ro.Step {
 	case stepPrecheck:
-		if busy, err := s.st.GuestRunBusy(ctx); err != nil {
+		cluster, err := s.st.NodeCluster(ctx, h.AgentID)
+		if err != nil {
+			return false, "", err
+		}
+		if busy, err := s.st.GuestRunBusy(ctx, cluster); err != nil {
 			return false, "", err
 		} else if busy != "" {
 			if h.Detail != stepWaitGuest {
@@ -386,12 +512,16 @@ func (s *Server) stepResult(ctx context.Context, r *store.Run, ro *store.Rolling
 		if f.Node != node {
 			return false, fmt.Sprintf("the agent reports node %q, expected %q", f.Node, node), nil
 		}
-		if err := s.st.SaveNodeFacts(ctx, h.AgentID, f); err != nil {
+		if err := s.saveNodeFacts(ctx, h.AgentID, f); err != nil {
 			return false, "", err
 		}
-		v, err := s.clusterViewOf(ctx, h.AgentID)
+		vs, err := s.clusterViews(ctx)
 		if err != nil {
 			return false, "", err
+		}
+		v := viewOfNode(vs, h.AgentID)
+		if v == nil || ro.Cluster != 0 && v.C.ID != ro.Cluster {
+			return false, node + " is not in the cluster any more that this run is for", nil
 		}
 		var base pveroll.Baseline
 		if ro.Baseline == "" {
@@ -511,6 +641,13 @@ func (s *Server) stopRolling(ctx context.Context, r *store.Run, ro *store.Rollin
 	}
 	ro.Waiting = false
 	_ = s.st.SaveRolling(ctx, ro)
+	// The same updates may break the clusters that come next, too. But if
+	// the first node didn't pass its precheck, nothing was updated.
+	if ro.Idx > 0 || step != stepPrecheck {
+		if l := s.endWaiting(ctx, r, ro); len(l) > 0 {
+			left += " Not started: the updates of " + strings.Join(l, ", ") + ", which would have come next."
+		}
+	}
 	summary := fmt.Sprintf("stopped at %s, step %s: %s%s", h.Hostname, stepNames[ro.Step], why, left)
 	if step == "" {
 		summary = why + "." + left
@@ -520,28 +657,33 @@ func (s *Server) stopRolling(ctx context.Context, r *store.Run, ro *store.Rollin
 		return err
 	}
 	s.log.Warn("rolling node run stopped", "run", r.ID, "node", h.Hostname, "step", ro.Step, "why", why)
+	where := h.Hostname
+	if r.About != "" && r.About != where {
+		where += " (" + r.About + ")"
+	}
 	s.raise(ctx, alertIn{Type: alertNodeRunStopped, Key: r.ID + ":" + h.Hostname + ":" + ro.Step, AgentID: h.AgentID, Path: "/runs/" + r.ID,
-		Title: "Rolling node update stopped at " + h.Hostname,
+		Title: "Rolling node update stopped at " + where,
 		Body:  fmt.Sprintf("Step: %s\n%s%s\nResume the run from its page once the cause is fixed.", stepNames[ro.Step], why, left)})
 	return nil
 }
 
+// windowEnded ends a run between two nodes.
 func (s *Server) windowEnded(ctx context.Context, r *store.Run, ro *store.Rolling) error {
 	hosts, _ := s.st.RunHosts(ctx, r.ID)
 	n := 0
 	for _, x := range hosts {
-		if x.State == store.HostPending {
+		if !store.HostFinal(x.State) {
 			x.State, x.Detail = store.HostSkipped, "the window ended before this node's turn"
 			_ = s.st.UpdateRunHost(ctx, x)
 			n++
 		}
 	}
 	_ = s.st.AddRunEvent(ctx, r.ID, "", fmt.Sprintf("the window ended; %d node%s not started", n, plural(n)))
-	return s.finishRolling(ctx, r, hosts, store.RunDone, "")
+	return s.finishRolling(ctx, r, store.RunDone, "")
 }
 
-func (s *Server) finishRolling(ctx context.Context, r *store.Run, hosts []*store.RunHost, state, extra string) error {
-	hosts, _ = s.st.RunHosts(ctx, r.ID)
+func (s *Server) finishRolling(ctx context.Context, r *store.Run, state, extra string) error {
+	hosts, _ := s.st.RunHosts(ctx, r.ID)
 	c := map[string]int{}
 	for _, h := range hosts {
 		c[h.State]++
@@ -552,19 +694,26 @@ func (s *Server) finishRolling(ctx context.Context, r *store.Run, hosts []*store
 	return s.st.FinishRun(ctx, r.ID, state, sum)
 }
 
-// resumeRolling restarts a stopped rolling run at the step it stopped in.
+// resumeRolling restarts a stopped rolling run at the step it stopped in, in
+// a new window from now on.
 func (s *Server) resumeRolling(ctx context.Context, r *store.Run, by string) (string, error) {
 	if r.Kind != store.RunKindRolling || r.State != store.RunStopped {
 		return "only a stopped rolling node run can be resumed", nil
 	}
-	if a, err := s.st.ActiveRolling(ctx); err != nil {
-		return "", err
-	} else if a != nil {
-		return "another rolling node run is going", nil
-	}
 	ro, err := s.st.GetRolling(ctx, r.ID)
 	if err != nil {
 		return "", err
+	}
+	for _, id := range ro.Nodes {
+		cluster, err := s.st.NodeCluster(ctx, id)
+		if err != nil {
+			return "", err
+		}
+		if a, err := s.st.ActiveRolling(ctx, cmp.Or(ro.Cluster, cluster), true); err != nil {
+			return "", err
+		} else if a != nil {
+			return "another rolling node run is going there", nil
+		}
 	}
 	hosts, err := s.st.RunHosts(ctx, r.ID)
 	if err != nil {
@@ -588,14 +737,13 @@ func (s *Server) resumeRolling(ctx context.Context, r *store.Run, by string) (st
 			}
 		}
 	}
-	ro.JobID, ro.Waiting, ro.NextAt, ro.StepAt = "", false, time.Time{}, time.Now()
+	ro.Begun, ro.JobID, ro.Waiting, ro.NextAt, ro.StepAt = true, "", false, time.Time{}, time.Now()
 	if err := s.st.SaveRolling(ctx, ro); err != nil {
 		return "", err
 	}
-	if err := s.st.SetRunState(ctx, r.ID, store.RunRunning); err != nil {
+	if err := s.st.ResumeRun(ctx, r.ID, time.Now().Add(time.Duration(r.Policy.WindowMinutes)*time.Minute)); err != nil {
 		return "", err
 	}
-	_ = s.st.SetRunSummary(ctx, r.ID, "")
 	_ = s.st.AddRunEvent(ctx, r.ID, "", "resumed by "+by+" at step "+stepNames[ro.Step])
 	_ = s.st.Audit(ctx, by, "run.resume", "", "run="+r.ID+" step="+ro.Step, "")
 	return "", nil
@@ -703,11 +851,11 @@ func remove(l []string, s string) []string {
 }
 
 // rollingBlocksGuest: while a rolling node update runs, guest runs release
-// no new Proxmox guests.
+// no new guests of that cluster.
 func (s *Server) rollingBlocksGuest(ctx context.Context, a *store.Agent) (bool, error) {
-	if a.PVEMap != store.MapAuto && a.PVEMap != store.MapManual {
+	if !a.Guest() {
 		return false, nil
 	}
-	r, err := s.st.ActiveRolling(ctx)
+	r, err := s.st.ActiveRolling(ctx, a.PVECluster, false)
 	return r != nil, err
 }

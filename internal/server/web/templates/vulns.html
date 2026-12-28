@@ -16,11 +16,11 @@
     <li>Covered: Debian 11 to 13 and Ubuntu 22.04, 24.04 and 26.04. Not covered: Windows, other distributions, Proxmox's own packages and kernel, and software installed without the package manager.</li>
     <li>About 30 to 60 MB the first day; after that only lists that changed.</li>
   </ul>
-  <form method="post" action="/vulns"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="enabled" value="1"><button type="submit">Turn on</button></form>
+  {{if .Can "server"}}<form method="post" action="/vulns"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="enabled" value="1"><button type="submit">Turn on</button></form>{{else}}<p class="muted">It is off; a server admin can turn it on.</p>{{end}}
 </section>
 {{else}}
 <p class="intro">{{if .Busy}}Checking now…{{else if .V.Failed}}<span class="warn">The last check failed {{ago .V.TriedAt}}: {{.V.Result}}. It tries again within the hour.</span>{{else if isZero .V.CheckedAt}}The first check is about to start.{{else}}Lists from {{ago .V.CheckedAt}}, {{.V.Result}}.{{end}}</p>
-{{if .NoRule}}<p class="flash error">No alert rule covers vulnerabilities known to be exploited, so you won't be told of one. Add the type to a rule in <a href="/settings/alerts">Alert settings</a>.</p>{{end}}
+{{if and .NoRule (.May "/settings/alerts")}}<p class="flash error">No alert rule covers vulnerabilities known to be exploited, so you won't be told of one. Add the type to a rule in <a href="/settings/alerts">Alert settings</a>.</p>{{end}}
 <nav class="tabs" aria-label="Show">
   <a href="?show=fix" {{if eq .Show "fix"}}aria-current="page"{{end}}>Can be fixed</a>
   <a href="?show=exploited" {{if eq .Show "exploited"}}aria-current="page"{{end}}>Known to be exploited ({{.Counts.Exploited}})</a>
@@ -52,10 +52,10 @@
   </table></div>
   {{template "pager" .Pager}}
   <p class="muted small">Proxmox's own packages and kernel aren't in these lists. Severity is Ubuntu's rating where it has one, for Debian hosts too, because Debian doesn't publish any.</p>
-  <div class="rowactions">
+  {{if .Can "server"}}<div class="rowactions">
   <form method="post" action="/vulns"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="check" value="1"><button type="submit" class="small">Check now</button></form>
   <form method="post" action="/vulns" data-confirm="Turn the vulnerability check off and forget what it found?"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="small ghost">Turn off</button></form>
-  </div>
+  </div>{{end}}
 </section>
 {{end}}
 {{end}}

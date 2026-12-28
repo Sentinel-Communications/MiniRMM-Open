@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,7 +17,7 @@ func TestLogStaysShort(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	ctx := context.Background()
+	ctx := serverCtx
 	size := func(file string) int64 {
 		fi, err := os.Stat(file)
 		if err != nil {

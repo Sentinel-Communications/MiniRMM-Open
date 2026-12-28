@@ -1,7 +1,6 @@
 package httpd_test
 
 import (
-	"context"
 	"net/url"
 	"strings"
 	"testing"
@@ -16,8 +15,8 @@ func TestLongLists(t *testing.T) {
 	ts, b := m9Setup(t)
 	const n = 450
 	for _, q := range []string{
-		`WITH RECURSIVE i(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM i WHERE n < 450) INSERT INTO agents (id, hostname, group_id, token_hash, last_seen, enrolled_at, created_at, scripts_mode)
-			SELECT printf('aaaaaaaaaaaaaaaaaaaaaa%04d', n), printf('host%04d', n), (SELECT id FROM groups WHERE builtin = 'default'), 'x', unixepoch(), 1, 1, 'auto' FROM i`,
+		`WITH RECURSIVE i(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM i WHERE n < 450) INSERT INTO agents (tenant_id, id, hostname, group_id, token_hash, last_seen, enrolled_at, created_at, scripts_mode)
+			SELECT 1, printf('aaaaaaaaaaaaaaaaaaaaaa%04d', n), printf('host%04d', n), (SELECT id FROM groups WHERE builtin = 'default'), 'x', unixepoch(), 1, 1, 'auto' FROM i`,
 		`INSERT INTO scans (agent_id, manager, scanned_at, attempted_at, received_at, pending, security, security_known) SELECT id, 'apt', unixepoch(), 1, 1, 2, 1, 1 FROM agents`,
 		`INSERT INTO packages (agent_id, name, action, current, available, security) SELECT id, 'openssl', 'upgrade', '1', '2', 1 FROM agents`,
 		`INSERT INTO packages (agent_id, name, action, current, available, security) SELECT id, 'vim-' || substr(hostname, 5), 'upgrade', '1', '2', 0 FROM agents`,
@@ -85,9 +84,9 @@ func TestLongLists(t *testing.T) {
 	// Runs: what needs a look comes first, and the page that refreshes itself
 	// stays the page it is.
 	for _, q := range []string{
-		`INSERT INTO runs (id, group_id, group_name, policy, trigger, created_by, state, started_at, window_end) VALUES ('rrrrrrrrrrrrrrrrrrrrrrrrrr', 1, 'g', '{}', 'manual', 'admin', 'running', unixepoch(), unixepoch() + 99)`,
+		`INSERT INTO runs (tenant_id, id, group_id, group_name, policy, trigger, created_by, state, started_at, window_end) VALUES (1, 'rrrrrrrrrrrrrrrrrrrrrrrrrr', 1, 'g', '{}', 'manual', 'admin', 'running', unixepoch(), unixepoch() + 99)`,
 		`INSERT INTO run_hosts (run_id, agent_id, hostname, state, updated_at) SELECT 'rrrrrrrrrrrrrrrrrrrrrrrrrr', id, hostname, CASE hostname WHEN 'host0333' THEN 'failed' WHEN 'host0444' THEN 'pending' ELSE 'done' END, 1 FROM agents`,
-		`INSERT INTO script_runs (id, script_id, name, lang, body, created_by, created_at, hosts) VALUES ('ssssssssssssssssssssssssss', 1, 's', 'sh', 'x', 'admin', 1, 450)`,
+		`INSERT INTO script_runs (tenant_id, id, script_id, name, lang, body, created_by, created_at, hosts) VALUES (1, 'ssssssssssssssssssssssssss', 1, 's', 'sh', 'x', 'admin', 1, 450)`,
 		`INSERT INTO jobs (id, agent_id, type, params, status, created_by, created_at) SELECT 'j' || substr(id, 2), id, 'script', '{"script_run":"ssssssssssssssssssssssssss"}', CASE hostname WHEN 'host0333' THEN 'failed' WHEN 'host0444' THEN 'running' ELSE 'done' END, 'admin', 1 FROM agents`,
 	} {
 		if _, err := ts.st.DB().Exec(q); err != nil {
@@ -106,7 +105,7 @@ func TestLongLists(t *testing.T) {
 	if _, err := ts.st.DB().Exec(`UPDATE runs SET window_end = 1`); err != nil {
 		t.Fatal(err)
 	}
-	ts.srv.RunEngineOnce(context.Background(), time.Now())
+	ts.srv.RunEngineOnce(serverCtx, time.Now())
 	var text string
 	if err := ts.st.DB().QueryRow(`SELECT body FROM alerts WHERE type = 'run-summary'`).Scan(&text); err != nil {
 		t.Fatal(err)
@@ -117,7 +116,7 @@ func TestLongLists(t *testing.T) {
 
 	// Alerts that wait: the first ones.
 	b.post("/maintenance", url.Values{"name": {"all"}, "repeat": {"once"}, "until": {time.Now().UTC().Add(2 * time.Hour).Format("2006-01-02T15:04")}, "time_zone": {"UTC"}, "scope": {"all"}})
-	ts.srv.AlertsOnce(context.Background(), time.Now().Add(time.Hour))
+	ts.srv.AlertsOnce(serverCtx, time.Now().Add(time.Hour))
 	page("/maintenance", "<td>offline</td>", 200, "Only the first 200 of 450", `href="/hosts?show=offline"`)
 
 	// A message that names every host stays short enough for an address.

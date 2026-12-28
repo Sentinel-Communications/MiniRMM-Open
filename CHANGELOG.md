@@ -2,6 +2,42 @@
 
 Each version's section is also its release notes on GitHub. MiniRMM is alpha software: any version may change settings, the database or the agent protocol. The server upgrades its own database, and agents too old for the server are told to update.
 
+## 0.23.0 (2026-12-28)
+
+One MiniRMM server now works with any number of Proxmox clusters and standalone Proxmox machines. Until now it worked with one cluster and only watched the others. And users have roles, so not everybody who logs in may do everything.
+
+**Upgrading:** only the server changes; the agents can stay as they are. The database changes, so going back to 0.22 needs the backup the installer takes first (docs/install.md, Backups).
+
+- **If you have more than one cluster, or standalone machines beside a cluster:** node updates are off for those that MiniRMM only watched until now. Turn them on in the settings of each, under **Proxmox › Cluster**. Hosts that are guests there are matched at once, and get snapshots where their policy wants them.
+- **If you have node agents but never filled in Settings › Proxmox:** your hosts are matched to their guests now, through the node agents. Policies that want a snapshot before patching get one.
+- **Existing accounts become server admins,** who may do everything, as before.
+
+**Roles** (docs/install.md, "Users and roles"):
+
+- **Server admin, manager, technician and viewer.** You choose one when you add somebody under **Settings › Users**, and can change it there later.
+- **Remote consoles and scripts are extra ticks** for managers and technicians, because they are full control of the hosts.
+- **Pages show only what your role may use,** and the server refuses the rest.
+- **A change counts at once,** in open sessions too, and ends a console that is open. It needs an authenticator code and raises an alert.
+
+**Several clusters** (docs/install.md, "Several clusters or standalone machines"):
+
+- **Each cluster and each standalone machine has its own page,** with its nodes, guests and node updates, and its own settings: a name, the connection (node agents or an API token), and how long snapshots are kept.
+- **Node updates take turns,** one cluster after the other. If one fails, the next ones don't start.
+- **A node update holds up only the patching of guests in its own cluster,** and the other way round.
+- The host page and **Proxmox › Guests** say which cluster a guest is in. If there are two copies of a machine, the one that runs counts.
+
+**API tokens:**
+
+- MiniRMM tries a connection before it saves it.
+- If another cluster suddenly answers at the address, MiniRMM reads and deletes nothing there, and says so.
+
+**Fixed:**
+
+- A node update waited without limit for a node whose agent was offline, and held up the patching of all Proxmox guests meanwhile. Now it stops after 15 minutes.
+- A stopped node update that was resumed after its window had ended updated no further nodes. Now it gets a new window.
+
+**Groundwork for tenants,** so that one server can later look after several customers: the database now knows which tenant each host, group, device and script belongs to. There is one tenant, "Default", and nothing about it shows on the pages yet.
+
 ## 0.22.1 (2026-12-27)
 
 Patch runs say more clearly what they did, and hosts with a wrong clock are handled correctly.

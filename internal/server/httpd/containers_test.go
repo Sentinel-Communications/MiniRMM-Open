@@ -1,7 +1,6 @@
 package httpd_test
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,7 +15,7 @@ import (
 
 func TestContainers(t *testing.T) {
 	ts, b := m9Setup(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	dig := func(c string) string { return "sha256:" + strings.Repeat(c, 64) }
 	var mu sync.Mutex
 	asked, now, broken := []string{}, map[string]string{"/v2/library/nginx/manifests/1.27": dig("a"), "/v2/linuxserver/sonarr/manifests/latest": dig("b")}, false

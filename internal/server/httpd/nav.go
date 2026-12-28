@@ -44,9 +44,27 @@ func sections() []navSection {
 
 // pageNav places a page: the menu with its section marked, and either the
 // section's tabs (on a tab's own page) or the way back to its tab (on a
-// page inside it, like a host or a job).
-func pageNav(path string) (menu []navItem, tabs []navItem, back *navItem) {
-	secs := sections()
+// page inside it, like a host or a job). Only what the login may open is in
+// it.
+func pageNav(path string, may func(href string) bool) (menu []navItem, tabs []navItem, back *navItem) {
+	var secs []navSection
+	for _, sec := range sections() {
+		all := sec.Tabs
+		sec.Tabs = nil
+		for _, t := range all {
+			for _, href := range append([]string{t.Href}, t.alt...) {
+				if may(href) {
+					t.Href = href
+					sec.Tabs = append(sec.Tabs, t)
+					break
+				}
+			}
+		}
+		if len(sec.Tabs) > 0 {
+			sec.Href = sec.Tabs[0].Href
+			secs = append(secs, sec)
+		}
+	}
 	best, bestLen, bestSec, exact := -1, 0, -1, false
 	for si, sec := range secs {
 		for ti, tab := range sec.Tabs {

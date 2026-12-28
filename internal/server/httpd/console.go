@@ -357,7 +357,7 @@ func (s *Server) handleConsoleSocket(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cross-origin request refused", http.StatusForbidden)
 		return
 	}
-	c := s.consoles.get(r.PathValue("id"))
+	c := s.liveConsole(r.Context(), r.PathValue("id"))
 	if c == nil || !sameToken(c.cookie, si.cookie) || !c.useTicket(r.URL.Query().Get("ticket")) {
 		http.Error(w, "this console link was used or has expired", http.StatusForbidden)
 		return
@@ -422,7 +422,7 @@ func wsSend(conn *websocket.Conn, msg []byte) error {
 
 // runConsole runs a session from the browser's connection to its end.
 func (s *Server) runConsole(c *console, browser *websocket.Conn) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(store.AsServer(context.Background()))
 	defer cancel() // closes both connections' readers, at the very end
 	status := func(text string) { _ = wsSend(browser, api.ConsoleMessage(api.ConsoleStatus, []byte(text))) }
 	c.lastInput.Store(time.Now().UnixNano())
@@ -608,11 +608,19 @@ func (s *Server) pingConsole(ctx context.Context, c *console, conn *websocket.Co
 // consoleForbidden looks whether the session may go on: the admin still
 // logged in, the host not revoked or deleted. A database error ends nothing.
 func (s *Server) consoleForbidden(ctx context.Context, c *console) string {
-	if ss, err := s.st.GetSession(ctx, c.cookie); errors.Is(err, store.ErrNotFound) || err == nil && !ss.MFAOK {
+	ss, err := s.st.GetSession(ctx, c.cookie)
+	if errors.Is(err, store.ErrNotFound) || err == nil && !ss.MFAOK {
 		return "the admin logged out or the login expired"
 	}
 	if a, err := s.st.GetAgentAuth(ctx, c.rec.AgentID); errors.Is(err, store.ErrNotFound) || err == nil && a.Revoked {
 		return "the host was revoked"
+	}
+	if err == nil {
+		if all, ids := reach(ss.Roles, rightConsole); !all {
+			if _, err := s.st.GetAgent(store.AsTenants(ctx, ids...), c.rec.AgentID); errors.Is(err, store.ErrNotFound) {
+				return "the account may no longer open consoles on this host"
+			}
+		}
 	}
 	return ""
 }
@@ -724,7 +732,7 @@ func (s *Server) finishConsole(c *console) {
 	if rec != nil {
 		r.Recording, r.Cut = rec.close()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(store.AsServer(context.Background()), 5*time.Second)
 	defer cancel()
 	if err := s.st.CloseConsole(ctx, &r); err != nil {
 		s.log.Error("console session", "session", r.ID, "err", err)

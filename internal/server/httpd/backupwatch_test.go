@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sentinel-communications/minirmm-open/internal/server/store"
 )
 
 // A backup of MiniRMM itself that fails, or doesn't run, is told once and
@@ -19,7 +21,7 @@ func TestOwnBackup(t *testing.T) {
 		// As often as the alert worker looks, or nearly.
 		for end := now.Add(after); now.Before(end); {
 			now = now.Add(30 * time.Minute)
-			ts.srv.AlertsOnce(t.Context(), now)
+			ts.srv.AlertsOnce(store.AsServer(t.Context()), now)
 		}
 		rows, err := ts.st.DB().Query(`SELECT id, title, body FROM alerts WHERE type LIKE 'backup-%' AND id > ? ORDER BY id`, seen)
 		if err != nil {
@@ -41,7 +43,7 @@ func TestOwnBackup(t *testing.T) {
 	}
 	backup := func(action, detail string) {
 		t.Helper()
-		if _, err := ts.st.DB().Exec(`INSERT INTO audit (at, actor, action, detail) VALUES (?, 'cli', ?, ?)`, now.Unix(), action, detail); err != nil {
+		if _, err := ts.st.DB().Exec(`INSERT INTO audit (tenant_id, at, actor, action, detail) VALUES (NULL, ?, 'cli', ?, ?)`, now.Unix(), action, detail); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -124,7 +126,7 @@ func TestUnroutedAlerts(t *testing.T) {
 	}
 	e.saveChannel(t, "/settings/alerts/channels/email", e.emailForm())
 	monday := time.Date(2030, 1, 7, 8, 30, 0, 0, time.UTC)
-	e.ts.srv.AlertsOnce(t.Context(), monday)
+	e.ts.srv.AlertsOnce(store.AsServer(t.Context()), monday)
 	if m := mailsWith(e.smtp, "own backup: not set up"); len(m) != 1 {
 		t.Errorf("%d reports with the backups' line", len(m))
 	}

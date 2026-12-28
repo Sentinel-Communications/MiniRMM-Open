@@ -30,7 +30,7 @@ type orderEnv struct {
 
 func newOrder(t *testing.T) *orderEnv {
 	e, h := setupM5(t)
-	o := &orderEnv{T: t, e: e, ctx: context.Background(), now: time.Now().Add(10 * time.Minute), hosts: map[string]*m5host{}, on: map[string]bool{}}
+	o := &orderEnv{T: t, e: e, ctx: serverCtx, now: time.Now().Add(10 * time.Minute), hosts: map[string]*m5host{}, on: map[string]bool{}}
 	o.gid = createGroup(t, e.b, "ordered")
 	for i, name := range []string{"a", "b", "c", "db", "dns"} {
 		if i > 0 {
@@ -251,7 +251,7 @@ func TestPatchOrderForms(t *testing.T) {
 	}
 	// Still there after the next check-in.
 	h1.checkin()
-	if a, _ := ts.st.GetAgent(t.Context(), h1.id); a.PatchOrder != 9 {
+	if a, _ := ts.st.GetAgent(store.AsServer(t.Context()), h1.id); a.PatchOrder != 9 {
 		t.Errorf("place %d", a.PatchOrder)
 	}
 }

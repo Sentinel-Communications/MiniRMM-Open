@@ -1,15 +1,14 @@
 package httpd
 
-// Which Proxmox nodes belong together. Every cluster has its own guests,
-// and so has every standalone machine; their numbers repeat, and hosts,
-// guests and snapshots are stored by number alone. So MiniRMM works with one
-// cluster, or with the standalone machines where there is none, and only
-// watches every other node.
+// Which Proxmox nodes belong together. Every cluster has its own guests, and
+// so has every standalone machine, and their numbers repeat. So each is an
+// entry of its own (store.Cluster), and nothing is looked up by a guest's
+// number alone. This file sorts the node agents into these entries, by what
+// they report, and puts together what is known of each.
 
 import (
 	"cmp"
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -19,25 +18,17 @@ import (
 	"github.com/sentinel-communications/minirmm-open/internal/server/store"
 )
 
-// clusterSilent is how long nobody in a cluster may report before MiniRMM
-// works with the next one.
-const clusterSilent = 7 * 24 * time.Hour
-
-func silent(n *store.NodeFacts, now time.Time) bool { return now.Sub(n.UpdatedAt) > clusterSilent }
-
-// pveCluster is one cluster as its node agents report it.
+// pveCluster is one cluster, or one standalone machine, as its node agents
+// report it.
 type pveCluster struct {
-	ID       string             // "" while no agent sends it
-	Name     string             // from the freshest report
-	Label    string             // what to call it beside the one MiniRMM works with
+	ID       string // "" while no agent sends it
+	Name     string // from the freshest report; of a standalone machine its node's
+	Alone    bool
 	Nodes    []*store.NodeFacts // one per node, by node name
-	latest   *api.PVEFacts      // see findLatest
+	latest   *api.PVEFacts      // the report that stands for it, see settle
+	at       time.Time          // when that came
 	replaced []*store.NodeFacts // old entries of nodes that were enrolled again
 	seq      int                // of the agent that was confirmed first
-}
-
-func (c *pveCluster) hasAgent(id string) bool {
-	return hasAgent(c.Nodes, id) || hasAgent(c.replaced, id)
 }
 
 func hasAgent(l []*store.NodeFacts, id string) bool {
@@ -53,11 +44,17 @@ func sameMachineID(a, b *store.NodeFacts) bool {
 	return a.MachineID != "" && a.MachineID == b.MachineID
 }
 
-// sameNode reports whether two entries count as one node that was enrolled
-// again: the same installation, or a node of that name that stopped
-// reporting (installed anew, or another machine that is off).
+// sameNode reports whether two entries of a cluster count as one node that
+// was enrolled again: the same installation, or a node of that name that
+// stopped reporting (installed anew).
 func sameNode(a, b *store.NodeFacts) bool {
 	return a.Node == b.Node && (sameMachineID(a, b) || a.UpdatedAt.Sub(b.UpdatedAt).Abs() > time.Hour)
+}
+
+// sameStandalone is that for standalone machines. Half of them are called
+// "pve", so a name says nothing, not even if one of the two is off.
+func sameStandalone(a, b *store.NodeFacts) bool {
+	return a.Node == b.Node && (sameMachineID(a, b) || a.Facts.ClusterID != "" && a.Facts.ClusterID == b.Facts.ClusterID)
 }
 
 // newest keeps one entry per node, the one that reported last.
@@ -77,9 +74,10 @@ func newest(nf []*store.NodeFacts, same func(a, b *store.NodeFacts) bool) (keep,
 	return keep, old
 }
 
-// findClusters sorts node agents into clusters, in the order they were
-// confirmed, and machines on their own.
-func findClusters(nf []*store.NodeFacts) (clusters []*pveCluster, alone []*store.NodeFacts) {
+// findClusters sorts node agents into clusters and standalone machines, in
+// the order they were confirmed.
+func findClusters(nf []*store.NodeFacts) []*pveCluster {
+	var clusters []*pveCluster
 	// find returns the cluster that fits, or nil if none does or several do.
 	find := func(fits func(c *pveCluster) bool) *pveCluster {
 		var found *pveCluster
@@ -105,7 +103,14 @@ func findClusters(nf []*store.NodeFacts) (clusters []*pveCluster, alone []*store
 	}
 	for _, n := range nf {
 		if id := n.Facts.ClusterID; n.Cluster != "" && id != "" {
-			add(find(func(c *pveCluster) bool { return c.ID == id }), n)
+			// A node that was separated keeps the certificate, and may be in
+			// another cluster now. Two names are one cluster only while it
+			// is renamed: then the nodes list each other.
+			add(find(func(c *pveCluster) bool {
+				return c.ID == id && member(c, func(m *store.NodeFacts) bool {
+					return m.Cluster == n.Cluster || listsNode(m.Facts, n.Node) && listsNode(n.Facts, m.Node)
+				})
+			}), n)
 		}
 	}
 	// Agents of older versions send no ID: the names decide.
@@ -120,6 +125,7 @@ func findClusters(nf []*store.NodeFacts) (clusters []*pveCluster, alone []*store
 	}
 	// A machine that says it is in no cluster belongs to the one that counts
 	// it as a member, unless their IDs say otherwise.
+	var alone []*pveCluster
 	for _, n := range nf {
 		if n.Cluster != "" {
 			continue
@@ -129,26 +135,35 @@ func findClusters(nf []*store.NodeFacts) (clusters []*pveCluster, alone []*store
 			return (id == "" || c.ID == "" || id == c.ID) &&
 				member(c, func(m *store.NodeFacts) bool { return listsNode(m.Facts, n.Node) })
 		})
-		if c == nil {
-			alone = append(alone, n)
-		} else {
+		if c != nil {
 			add(c, n)
+			continue
 		}
+		i := slices.IndexFunc(alone, func(c *pveCluster) bool {
+			return slices.ContainsFunc(c.Nodes, func(m *store.NodeFacts) bool { return sameStandalone(m, n) })
+		})
+		if i < 0 {
+			i, alone = len(alone), append(alone, &pveCluster{Alone: true})
+		}
+		alone[i].Nodes = append(alone[i].Nodes, n)
+		alone[i].ID = cmp.Or(n.Facts.ClusterID, alone[i].ID)
 	}
+	clusters = append(clusters, alone...)
 	for _, c := range clusters {
-		slices.SortFunc(c.Nodes, func(a, b *store.NodeFacts) int { return a.Seq - b.Seq })
-		c.seq = c.Nodes[0].Seq
-		c.Nodes, c.replaced = newest(c.Nodes, func(a, b *store.NodeFacts) bool { return a.Node == b.Node })
-		c.findLatest()
-		byName(c.Nodes)
+		c.settle()
 	}
 	slices.SortFunc(clusters, func(a, b *pveCluster) int { return a.seq - b.seq })
-	return clusters, alone
+	return clusters
 }
 
-// findLatest picks the report that stands for the cluster: the freshest, but
-// one that names the cluster and lists its guests, if there is any.
-func (c *pveCluster) findLatest() {
+// settle picks the entry that counts for every node, and the report that
+// stands for the cluster: the freshest, but one that names the cluster and
+// lists its guests, if there is any.
+func (c *pveCluster) settle() {
+	slices.SortFunc(c.Nodes, func(a, b *store.NodeFacts) int { return a.Seq - b.Seq })
+	c.seq = c.Nodes[0].Seq
+	c.Nodes, c.replaced = newest(c.Nodes, func(a, b *store.NodeFacts) bool { return a.Node == b.Node })
+	slices.SortFunc(c.Nodes, func(a, b *store.NodeFacts) int { return strings.Compare(a.Node, b.Node) })
 	rank := func(n *store.NodeFacts) int {
 		r := 0
 		if n.Cluster != "" {
@@ -159,98 +174,258 @@ func (c *pveCluster) findLatest() {
 		}
 		return r
 	}
-	c.latest = slices.MaxFunc(c.Nodes, func(a, b *store.NodeFacts) int {
+	best := slices.MaxFunc(c.Nodes, func(a, b *store.NodeFacts) int {
 		return cmp.Or(rank(a)-rank(b), a.Facts.CollectedAt.Compare(b.Facts.CollectedAt))
-	}).Facts
-	c.Name = c.latest.Cluster
+	})
+	c.latest, c.at, c.Name = best.Facts, best.UpdatedAt, best.Facts.Cluster
+	if c.Alone {
+		c.Name = best.Node
+	}
+}
+
+// members are the names of its nodes.
+func (c *pveCluster) members() []string {
+	var out []string
+	for _, n := range c.latest.Nodes {
+		out = append(out, n.Name)
+	}
+	for _, n := range c.Nodes {
+		if !slices.Contains(out, n.Node) {
+			out = append(out, n.Node)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // unread reports whether an agent could not list the guests, say because its
-// node had just started.
-func unread(f *api.PVEFacts) bool { return f.Guests == nil && len(f.Errors) > 0 }
-
-func byName(l []*store.NodeFacts) {
-	slices.SortFunc(l, func(a, b *store.NodeFacts) int { return cmp.Or(strings.Compare(a.Node, b.Node), a.Seq-b.Seq) })
+// node had just started. The same list has the storages, and a node has at
+// least one.
+func unread(f *api.PVEFacts) bool {
+	return f.Guests == nil && (len(f.Errors) > 0 || len(f.Storages) == 0)
 }
 
-// clusterView is what the server knows from its node agents about the
-// cluster it works with; without a cluster, about every standalone machine.
+// lost reports whether an agent could not tell which cluster its node is in:
+// every node lists at least itself.
+func lost(f *api.PVEFacts) bool { return f.Cluster == "" && len(f.Nodes) == 0 }
+
+// share reports whether two lists have a name in common.
+func share(a, b []string) bool {
+	return slices.ContainsFunc(a, func(x string) bool { return slices.Contains(b, x) })
+}
+
+// fits says how well a cluster fits an entry; 0: it is another one. before
+// is how many of its agents were in it until now, and gone whether no node
+// has the entry's root certificate any more.
+func (c *pveCluster) fits(e *store.Cluster, before int, gone bool, guests []store.PVEGuest) int {
+	members := c.members()
+	same, named := c.ID != "" && c.ID == e.Ident, c.Name != "" && c.Name == e.Name
+	ok, renewed := false, false
+	switch {
+	case c.Alone && !e.Alone && (e.Ident != "" || len(e.Members) > 0):
+		// It has left that cluster, which may have an entry of its own.
+	case same:
+		ok = before > 0 || share(members, e.Members)
+	case c.ID != "" && e.Ident != "": // or its root certificate was replaced
+		ok = before > 0 && c.Alone == e.Alone && named && share(members, e.Members)
+		renewed = ok && gone // it had two entries while the nodes reported that one by one
+	default:
+		ok = before > 0 || named && share(members, e.Members) || slices.ContainsFunc(guests, func(g store.PVEGuest) bool {
+			return g.Cluster == e.ID && slices.ContainsFunc(c.latest.Guests, func(o api.PVEVM) bool {
+				return o.VMID == g.VMID && sameMachine(o.UUID, o.MACs, g.UUID, g.MACs)
+			})
+		})
+	}
+	if !ok {
+		return 0
+	}
+	return 1 + boolInt(named) + 2*boolInt(before > 0) + 4*boolInt(c.Alone == e.Alone) + 8*boolInt(same) + 16*boolInt(renewed)
+}
+
+// sortInto finds the entry for every cluster that node agents report, or
+// makes a new one.
+func sortInto(entries []*store.Cluster, nf []*store.NodeFacts, guests []store.PVEGuest) []store.Sorted {
+	nf = slices.Clone(nf)
+	slices.SortFunc(nf, func(a, b *store.NodeFacts) int { return a.Seq - b.Seq })
+	// A node that has just started may not know yet where it belongs.
+	var stay []*store.NodeFacts
+	nf = slices.DeleteFunc(nf, func(n *store.NodeFacts) bool {
+		if n.In == 0 || !lost(n.Facts) {
+			return false
+		}
+		stay = append(stay, n)
+		return true
+	})
+	found := findClusters(nf)
+	type pair struct{ c, e, score, before int }
+	var pairs []pair
+	for i, c := range found {
+		for j, e := range entries {
+			before := 0
+			for _, n := range slices.Concat(c.Nodes, c.replaced) {
+				before += boolInt(n.In == e.ID)
+			}
+			gone := !slices.ContainsFunc(found, func(o *pveCluster) bool { return o.ID == e.Ident })
+			if sc := c.fits(e, before, gone, guests); sc > 0 {
+				pairs = append(pairs, pair{i, j, sc, before})
+			}
+		}
+	}
+	slices.SortStableFunc(pairs, func(a, b pair) int {
+		return cmp.Or(b.score-a.score, b.before-a.before, a.c-b.c, cmp.Compare(entries[a.e].ID, entries[b.e].ID))
+	})
+	entry := map[int]int64{}
+	taken := map[int]bool{}
+	for _, p := range pairs {
+		if _, ok := entry[p.c]; !ok && !taken[p.e] {
+			entry[p.c], taken[p.e] = entries[p.e].ID, true
+		}
+	}
+	var out []store.Sorted
+	for i, c := range found {
+		s := store.Sorted{ID: entry[i], Ident: c.ID, Name: c.Name, Alone: c.Alone, Members: c.members()}
+		for _, n := range slices.Concat(c.Nodes, c.replaced) {
+			s.Agents = append(s.Agents, n.AgentID)
+		}
+		out = append(out, s)
+	}
+	for _, n := range stay {
+		i := slices.IndexFunc(out, func(s store.Sorted) bool { return s.ID == n.In })
+		if i < 0 {
+			j := slices.IndexFunc(entries, func(e *store.Cluster) bool { return e.ID == n.In })
+			if j < 0 {
+				continue
+			}
+			e := entries[j]
+			out = append(out, store.Sorted{ID: e.ID, Ident: e.Ident, Name: e.Name, Alone: e.Alone, Members: e.Members})
+			i = len(out) - 1
+		}
+		out[i].Agents = append(out[i].Agents, n.AgentID)
+	}
+	return out
+}
+
+// sortNodes sorts all node agents into their clusters. It runs whenever
+// something changes that could matter, and every pveSyncEvery. It needs all
+// of them, whoever changed one.
+func (s *Server) sortNodes(ctx context.Context) error {
+	ctx = serverWork(ctx)
+	s.sortMu.Lock()
+	defer s.sortMu.Unlock()
+	nf, err := s.st.ListNodeFacts(ctx)
+	if err != nil {
+		return err
+	}
+	entries, err := s.st.ListClusters(ctx)
+	if err != nil {
+		return err
+	}
+	guests, err := s.st.ListGuests(ctx)
+	if err != nil {
+		return err
+	}
+	return s.st.SortNodes(ctx, sortInto(entries, nf, guests))
+}
+
+// saveNodeFacts stores what a node agent reports. If that tells something
+// new of its cluster, the node agents are sorted again.
+func (s *Server) saveNodeFacts(ctx context.Context, agentID string, f *api.PVEFacts) error {
+	moved, err := s.st.SaveNodeFacts(ctx, agentID, f)
+	if err != nil || !moved {
+		return err
+	}
+	if a, err := s.st.GetAgent(ctx, agentID); err != nil || a.PVEConfirmedAt.IsZero() {
+		return err // it doesn't count yet
+	}
+	return s.sortNodes(ctx)
+}
+
+// clusterView is a cluster and what its node agents report about it.
 type clusterView struct {
-	Nodes      []*store.NodeFacts // one per node, by node name
-	Standalone []*store.NodeFacts // machines beside the cluster: only watched
-	Others     []*pveCluster      // other clusters: only watched
+	C          *store.Cluster
+	Nodes      []*store.NodeFacts // one per node, by node name; none: no agent there reports
 	ByNode     map[string]*store.NodeFacts
-	Latest     *api.PVEFacts // the freshest facts; of standalone machines: put together
+	Latest     *api.PVEFacts // the report that stands for the cluster; nil without any
+	At         time.Time     // when that came
 	Cluster    pveroll.Cluster
 	ServerNode string // the node with the MiniRMM server's guest
 
 	serverAgent string                   // the agent on it, if any
-	replaced    []*store.NodeFacts       // old entries of nodes, see sameNode
+	replaced    []*store.NodeFacts       // old entries of nodes
 	on          map[int]*store.NodeFacts // guest → the agent on its node (nil: none)
-	left        []leftGuest
-	missing     string        // a standalone machine whose guests are not known now
-	places      []*pveCluster // every cluster and every other machine, this one first
 }
 
-func (s *Server) clusterView(ctx context.Context) (*clusterView, error) {
-	return s.clusterViewOf(ctx, "")
-}
-
-// clusterViewOf is the view of the cluster that a node agent is in: a
-// rolling update goes on with the one it was started in.
-func (s *Server) clusterViewOf(ctx context.Context, agentID string) (*clusterView, error) {
+// clusterViews returns all clusters, by title.
+func (s *Server) clusterViews(ctx context.Context) ([]*clusterView, error) {
+	entries, err := s.st.ListClusters(ctx)
+	if err != nil {
+		return nil, err
+	}
 	nf, err := s.st.ListNodeFacts(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return newClusterView(nf, agentID, s.serverMACs(), time.Now()), nil
+	return newClusterViews(entries, nf, s.serverMACs()), nil
 }
 
-func newClusterView(nf []*store.NodeFacts, agentID string, serverMACs []string, now time.Time) *clusterView {
-	nf = slices.Clone(nf)
-	slices.SortFunc(nf, func(a, b *store.NodeFacts) int { return a.Seq - b.Seq })
-	clusters, alone := findClusters(nf)
-	alone, old := newest(alone, sameNode)
-	v := &clusterView{replaced: old, ByNode: map[string]*store.NodeFacts{}, on: map[int]*store.NodeFacts{},
-		Cluster: pveroll.Cluster{Versions: map[string]string{}, CPUs: map[string]string{}, Agents: map[string]bool{}, Members: map[string]bool{}}}
-	if len(clusters) == 0 {
-		v.useMachines(alone, serverMACs, now)
-	} else {
-		// The cluster confirmed first, not the one that happened to report
-		// last: which one it is must not change by itself.
-		rank := func(c *pveCluster) int {
-			switch {
-			case c.hasAgent(agentID):
-				return 0
-			case slices.ContainsFunc(c.Nodes, func(n *store.NodeFacts) bool { return !silent(n, now) }):
-				return 1
-			}
-			return 2
-		}
-		slices.SortStableFunc(clusters, func(a, b *pveCluster) int { return rank(a) - rank(b) })
-		v.useCluster(clusters[0], serverMACs)
-		v.Others, v.Standalone = clusters[1:], alone
-		v.leaveOut()
+// clusterView returns one cluster, or store.ErrNotFound.
+func (s *Server) clusterView(ctx context.Context, id int64) (*clusterView, error) {
+	vs, err := s.clusterViews(ctx)
+	if err != nil {
+		return nil, err
 	}
-	v.places = clusters
-	for i, n := range slices.Concat(alone, old) {
-		if i < len(alone) || !slices.ContainsFunc(alone, func(m *store.NodeFacts) bool { return sameMachineID(m, n) }) {
-			v.places = append(v.places, &pveCluster{Nodes: []*store.NodeFacts{n}, latest: n.Facts})
+	if v := viewOf(vs, id); v != nil {
+		return v, nil
+	}
+	return nil, store.ErrNotFound
+}
+
+func viewOf(vs []*clusterView, id int64) *clusterView {
+	for _, v := range vs {
+		if v.C.ID == id {
+			return v
 		}
 	}
+	return nil
+}
+
+// viewOfNode is the cluster that a node agent is in, or nil.
+func viewOfNode(vs []*clusterView, agentID string) *clusterView {
+	for _, v := range vs {
+		if hasAgent(v.Nodes, agentID) || hasAgent(v.replaced, agentID) {
+			return v
+		}
+	}
+	return nil
+}
+
+func newClusterViews(entries []*store.Cluster, nf []*store.NodeFacts, serverMACs []string) []*clusterView {
+	in := map[int64][]*store.NodeFacts{}
+	for _, n := range nf {
+		in[n.In] = append(in[n.In], n)
+	}
+	var vs []*clusterView
+	for _, e := range entries {
+		v := &clusterView{C: e, ByNode: map[string]*store.NodeFacts{}, on: map[int]*store.NodeFacts{},
+			Cluster: pveroll.Cluster{Versions: map[string]string{}, CPUs: map[string]string{}, Agents: map[string]bool{}, Members: map[string]bool{}}}
+		if l := in[e.ID]; len(l) > 0 {
+			c := &pveCluster{Alone: e.Alone, Nodes: l}
+			c.settle()
+			v.use(c)
+		}
+		vs = append(vs, v)
+	}
+	findServer(vs, serverMACs)
+	return vs
+}
+
+func (v *clusterView) use(c *pveCluster) {
+	v.Nodes, v.Latest, v.At, v.replaced = c.Nodes, c.latest, c.at, c.replaced
 	for _, n := range v.Nodes {
+		v.ByNode[n.Node] = n
 		v.Cluster.Versions[n.Node] = n.Facts.Version
 		v.Cluster.CPUs[n.Node] = n.Facts.CPUModel
 		v.Cluster.Agents[n.Node] = true
-	}
-	return v
-}
-
-func (v *clusterView) useCluster(c *pveCluster, serverMACs []string) {
-	v.Nodes, v.Latest = c.Nodes, c.latest
-	v.replaced = append(v.replaced, c.replaced...)
-	for _, n := range v.Nodes {
-		v.ByNode[n.Node] = n
 		if n.Cluster != "" {
 			for _, m := range n.Facts.Nodes {
 				v.Cluster.Members[m.Name] = true
@@ -260,110 +435,32 @@ func (v *clusterView) useCluster(c *pveCluster, serverMACs []string) {
 	for _, g := range v.Latest.Guests {
 		v.on[g.VMID] = v.ByNode[g.Node]
 	}
-	v.Cluster.ServerVMID, v.ServerNode = pveroll.ServerGuest(v.Latest, serverMACs)
-	if n := v.ByNode[v.ServerNode]; n != nil {
-		v.serverAgent = n.AgentID
-	}
 }
 
-// useMachines makes one list of what standalone machines report. A guest
-// number that several of them use belongs to the machine confirmed first;
-// if one is a copy of the other, to the one that runs.
-func (v *clusterView) useMachines(ms []*store.NodeFacts, serverMACs []string, now time.Time) {
-	var gone []*store.NodeFacts
-	for _, n := range ms {
-		if silent(n, now) {
-			gone = append(gone, n)
-			continue
-		}
-		v.Nodes = append(v.Nodes, n)
-		if unread(n.Facts) {
-			v.missing = n.Node
-		}
-	}
-	v.Nodes = append(v.Nodes, gone...)
-	at := map[int]int{} // guest → its place in the list
-	for _, n := range v.Nodes {
-		if v.ByNode[n.Node] == nil {
-			v.ByNode[n.Node] = n
-		}
-		if v.Latest == nil {
-			f := *n.Facts
-			f.Nodes, f.Guests, f.Storages, f.HAResources = nil, nil, nil, nil
-			v.Latest = &f
-		}
-		f := v.Latest
-		if n.Facts.CollectedAt.After(f.CollectedAt) {
-			f.CollectedAt = n.Facts.CollectedAt
-		}
-		if f.Ceph == nil {
-			f.Ceph = n.Facts.Ceph
-		}
-		f.Nodes = append(f.Nodes, n.Facts.Nodes...)
-		f.Storages = append(f.Storages, n.Facts.Storages...)
-		f.HAResources = append(f.HAResources, n.Facts.HAResources...)
-		for _, g := range n.Facts.Guests {
-			i, taken := at[g.VMID]
-			if !taken {
-				at[g.VMID], v.on[g.VMID] = len(f.Guests), n
-				f.Guests = append(f.Guests, g)
+// findServer finds the guest that is this server, by its MAC addresses. If
+// there are copies of it (for emergencies, say), it is the one that runs; if
+// none does, all count: better one node too many goes last.
+func findServer(vs []*clusterView, macs []string) {
+	for _, running := range []bool{true, false} {
+		found := false
+		for _, v := range vs {
+			if v.Latest == nil {
 				continue
 			}
-			if u := &f.Guests[i]; g.Status == "running" && u.Status != "running" && sameMachine(u.UUID, u.MACs, g.UUID, g.MACs) {
-				*u, g = g, *u
-				v.on[g.VMID] = n
+			for _, g := range v.Latest.Guests {
+				if sameMachine("", macs, "", g.MACs) && (g.Status != "stopped" || !running) {
+					v.Cluster.ServerVMID, v.ServerNode, found = g.VMID, g.Node, true
+					if n := v.on[g.VMID]; n != nil {
+						v.serverAgent = n.AgentID
+					}
+					break
+				}
 			}
-			v.left = append(v.left, leftGuest{PVEVM: g, usedBy: v.on[g.VMID].Node})
+		}
+		if found {
+			return
 		}
 	}
-	// The server's own guest, even if its number belongs to another one.
-	for _, n := range v.Nodes {
-		id, node := pveroll.ServerGuest(n.Facts, serverMACs)
-		if id > 0 && (v.serverAgent == "" || v.on[id] == n) {
-			v.Cluster.ServerVMID, v.ServerNode, v.serverAgent = id, node, n.AgentID
-		}
-	}
-	byName(v.Nodes)
-}
-
-// leaveOut notes the guests of other clusters and of the machines beside
-// the cluster.
-func (v *clusterView) leaveOut() {
-	for _, c := range v.Others {
-		v.replaced = append(v.replaced, c.replaced...)
-		c.Label = "the cluster " + c.Name
-		if c.Name == v.Latest.Cluster {
-			c.Label = "another cluster called " + c.Name
-		}
-		for _, g := range c.latest.Guests {
-			v.left = append(v.left, leftGuest{PVEVM: g, cluster: c.Label})
-		}
-	}
-	for _, n := range v.Standalone {
-		for _, g := range n.Facts.Guests {
-			v.left = append(v.left, leftGuest{PVEVM: g})
-		}
-	}
-}
-
-// isStandalone reports whether an agent is on a Proxmox machine beside the
-// cluster.
-func (v *clusterView) isStandalone(agentID string) bool { return hasAgent(v.Standalone, agentID) }
-
-// otherCluster is the cluster an agent's node is in, if MiniRMM only
-// watches that one, or nil.
-func (v *clusterView) otherCluster(agentID string) *pveCluster {
-	for _, c := range v.Others {
-		if c.hasAgent(agentID) {
-			return c
-		}
-	}
-	return nil
-}
-
-// apart reports whether MiniRMM leaves an agent's node alone.
-func (v *clusterView) apart(agentID string) bool {
-	return v.isStandalone(agentID) || v.otherCluster(agentID) != nil || v.isReplaced(agentID)
 }
 
 // isReplaced reports whether MiniRMM uses another entry for an agent's node.
@@ -382,20 +479,9 @@ func (v *clusterView) guest(vmid int) (*api.PVEVM, *store.NodeFacts) {
 	return nil, nil
 }
 
-// otherMachine says why the guest with a host's number is not that host
-// after all, or "" if it is, as far as one can tell.
-func (v *clusterView) otherMachine(a *store.Agent, g *api.PVEVM) string {
-	same := sameMachine(a.SMBIOSUUID, a.MACs, g.UUID, g.MACs)
-	if same && g.Status == "running" {
-		return ""
-	}
-	if why := newLeftOut(v.left).why(a, guestRow(g)); why != "" || same {
-		return why
-	}
-	if a.PVEMap != store.MapManual && (a.SMBIOSUUID != "" && g.UUID != "" || len(a.MACs) > 0 && len(g.MACs) > 0) {
-		return fmt.Sprintf("guest %d on %s has neither this host's SMBIOS UUID nor one of its MAC addresses any more", g.VMID, g.Node)
-	}
-	return ""
+// guestRow is a guest as it is stored.
+func (v *clusterView) guestRow(g *api.PVEVM) store.PVEGuest {
+	return store.PVEGuest{Cluster: v.C.ID, VMID: g.VMID, Node: g.Node, Type: g.Type, Name: g.Name, Status: g.Status, UUID: g.UUID, MACs: g.MACs, Lock: g.Lock, SyncedAt: v.At}
 }
 
 // sameMachine reports whether two hosts or guests have the SMBIOS UUID or a
@@ -407,91 +493,4 @@ func sameMachine(uuid1 string, macs1 []string, uuid2 string, macs2 []string) boo
 	return slices.ContainsFunc(macs1, func(a string) bool {
 		return slices.ContainsFunc(macs2, func(b string) bool { return strings.EqualFold(a, b) })
 	})
-}
-
-// leftGuest is a guest MiniRMM knows of but does not work with: one in
-// another cluster, one on a machine beside the cluster, or one whose number
-// belongs to another standalone machine's guest.
-type leftGuest struct {
-	api.PVEVM
-	cluster string // its label
-	usedBy  string // the other machine
-}
-
-func (g leftGuest) why() string {
-	at := fmt.Sprintf("it is guest %d on %s", g.VMID, g.Node)
-	switch {
-	case g.usedBy != "":
-		return fmt.Sprintf("%s, but %s has a guest %d too: MiniRMM can use only one of them", at, g.usedBy, g.VMID)
-	case g.cluster != "":
-		return at + " in " + g.cluster + ", which MiniRMM only watches"
-	}
-	return at + ", a machine outside the cluster, which MiniRMM only watches"
-}
-
-// leftOut finds hosts among the guests MiniRMM does not work with.
-type leftOut struct{ uuid, mac map[string]*leftGuest }
-
-func newLeftOut(left []leftGuest) leftOut {
-	l := leftOut{map[string]*leftGuest{}, map[string]*leftGuest{}}
-	for i := range left {
-		g := &left[i]
-		if g.UUID != "" {
-			l.uuid[strings.ToLower(g.UUID)] = g
-		}
-		for _, m := range g.MACs {
-			l.mac[strings.ToLower(m)] = g
-		}
-	}
-	return l
-}
-
-// why says which of these guests a host is, rather than the guest it is
-// matched to, or "". If both are the same (a copy for emergencies, say), the
-// one that runs is the host.
-func (l leftOut) why(a *store.Agent, matched store.PVEGuest) string {
-	g := l.uuid[strings.ToLower(a.SMBIOSUUID)]
-	for i := 0; g == nil && i < len(a.MACs); i++ {
-		g = l.mac[strings.ToLower(a.MACs[i])]
-	}
-	if g == nil || sameMachine(a.SMBIOSUUID, a.MACs, matched.UUID, matched.MACs) && (matched.Status == "running" || g.Status != "running") {
-		return ""
-	}
-	return g.why()
-}
-
-// snapshotAgent is the agent that can delete one of MiniRMM's snapshots, or
-// "". It goes by where the snapshot was taken, as the guest's number may mean
-// another one here: by the agent that took it, else by the node's name.
-func (v *clusterView) snapshotAgent(sn *store.Snapshot, takenBy string) string {
-	in := func(c *pveCluster) string {
-		for i := range c.latest.Guests {
-			if g := &c.latest.Guests[i]; g.VMID == sn.VMID {
-				for _, n := range c.Nodes {
-					if n.Node == g.Node {
-						return n.AgentID
-					}
-				}
-			}
-		}
-		return ""
-	}
-	for _, c := range v.places {
-		if c.hasAgent(takenBy) {
-			return in(c)
-		}
-	}
-	known := false
-	for _, c := range v.places {
-		if listsNode(c.latest, sn.Node) {
-			known = true
-			if id := in(c); id != "" {
-				return id
-			}
-		}
-	}
-	if _, n := v.guest(sn.VMID); !known && n != nil {
-		return n.AgentID
-	}
-	return ""
 }

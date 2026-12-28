@@ -49,8 +49,8 @@ func (c *ConsoleSession) Live() bool {
 
 // InsertConsole records a requested session.
 func (s *Store) InsertConsole(ctx context.Context, c *ConsoleSession) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO console_sessions (id, agent_id, hostname, account, admin, ip, state, requested_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, c.ID, c.AgentID, c.Hostname, c.Account, c.Admin, c.IP, ConsoleRequested, c.RequestedAt.Unix())
+	_, err := s.db.ExecContext(ctx, `INSERT INTO console_sessions (id, agent_id, hostname, account, admin, ip, state, requested_at, tenant_id)
+		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, (SELECT tenant_id FROM agents WHERE id = ?2))`, c.ID, c.AgentID, c.Hostname, c.Account, c.Admin, c.IP, ConsoleRequested, c.RequestedAt.Unix())
 	return err
 }
 

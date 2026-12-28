@@ -31,7 +31,7 @@ type live struct {
 	mu    sync.Mutex
 	hosts map[string]*liveHost
 	nodes map[string]*nodeReport // Proxmox node facts that wait, by agent
-	named map[string][2]string   // node and cluster as in the database, by agent
+	told  map[string]string      // what they told of their cluster, as in the database (tellsCluster), by agent
 	sums  map[history]map[string][]*stretch
 }
 
@@ -71,7 +71,7 @@ func (a *sum) add(n int64, total, peak float64) {
 }
 
 func newLive() *live {
-	return &live{hosts: map[string]*liveHost{}, nodes: map[string]*nodeReport{}, named: map[string][2]string{},
+	return &live{hosts: map[string]*liveHost{}, nodes: map[string]*nodeReport{}, told: map[string]string{},
 		sums: map[history]map[string][]*stretch{hostHistory: {}, deviceHistory: {}}}
 }
 
@@ -92,7 +92,7 @@ func (l *live) forget(id string) {
 	defer l.mu.Unlock()
 	delete(l.hosts, id)
 	delete(l.nodes, id)
-	delete(l.named, id)
+	delete(l.told, id)
 	for _, m := range l.sums {
 		delete(m, id)
 	}

@@ -1,7 +1,6 @@
 package httpd_test
 
 import (
-	"context"
 	"net/url"
 	"regexp"
 	"strings"
@@ -13,7 +12,7 @@ import (
 
 func TestHostsList(t *testing.T) {
 	ts, b := m9Setup(t)
-	ctx := context.Background()
+	ctx := serverCtx
 	ids := map[string]string{}
 	for i, h := range []struct {
 		name, role string

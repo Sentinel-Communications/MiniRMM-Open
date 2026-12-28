@@ -27,7 +27,7 @@ DIST    := dist
 
 export CGO_ENABLED=0
 
-.PHONY: all server agents test vet vet-windows dist sign clean export-public licenses
+.PHONY: all server agents test test-32bit test-tenant vet vet-windows dist sign clean export-public licenses
 
 all: server agents
 
@@ -103,6 +103,11 @@ licenses:
 
 test: vet-windows
 	go test ./...
+
+# The pages again, as somebody limited to the only tenant sees them: what a
+# page needs and wouldn't get then shows up here.
+test-tenant:
+	MINIRMM_TEST_LIMITED=1 go test -count=1 ./internal/server/httpd
 
 # The agent's code as a 32-bit program (numbers that don't fit an int there).
 test-32bit:

@@ -8,12 +8,12 @@
   </div>
   {{if not .A.Revoked}}
   <div class="actions">
-    {{template "maintenancemenu" dict "CSRF" $.CSRF "Field" "host" "ID" .A.ID}}
-    <form method="post" action="/hosts/{{.A.ID}}/scan" class="inline">
+    {{if $.Can "manage"}}{{template "maintenancemenu" dict "CSRF" $.CSRF "Field" "host" "ID" .A.ID}}{{end}}
+    {{if $.Can "patch"}}<form method="post" action="/hosts/{{.A.ID}}/scan" class="inline">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <button type="submit" class="small" {{if $.ScanQueued}}disabled title="a scan is queued"{{end}}>{{if $.ScanQueued}}Scan queued{{else}}Scan now{{end}}</button>
-    </form>
-    {{if not $.PVE}}
+    </form>{{end}}
+    {{if and (not $.PVE.Node) ($.Can "patch")}}
     <details class="drop"><summary>Reboot</summary><div>
     {{range $.Actions}}{{if eq .Type "reboot"}}
     <form method="post" action="/hosts/{{$.H.A.ID}}/jobs" class="inline" data-confirm="{{$.H.A.Hostname}}: {{.Confirm}}">
@@ -29,7 +29,7 @@
 </div>
 
 {{if .A.Revoked}}<p class="flash error">Revoked {{date .A.RevokedAt}}.</p>{{end}}
-{{range $.Notices}}<p class="notice">{{.Text}}{{if .Link}} <a href="{{.Link}}">{{.Label}}</a>{{end}}</p>
+{{range $.Notices}}<p class="notice">{{.Text}}{{if and .Link (or (eq (slice .Link 0 1) "?") ($.May .Link))}} <a href="{{.Link}}">{{.Label}}</a>{{end}}</p>
 {{end}}
 <nav class="tabs" aria-label="Host">
   <a href="?tab=overview" {{if eq $.Tab "overview"}}aria-current="page"{{end}}>Overview</a>
@@ -46,9 +46,9 @@
 <section class="card area-main">
   <div class="head"><h2>Updates</h2></div>
   {{if not .A.Revoked}}
-  {{if $.PVE}}
-  <p class="muted small">{{if $.Replaced}}Another agent on a node with this name reports, and MiniRMM uses that one. If this is an old entry of the same node, revoke it.{{else if $.Other}}This node is in {{$.Other.Label}}. MiniRMM works with one Proxmox cluster, {{$.Cluster}}, and only watches this node: it does not patch or reboot it. Update it in its own Proxmox interface.{{else if $.Standalone}}This is a standalone Proxmox VE machine, not part of your cluster: MiniRMM watches it but does not patch or reboot it. Update it in its own Proxmox interface.{{else}}This is a Proxmox VE node: it is patched and rebooted through the node rollout, which moves guests off first, not with single jobs.{{end}}</p>
-  {{else}}
+  {{if $.PVE.Node}}
+  <p class="muted small">{{if $.PVE.Replaced}}Another agent on a node with this name reports, and MiniRMM uses that one. If this is an old entry of the same node, revoke it.{{else if not $.PVE.In}}This agent says it runs on a Proxmox VE node. Confirm it on the <a href="/cluster">Cluster page</a>.{{else}}This is a Proxmox VE node: it is patched and rebooted with a rolling update, started on the page of <a href="/cluster/{{$.PVE.In.ID}}">{{$.PVE.In.Title}}</a> or by the node policy, not with single jobs.{{if not $.PVE.In.Updates}} The runs of the node policy leave it out: node updates are off in {{if $.Can "manage"}}<a href="/cluster/{{$.PVE.In.ID}}/settings">its settings</a>{{else}}its settings{{end}}.{{end}}{{end}}</p>
+  {{else if $.Can "patch"}}
   <div class="actions">
     {{range $.Actions}}{{if and (eq .Type "patch") (ne .Key "patch-programs") (or (not .WindowsOnly) (eq $.H.A.OSID "windows"))}}
     <form method="post" action="/hosts/{{$.H.A.ID}}/jobs" class="inline" data-confirm="{{$.H.A.Hostname}}: {{.Confirm}}">
@@ -81,34 +81,34 @@
   <div class="approval">
     Approval: <span class="tag ap-{{$.Approval}}">{{$.Approval}}</span>
     {{with $.Decision}}<span class="muted small">{{.Kind}} by {{.CreatedBy}}, {{ago .CreatedAt}}{{if .Note}} · {{.Note}}{{end}}</span>{{end}}
-    {{range $.Choices}}
+    {{if $.Can "patch"}}{{range $.Choices}}
     <form method="post" action="/approvals/{{$.H.A.ID}}" class="inline">
       <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="hash" value="{{$.Hash}}">
       <input type="hidden" name="kind" value="{{.Kind}}"><input type="hidden" name="back" value="/hosts/{{$.H.A.ID}}">
       <button type="submit" class="small {{.Class}}">{{.Label}}</button>
     </form>
-    {{end}}
+    {{end}}{{end}}
     <span class="muted small">{{if isZero $.NextRun}}No run is scheduled for {{.A.GroupName}}.{{else}}Next run of {{.A.GroupName}}: {{date $.NextRun}}.{{end}}</span>
   </div>
   {{end}}
 </section>
 
 <div class="area-side">
-{{if and (not .A.Revoked) (or $.Console.Enabled $.Console.AllHosts (and .A.Console (ne .A.ConsoleMode "auto")))}}
+{{if and ($.Can "console") (not .A.Revoked) (or $.Console.Enabled $.Console.AllHosts (and .A.Console (ne .A.ConsoleMode "auto")))}}
 <section class="card">
   <div class="head"><h2>Remote console</h2><a class="small" href="/consoles?host={{.A.ID}}">sessions</a></div>
   {{if eq .A.ConsoleMode "off"}}
   <p class="muted">This host refuses consoles. To change that, run <code>minirmm-agent console auto</code> there{{if eq .A.OSID "windows"}} in an elevated PowerShell{{else}} as root{{end}}, then restart the agent.</p>
   {{else if not .A.Console}}
-  <p class="muted">This host's agent can't do this yet. <a href="?tab=agent">Update it</a> to 0.15.0-alpha.2 or later.</p>
+  <p class="muted">This host's agent can't do this yet. {{if $.Can "server"}}<a href="?tab=agent">Update it</a>{{else}}It has to be updated{{end}} to 0.15.0-alpha.2 or later.</p>
   {{else if not $.Console.Enabled}}
-  <p class="muted">Consoles are turned off on the server: <a href="/settings/console">Console settings</a>.</p>
+  <p class="muted">Consoles are turned off on the server{{if $.May "/settings/console"}}: <a href="/settings/console">Console settings</a>{{end}}.</p>
   {{else if and (not $.Console.Allowed) $.Console.AllHosts (eq .A.LastTransport "tunnel")}}
   <p class="muted">This host is on the tunnel, where the "all hosts" setting doesn't count. Run <code>minirmm-agent console on</code> on it and restart the agent.</p>
   {{else if not $.Console.Allowed}}
-  <p class="muted">Not turned on for this host. Allow all hosts in <a href="/settings/console">Console settings</a>, or run <code>minirmm-agent console on</code> on it{{if eq .A.OSID "windows"}} in an elevated PowerShell{{else}} as root{{end}} and restart the agent.</p>
+  <p class="muted">Not turned on for this host. {{if $.May "/settings/console"}}Allow all hosts in <a href="/settings/console">Console settings</a>, or run{{else}}Run{{end}} <code>minirmm-agent console on</code> on it{{if eq .A.OSID "windows"}} in an elevated PowerShell{{else}} as root{{end}} and restart the agent.</p>
   {{else}}
-  {{if $.PVE}}<p class="warn">This is a Proxmox VE node: a console here controls every guest on it.</p>{{end}}
+  {{if $.PVE.Node}}<p class="warn">This is a Proxmox VE node: a console here controls every guest on it.</p>{{end}}
   <form method="post" action="/hosts/{{.A.ID}}/console" class="row">
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
     <label>Authenticator code <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required></label>
@@ -127,12 +127,12 @@
 </section>
 
 <section class="card">
-  {{if $.PVE}}
-  <div class="head"><h2>Proxmox</h2>{{if not $.Standalone}}<a class="small" href="/cluster">cluster</a>{{end}}</div>
-  <p>{{if $.Replaced}}Proxmox VE node, not used now{{else if $.Other}}Proxmox VE node in {{$.Other.Label}}{{else if $.Standalone}}Standalone Proxmox VE machine, not part of the cluster{{else}}Proxmox VE node{{end}}</p>
+  {{if $.PVE.Node}}
+  <div class="head"><h2>Proxmox</h2><a class="small" href="/cluster{{with $.PVE.In}}/{{.ID}}{{end}}">{{if and $.PVE.In $.PVE.In.Alone}}machine{{else}}cluster{{end}}</a></div>
+  <p>{{if $.PVE.Replaced}}Proxmox VE node, not used now{{else if not $.PVE.In}}Proxmox VE node, not confirmed{{else if $.PVE.In.Alone}}Standalone Proxmox VE machine{{else}}Proxmox VE node of {{$.PVE.In.Title}}{{end}}</p>
   {{else}}
   <div class="head"><h2>Proxmox</h2><a class="small" href="/proxmox">all mappings</a></div>
-  <p>{{if .A.Guest}}{{if $.PVELink}}<a href="{{$.PVELink}}" rel="noopener" target="_blank">{{.A.PVEType}} {{.A.PVEVMID}}</a>{{else}}{{.A.PVEType}} {{.A.PVEVMID}}{{end}} on {{.A.PVENode}} ({{if eq .A.PVEMap "manual"}}mapped by hand{{else}}matched automatically{{end}}){{else if eq .A.PVEMap "none"}}Not a Proxmox guest: patched without snapshots.{{else}}<span class="muted">Not mapped to a Proxmox guest.</span>{{end}}{{if .A.PVENote}} <span class="muted">{{.A.PVENote}}</span>{{end}}</p>
+  <p>{{if .A.Guest}}{{if $.PVE.Link}}<a href="{{$.PVE.Link}}" rel="noopener" target="_blank">{{.A.PVEType}} {{.A.PVEVMID}}</a>{{else}}{{.A.PVEType}} {{.A.PVEVMID}}{{end}} on {{.A.PVENode}}{{if and $.PVE.Several $.PVE.In (not $.PVE.In.Alone)}} in <a href="/cluster/{{$.PVE.In.ID}}">{{$.PVE.In.Title}}</a>{{end}} ({{if eq .A.PVEMap "manual"}}mapped by hand{{else}}matched automatically{{end}}){{else if eq .A.PVEMap "none"}}Not a Proxmox guest: patched without snapshots.{{else}}<span class="muted">Not mapped to a Proxmox guest.</span>{{end}}{{if .A.PVENote}} <span class="muted">{{.A.PVENote}}</span>{{end}}</p>
   {{if $.Snapshots}}{{with index $.Snapshots 0}}<p class="small muted">Last {{if eq .Kind "vzdump"}}backup{{else}}snapshot{{end}} {{ago .CreatedAt}}: {{if eq .State "failed"}}<span class="warn">failed</span>{{else}}{{.State}}{{end}} · <a href="?tab=jobs">all</a></p>{{end}}{{end}}
   {{end}}
 </section>
@@ -140,7 +140,7 @@
 {{if $.Recent}}
 <section class="card">
   <div class="head"><h2>Latest jobs</h2><a class="small" href="?tab=jobs">all</a></div>
-  <ul class="plain">{{range $.Recent}}<li><a href="/jobs/{{.ID}}">{{.What}}</a> {{template "jobstatus" .Status}} <span class="muted small">{{ago .CreatedAt}}</span></li>{{end}}</ul>
+  <ul class="plain">{{range $.Recent}}<li>{{if or ($.Can "scripts") (ne .Type "script")}}<a href="/jobs/{{.ID}}">{{.What}}</a>{{else}}{{.What}}{{end}} {{template "jobstatus" .Status}} <span class="muted small">{{ago .CreatedAt}}</span></li>{{end}}</ul>
 </section>
 {{end}}
 </div>
@@ -184,23 +184,23 @@
 {{with $.Programs.Rows}}
 <section class="card area-packages">
   <h2>{{len .}} other program{{if ne (len .) 1}}s{{end}} with an update</h2>
-  <form method="post" action="/hosts/{{$.H.A.ID}}/programs" data-confirm="{{$.H.A.Hostname}}: update the ticked programs now? An installer may close a program that is open.">
-  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  {{if $.Can "patch"}}<form method="post" action="/hosts/{{$.H.A.ID}}/programs" data-confirm="{{$.H.A.Hostname}}: update the ticked programs now? An installer may close a program that is open.">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">{{end}}
   <div class="scroll">
   <table class="small packages">
   <thead><tr><th></th><th>Program</th><th>winget ID</th><th>Installed</th><th>Available</th></tr></thead>
   <tbody>
   {{range .}}
   <tr class="{{if .Skip}}muted{{end}}">
-    <td><input type="checkbox" name="program" value="{{.Name}}" aria-label="Update {{.Title}}" {{if not .Skip}}checked{{end}}></td>
+    <td>{{if $.Can "patch"}}<input type="checkbox" name="program" value="{{.Name}}" aria-label="Update {{.Title}}" {{if not .Skip}}checked{{end}}>{{end}}</td>
     <td>{{.Title}}{{if .Skip}} <span class="muted">(left alone by the policy)</span>{{end}}</td><td class="mono">{{.Name}}</td><td class="mono">{{.Current}}</td><td class="mono">{{.Available}}</td>
   </tr>
   {{end}}
   </tbody>
   </table>
   </div>
-  <p><button type="submit" class="small" {{if index $.OpenTypes "patch"}}disabled title="a patch job is queued or running"{{end}}>Update ticked programs</button></p>
-  </form>
+  {{if $.Can "patch"}}<p><button type="submit" class="small" {{if index $.OpenTypes "patch"}}disabled title="a patch job is queued or running"{{end}}>Update ticked programs</button></p>
+  </form>{{end}}
   <p class="muted small">{{if $.Programs.Policy}}The group's policy updates these in its patch runs, except those it leaves alone.{{else}}The group's policy doesn't update other programs in its patch runs.{{end}} <a href="/policies/{{$.H.A.GroupID}}">Policy</a></p>
 </section>
 {{end}}
@@ -224,7 +224,7 @@
   <tbody>{{range .H.Disks}}<tr><td class="mono">{{.Mount}}</td><td>{{.FS}}</td><td class="num">{{kb .TotalKB}}</td><td class="num">{{kb .AvailKB}}</td><td class="num">{{pct .TotalKB .AvailKB}}%</td></tr>{{end}}</tbody>
   </table></div>{{else}}<p class="muted">No filesystems reported.</p>{{end}}
   {{else}}<p class="muted">This host's agent reports only its main disk ({{pct $.H.A.DiskTotalKB $.H.A.DiskAvailKB}}% used). Update it to 0.16 or later for every disk, failed services and disk health.</p>{{end}}
-  <p class="muted small">{{.Limits}} <a href="/settings/health">Change</a></p>
+  <p class="muted small">{{.Limits}}{{if $.May "/settings/health"}} <a href="/settings/health">Change</a>{{end}}</p>
 </section>
 <section class="card">
   <h2>Services</h2>
@@ -273,7 +273,7 @@
     {{else}}<dt>Drives</dt><dd>{{if .DrivesError}}<span class="warn">can't be read: {{.DrivesError}}</span>{{else}}<span class="muted">{{if .DrivesKnown}}none{{else}}not encrypted: BitLocker isn't installed{{end}}</span>{{end}}</dd>{{end}}
   </dl>
   {{end}}
-  <p class="muted small">Read {{ago .At}}, about every hour. Recovery keys are never read. What to alert on is set in <a href="/settings/health">Host health</a>; to leave this host out, add <code>antivirus</code> or <code>bitlocker</code> to what it ignores on the <a href="?tab=agent">Agent and network</a> tab.</p>
+  <p class="muted small">Read {{ago .At}}, about every hour. Recovery keys are never read. What to alert on is set in {{if $.May "/settings/health"}}<a href="/settings/health">Host health</a>{{else}}the settings{{end}}; to leave this host out, add <code>antivirus</code> or <code>bitlocker</code> to what it ignores on the <a href="?tab=agent">Agent and network</a> tab.</p>
   {{end}}{{else}}<p class="muted">This host's agent doesn't report its antivirus and drive encryption yet. Update it to 0.22 or later.</p>{{end}}
 </section>
 {{end}}
@@ -286,7 +286,7 @@
 <div class="cards">
 <section class="card">
   <div class="head"><h2>Hardware</h2>
-  {{if not $.H.A.Revoked}}<form method="post" action="/hosts/{{$.H.A.ID}}/inventory" class="inline">
+  {{if and (not $.H.A.Revoked) ($.Can "patch")}}<form method="post" action="/hosts/{{$.H.A.ID}}/inventory" class="inline">
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
     <button type="submit" class="small" {{if .Open}}disabled title="requested; it arrives with the next check-in"{{end}}>Refresh</button>
   </form>{{end}}</div>
@@ -334,8 +334,8 @@
 {{with $.Containers}}
 {{if not .Docker}}<p class="muted">No Docker found on this host (agents 0.20 and later look for it).</p>{{end}}
 {{if .Error}}<p class="flash error">The containers could not be read: {{.Error}}</p>{{end}}
-{{if and .Docker (not .On)}}<p class="notice">Newer images are not looked for. <a href="/containers">Turn it on</a></p>{{end}}
-{{template "containergroups" dict "Groups" .Groups "CSRF" $.CSRF "ShowHost" false}}
+{{if and .Docker (not .On)}}<p class="notice">Newer images are not looked for.{{if $.Can "server"}} <a href="/containers">Turn it on</a>{{end}}</p>{{end}}
+{{template "containergroups" dict "Groups" .Groups "CSRF" $.CSRF "ShowHost" false "Update" ($.Can "patch")}}
 {{if and .Docker (not .Groups) (not .Error)}}<p class="muted">No containers.</p>{{end}}
 {{end}}
 {{end}}
@@ -378,7 +378,7 @@
 {{end}}
 <section class="card">
   <div class="head"><h2>Jobs</h2><span class="small"><a href="/jobs?host={{.A.ID}}">all jobs for this host</a> · <a href="/alerts?host={{.A.ID}}">alerts</a></span></div>
-  {{if $.Jobs}}{{template "jobrows" dict "Jobs" $.Jobs "Host" false}}{{else}}<p class="muted">No jobs yet.{{if $.Runs}} A patch run gives a host a job only if it has something to install.{{end}}</p>{{end}}
+  {{if $.Jobs}}{{template "jobrows" dict "Jobs" $.Jobs "Host" false "Scripts" ($.Can "scripts")}}{{else}}<p class="muted">No jobs yet.{{if $.Runs}} A patch run gives a host a job only if it has something to install.{{end}}</p>{{end}}
 </section>
 {{if $.Snapshots}}
 <section class="card">
@@ -419,36 +419,36 @@
 <div class="cards">
 <section class="card">
   <div class="head"><h2>Agent</h2>
-  {{if not (or .A.Revoked $.PVE)}}{{range $.Actions}}{{if eq .Type "update-agent"}}
+  {{if not (or .A.Revoked $.PVE.Node)}}{{range $.Actions}}{{if and (eq .Type "update-agent") ($.Can "server")}}
     <form method="post" action="/hosts/{{$.H.A.ID}}/jobs" class="inline" data-confirm="{{$.H.A.Hostname}}: {{.Confirm}}">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <input type="hidden" name="action" value="{{.Key}}">
       <button type="submit" class="small{{if eq .Type "reboot"}} warn{{end}}" {{if index $.OpenTypes .Type}}disabled title="a {{.Type}} job is queued or running"{{end}}>{{.Label}}</button>
     </form>
-  {{end}}{{end}}{{else if $.PVE}}<a class="small" href="/updates">agent updates</a>{{end}}</div>
+  {{end}}{{end}}{{else if and $.PVE.Node ($.May "/updates")}}<a class="small" href="/updates">agent updates</a>{{end}}</div>
   <dl>
     <dt>Agent ID</dt><dd class="mono">{{.A.ID}}</dd>
-    <dt>Group</dt><dd>{{if .A.Revoked}}{{.A.GroupName}}{{else}}
+    <dt>Group</dt><dd>{{if or .A.Revoked (not ($.Can "manage"))}}{{.A.GroupName}}{{else}}
       <form method="post" action="/hosts/{{.A.ID}}/group" class="inline">
         <input type="hidden" name="csrf" value="{{$.CSRF}}">
         <select name="group_id">{{range $.Groups}}<option value="{{.ID}}" {{if eq .ID $.H.A.GroupID}}selected{{end}}>{{.Name}}</option>{{end}}</select>
         <button type="submit" class="small">Move</button>
       </form>{{end}}</dd>
-    {{if not .A.Revoked}}<dt>Patch order</dt><dd>
+    {{if not .A.Revoked}}<dt>Patch order</dt><dd>{{if not ($.Can "manage")}}{{.A.PatchOrder}}{{else}}
       <form method="post" action="/hosts/{{.A.ID}}/order" class="inline">
         <input type="hidden" name="csrf" value="{{$.CSRF}}">
         <select name="place" aria-label="Place in the patch order">{{template "places" .A.PatchOrder}}</select>
         <button type="submit" class="small">Set</button>
-      </form></dd>{{end}}
+      </form>{{end}}</dd>{{end}}
     <dt>Version</dt><dd class="mono">{{.A.AgentVersion}} <span class="muted">(protocol {{.A.Protocol}})</span>{{if .UpdateRequired}} <span class="tag warn">update required</span> <span class="small">it gets only agent updates until then</span>{{end}}</dd>
     <dt>Enrolled</dt><dd>{{date .A.EnrolledAt}}</dd>
     <dt>Certificate</dt><dd class="{{if .CertWarn}}warn{{end}}">expires {{date .A.CertNotAfter}} ({{until .A.CertNotAfter}})<br><span class="mono small">serial {{.A.CertSerial}}</span></dd>
     <dt>Clock</dt><dd class="{{if .ClockSkew}}warn{{end}}">{{.Clock}}{{with .ClockHint}}<br><span class="small">{{.}}</span>{{end}}</dd>
-    <dt>Saved scripts</dt><dd>{{if eq .A.ScriptsMode "on"}}allowed by the host{{else if eq .A.ScriptsMode "off"}}refused by the host{{else if eq .A.ScriptsMode "auto"}}left to the server (<a href="/settings/scripts">settings</a>){{else}}<span class="muted">agent too old</span>{{end}}</dd>
+    <dt>Saved scripts</dt><dd>{{if eq .A.ScriptsMode "on"}}allowed by the host{{else if eq .A.ScriptsMode "off"}}refused by the host{{else if eq .A.ScriptsMode "auto"}}left to the server{{if $.May "/settings/scripts"}} (<a href="/settings/scripts">settings</a>){{end}}{{else}}<span class="muted">agent too old</span>{{end}}</dd>
     <dt>Machine ID</dt><dd class="mono small">{{.A.MachineID}}</dd>
     <dt>SMBIOS UUID</dt><dd class="mono small">{{if .A.SMBIOSUUID}}{{.A.SMBIOSUUID}}{{else}}–{{end}}</dd>
   </dl>
-  {{if not .A.Revoked}}
+  {{if and (not .A.Revoked) ($.Can "manage")}}
   <details><summary class="small">Failed services to ignore{{if .A.HealthIgnore}} ({{len .A.HealthIgnore}}){{end}}</summary>
   <form method="post" action="/hosts/{{.A.ID}}/health-ignore">
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
@@ -469,7 +469,7 @@
     <dt>Last check-in via</dt><dd>{{if .A.LastTransport}}{{.A.LastTransport}}{{else}}–{{end}}</dd>
     {{if $.Through}}<dt>Behind</dt><dd>{{$.Through}} <span class="muted small">(if that is down, its alert covers this host)</span></dd>{{end}}
     <dt>Transport</dt>
-    <dd>
+    <dd>{{if not ($.Can "manage")}}{{or .A.TransportWant "agent config"}}{{else}}
       <form method="post" action="/hosts/{{.A.ID}}/transport" class="inline">
         <input type="hidden" name="csrf" value="{{$.CSRF}}">
         <select name="transport">
@@ -480,7 +480,7 @@
         </select>
         <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" size="6" pattern="[0-9]{6}" placeholder="code" aria-label="Authenticator code" title="Your authenticator code" required>
         <button type="submit" class="small">Set</button>
-      </form>
+      </form>{{end}}
     </dd>
   </dl>
 </section>
@@ -499,17 +499,17 @@
 </div>
 
 <div class="cards">
-{{if and (not $.PVE) (or $.Relup.Has $.Relup.Last)}}
+{{if and (not $.PVE.Node) (or $.Relup.Has $.Relup.Last)}}
 <section class="card">
-  <div class="head"><h2>Release upgrade</h2><a class="small" href="/hosts/{{.A.ID}}/release">open</a></div>
+  <div class="head"><h2>Release upgrade</h2>{{if $.Can "upgrade"}}<a class="small" href="/hosts/{{.A.ID}}/release">open</a>{{end}}</div>
   {{with $.Relup.Last}}{{if .Open}}<p><span class="tag js-running">{{.State}}</span> {{.From}} → {{.To}}: {{.Detail}}</p>{{end}}{{end}}
-  {{if $.Relup.Released}}<p>{{$.Relup.To}} is available (now {{$.Relup.From}}). <a href="/hosts/{{.A.ID}}/release">Precheck and upgrade</a></p>
+  {{if $.Relup.Released}}<p>{{$.Relup.To}} is available (now {{$.Relup.From}}).{{if $.Can "upgrade"}} <a href="/hosts/{{.A.ID}}/release">Precheck and upgrade</a>{{end}}</p>
   {{else if $.Relup.Has}}<p class="muted">On {{$.Relup.From}}, the newest release. The next one, {{$.Relup.To}}, is not released yet.</p>{{end}}
   {{with $.Relup.Last}}{{if not .Open}}<p class="small muted">Last upgrade {{date .CreatedAt}}: {{.From}} → {{.To}}, {{.State}}.</p>{{end}}{{end}}
 </section>
 {{end}}
 
-{{if not .A.Revoked}}
+{{if not ($.Can "manage")}}{{else if not .A.Revoked}}
 <section class="danger">
   <h2>Revoke</h2>
   <p>Revoking invalidates this agent's token and certificate at once. It can only come back by enrolling again with a new token, and gets a new ID.</p>

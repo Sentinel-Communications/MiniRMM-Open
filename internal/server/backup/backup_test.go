@@ -18,7 +18,7 @@ import (
 )
 
 func TestBackupRoundTrip(t *testing.T) {
-	ctx := context.Background()
+	ctx := store.AsServer(context.Background())
 	data := t.TempDir()
 	st, err := store.Open(filepath.Join(data, "minirmm.db"))
 	if err != nil {

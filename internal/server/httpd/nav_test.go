@@ -25,7 +25,7 @@ func TestPageNav(t *testing.T) {
 		{"/users", "Settings", "Users", ""},
 		{"/account", "", "", ""},
 	} {
-		menu, tabs, back := pageNav(c.path)
+		menu, tabs, back := pageNav(c.path, func(string) bool { return true })
 		on, tab, b := "", "", ""
 		for _, m := range menu {
 			if m.On {

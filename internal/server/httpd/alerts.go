@@ -334,6 +334,9 @@ type alertIn struct {
 	// GroupID: the group the alert is about when it has no host (a patch
 	// run); otherwise the host's group is used. For routing rules.
 	GroupID int64
+	// Tenant, if the alert has no host, group or device. 0: it is about the
+	// server itself.
+	Tenant int64
 	// Once: raise only if this type and key were never raised (a
 	// certificate serial, a run, a week).
 	Once bool
@@ -356,6 +359,7 @@ func (s *Server) raiseNow(ctx context.Context, now time.Time, in alertIn) {
 }
 
 func (s *Server) raiseAt(ctx context.Context, in alertIn, now time.Time) error {
+	ctx = serverWork(ctx) // who hears of it isn't the business of whose request it was
 	t, ok := alertTypeOf(in.Type)
 	if !ok {
 		return fmt.Errorf("unknown alert type %q", in.Type)
@@ -382,7 +386,7 @@ func (s *Server) raiseAt(ctx context.Context, in alertIn, now time.Time) error {
 	window := time.Duration(c.DedupMinutes) * time.Minute
 	a := &store.Alert{
 		Type: in.Type, Key: in.Key, AgentID: in.AgentID, Title: in.Title, Body: in.Body, HTML: in.HTML,
-		Priority: t.Priority, State: store.AlertPending, CreatedAt: now, DueAt: now, GroupID: s.alertGroup(ctx, in),
+		Priority: t.Priority, State: store.AlertPending, CreatedAt: now, DueAt: now, GroupID: s.alertGroup(ctx, in), Tenant: in.Tenant,
 	}
 	if in.Path != "" {
 		a.URL = strings.TrimRight(s.dashboardURL(c), "/") + in.Path
@@ -562,7 +566,7 @@ func (s *Server) checkConditions(ctx context.Context, now time.Time) error {
 				if err != nil {
 					return err
 				}
-				in.Key, in.Once = key, true
+				in.Key, in.Once, in.Tenant = key, true, s.st.OnlyTenant(ctx)
 				s.raiseNow(ctx, now, in)
 			}
 		}

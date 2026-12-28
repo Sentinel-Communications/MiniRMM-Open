@@ -16,6 +16,7 @@ type Package struct {
 // Host is what is needed to check one host.
 type Host struct {
 	ID        string
+	Tenant    int64
 	Release   string // see Codename
 	Kernel    string // running release, 6.12.63+deb13-amd64
 	Container bool   // the kernel is the host machine's
@@ -71,6 +72,7 @@ type group struct {
 	version string // the oldest installed; for a kernel, the running one
 	newest  string // kernels: the newest installed
 	hosts   []int32
+	tenants []int64 // theirs, each once
 	hits    []hit
 }
 
@@ -84,6 +86,7 @@ type groupKey struct {
 // Matcher compares entries with the hosts' packages.
 type Matcher struct {
 	ids           []string // the hosts
+	tenants       []int64  // theirs
 	of            [][]*group
 	groups        map[groupKey]*group
 	pkgs, kernels map[[2]string][]*group // by release and source
@@ -108,12 +111,15 @@ func (m *Matcher) join(k groupKey) {
 	}
 	host := len(m.ids) - 1
 	g.hosts = append(g.hosts, int32(host))
+	if t := m.tenants[host]; !slices.Contains(g.tenants, t) {
+		g.tenants = append(g.tenants, t)
+	}
 	m.of[host] = append(m.of[host], g)
 }
 
 // AddHost adds a host with its packages.
 func (m *Matcher) AddHost(h Host) {
-	m.ids, m.of = append(m.ids, h.ID), append(m.of, nil)
+	m.ids, m.tenants, m.of = append(m.ids, h.ID), append(m.tenants, h.Tenant), append(m.of, nil)
 	oldest, newestK := map[string]string{}, map[string]string{}
 	runSource, runVersion := "", ""
 	for _, p := range h.Packages {
@@ -214,8 +220,8 @@ type Spread struct {
 	Fix, Restart, Pro, None int
 }
 
-// Spreads returns every CVE found.
-func (m *Matcher) Spreads() map[string]Spread {
+// Spreads returns every CVE found, by tenant.
+func (m *Matcher) Spreads() map[string]map[int64]*Spread {
 	type at struct {
 		g     *group
 		state string
@@ -226,14 +232,19 @@ func (m *Matcher) Spreads() map[string]Spread {
 			where[h.cve] = append(where[h.cve], at{g, h.state})
 		}
 	}
-	out := make(map[string]Spread, len(where))
+	out := make(map[string]map[int64]*Spread, len(where))
 	states := make([]States, len(m.ids))
 	var touched []int32
 	for cve, l := range where {
-		var s Spread
+		by := map[int64]*Spread{}
 		for _, x := range l {
-			if !slices.Contains(s.Sources, x.g.source) {
-				s.Sources = append(s.Sources, x.g.source)
+			for _, t := range x.g.tenants {
+				if by[t] == nil {
+					by[t] = &Spread{}
+				}
+				if s := by[t]; !slices.Contains(s.Sources, x.g.source) {
+					s.Sources = append(s.Sources, x.g.source)
+				}
 			}
 			for _, h := range x.g.hosts {
 				if states[h] == 0 {
@@ -242,13 +253,15 @@ func (m *Matcher) Spreads() map[string]Spread {
 				states[h] |= StateOf(x.state)
 			}
 		}
-		slices.Sort(s.Sources)
+		for _, s := range by {
+			slices.Sort(s.Sources)
+		}
 		for _, h := range touched {
-			s.Count(states[h], 1)
+			by[m.tenants[h]].Count(states[h], 1)
 			states[h] = 0
 		}
 		touched = touched[:0]
-		out[cve] = s
+		out[cve] = by
 	}
 	return out
 }
