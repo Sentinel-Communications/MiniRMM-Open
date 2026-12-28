@@ -50,7 +50,9 @@ func newFakeAgent(t *testing.T, ts *testServer, name, version, role string, mac 
 	tok, _, _ := ts.st.CreateEnrollToken(ctx, name, 0, 1, time.Hour, "test")
 	c := newAgent(t, ts, ts.ca.RootFingerprint())
 	f := testFacts(version)
-	f.Hostname, f.Role, f.MACs = name, role, []string{mac}
+	// Not the hardware ID of the machine the tests run on: it would be the
+	// same for all of them.
+	f.Hostname, f.Role, f.MACs, f.SMBIOSUUID = name, role, []string{mac}, ""
 	if _, err := c.Enroll(ctx, tok, f); err != nil {
 		t.Fatal(err)
 	}
